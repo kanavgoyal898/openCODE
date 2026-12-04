@@ -1,0 +1,143 @@
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { run } from '../util/exec.js';
+
+/**
+ * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
+ *
+ *   mirror.git/        bare, blobless partial clone (blobs fetched on demand)
+ *   wt/<label>/        detached git worktrees, e.g. `analysis`, `pr-42`, `issue-7`
+ *
+ * Analysis always runs in a worktree reset to a known commit, never in the user's own checkout.
+ */
+export interface MirrorRef {
+  owner: string;
+  name: string;
+}
+
+export interface MirrorOptions {
+  reposDir: string;
+  /** Override the clone URL (tests use a local path). */
+  url?: string;
+  /** Override the git binary. */
+  git?: string;
+}
+
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+function assertSafe(kind: string, value: string): void {
+  if (!SAFE_SEGMENT.test(value) || value === '.' || value === '..') {
+    throw new Error(`Unsafe ${kind}: ${JSON.stringify(value)}`);
+  }
+}
+
+/** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
+const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+
+export class RepoMirror {
+  readonly root: string;
+  readonly gitDir: string;
+  private readonly gitBin: string;
+  private readonly url: string;
+
+  constructor(
+    readonly ref: MirrorRef,
+    opts: MirrorOptions,
+  ) {
+    assertSafe('owner', ref.owner);
+    assertSafe('repo name', ref.name);
+    this.root = join(opts.reposDir, ref.owner, ref.name);
+    this.gitDir = join(this.root, 'mirror.git');
+    this.gitBin = opts.git ?? 'git';
+    this.url = opts.url ?? `https://github.com/${ref.owner}/${ref.name}.git`;
+  }
+
+  /** Run git against the bare mirror. */
+  git(args: readonly string[], cwd?: string): Promise<string> {
+    const base = cwd ? ['-C', cwd] : ['--git-dir', this.gitDir];
+    return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+  }
+
+  get exists(): boolean {
+    return existsSync(join(this.gitDir, 'HEAD'));
+  }
+
+  /** Clone on first use, otherwise fetch. Returns the remote default branch name. */
+  async sync(): Promise<string> {
+    if (!this.exists) {
+      mkdirSync(this.root, { recursive: true, mode: 0o700 });
+      await run(this.gitBin, [...CRED_ARGS, 'clone', '--bare', '--filter=blob:none', this.url, this.gitDir], {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
+      await this.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*']);
+    } else {
+      await this.git(['fetch', '--prune', '--quiet', 'origin']);
+    }
+    return this.defaultBranch();
+  }
+
+  async defaultBranch(): Promise<string> {
+    const head = (await this.git(['symbolic-ref', '--short', 'HEAD'])).trim();
+    return head.replace(/^origin\//, '');
+  }
+
+  async resolve(rev: string): Promise<string> {
+    return (await this.git(['rev-parse', '--verify', `${rev}^{commit}`])).trim();
+  }
+
+  /** Fetch a PR head into `refs/pull/<n>/head` and return its SHA. */
+  async fetchPullHead(number: number): Promise<string> {
+    if (!Number.isInteger(number) || number <= 0) throw new Error(`Invalid PR number ${number}`);
+    await this.git(['fetch', '--quiet', 'origin', `+refs/pull/${number}/head:refs/pull/${number}/head`]);
+    return this.resolve(`refs/pull/${number}/head`);
+  }
+
+  /** Changed paths between two commits (for incremental profile refresh). */
+  async changedFiles(from: string, to: string): Promise<string[]> {
+    const out = await this.git(['diff', '--name-only', `${from}..${to}`]);
+    return out.split('\n').filter(Boolean);
+  }
+
+  async diffStat(from: string, to: string): Promise<string> {
+    return this.git(['diff', '--stat', `${from}..${to}`]);
+  }
+
+  async commitCount(from: string, to: string): Promise<number> {
+    return Number((await this.git(['rev-list', '--count', `${from}..${to}`])).trim());
+  }
+
+  worktreePath(label: string): string {
+    assertSafe('worktree label', label);
+    return join(this.root, 'wt', label);
+  }
+
+  /**
+   * Create or reset a detached worktree at `rev`, discarding any local changes in it.
+   * Returns the worktree path.
+   */
+  async worktree(label: string, rev: string): Promise<string> {
+    const path = this.worktreePath(label);
+    const sha = await this.resolve(rev);
+    if (existsSync(join(path, '.git'))) {
+      await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
+      await this.git(['clean', '-fdxq'], path);
+    } else {
+      mkdirSync(join(this.root, 'wt'), { recursive: true });
+      await this.git(['worktree', 'prune']);
+      await this.git(['worktree', 'add', '--quiet', '--detach', '--force', path, sha]);
+    }
+    return path;
+  }
+
+  async removeWorktree(label: string): Promise<void> {
+    const path = this.worktreePath(label);
+    if (existsSync(path)) await this.git(['worktree', 'remove', '--force', path]);
+  }
+
+  /** Delete the mirror and all worktrees from disk. */
+  destroy(): void {
+    rmSync(this.root, { recursive: true, force: true });
+  }
+}

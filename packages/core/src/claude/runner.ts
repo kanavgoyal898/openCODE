@@ -1,0 +1,335 @@
+import { spawn } from 'node:child_process';
+import { z } from 'zod';
+import { run } from '../util/exec.js';
+
+/** Minimum Claude Code CLI version whose flags this runner relies on. */
+export const MIN_CLAUDE_VERSION = [2, 1, 0] as const;
+
+/**
+ * Tools for analysis runs (profile / triage / plan / refine): read-only.
+ * Combined with `--restricted`, file tools are confined to the worktree and settings files
+ * from the analysed repo are ignored, so issue text cannot steer Claude into writes (ADR 0003).
+ */
+export const ANALYSIS_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'] as const;
+export const ANALYSIS_ALLOWED = [
+  'Read',
+  'Grep',
+  'Glob',
+  'Bash(git log:*)',
+  'Bash(git diff:*)',
+  'Bash(git show:*)',
+  'Bash(git blame:*)',
+] as const;
+export const ANALYSIS_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] as const;
+
+/** Env vars never passed to Claude runs (it has no need for GitHub credentials). */
+const SCRUBBED_ENV = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+
+export interface ClaudeRunOptions<T> {
+  prompt: string;
+  /** Working directory: a mirror worktree. */
+  cwd: string;
+  model: string;
+  /** zod schema for structured output; passed to the CLI as `--json-schema`. */
+  schema?: z.ZodType<T>;
+  appendSystemPrompt?: string;
+  resumeSessionId?: string;
+  /** Hard cap for this run (`--max-budget-usd`). */
+  maxBudgetUsd?: number;
+  timeoutMs?: number;
+  claudeBin?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface ClaudeUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+}
+
+export interface ClaudeRunResult<T> {
+  sessionId: string;
+  text: string;
+  data: T | undefined;
+  /** Total across attempts (including a schema-repair retry). */
+  costUsd: number;
+  usage: ClaudeUsage;
+  numTurns: number;
+  durationMs: number;
+  permissionDenials: number;
+  attempts: number;
+}
+
+export class ClaudeCliError extends Error {
+  override name = 'ClaudeCliError';
+}
+
+/** A run that failed after starting. `costUsd` was still spent and must be recorded. */
+export class ClaudeRunError extends Error {
+  override name = 'ClaudeRunError';
+  constructor(
+    message: string,
+    readonly subtype: string,
+    readonly costUsd: number,
+    readonly sessionId: string | null,
+  ) {
+    super(message);
+  }
+}
+
+const EnvelopeSchema = z.object({
+  type: z.literal('result'),
+  subtype: z.string(),
+  is_error: z.boolean(),
+  session_id: z.string(),
+  result: z.string().optional(),
+  structured_output: z.unknown().optional(),
+  total_cost_usd: z.number().default(0),
+  num_turns: z.number().default(0),
+  duration_ms: z.number().default(0),
+  usage: z
+    .object({
+      input_tokens: z.number().default(0),
+      output_tokens: z.number().default(0),
+      cache_read_input_tokens: z.number().default(0),
+      cache_creation_input_tokens: z.number().default(0),
+    })
+    .partial()
+    .default({}),
+  permission_denials: z.array(z.unknown()).default([]),
+});
+type Envelope = z.infer<typeof EnvelopeSchema>;
+
+/** Build CLI args for an analysis run. Pure; the prompt goes on stdin. */
+export function buildClaudeArgs(opts: {
+  model: string;
+  jsonSchema?: object;
+  appendSystemPrompt?: string;
+  resumeSessionId?: string;
+  maxBudgetUsd?: number;
+}): string[] {
+  const args = [
+    '-p',
+    '--output-format',
+    'json',
+    '--model',
+    opts.model,
+    '--restricted',
+    '--strict-mcp-config',
+  ];
+  if (opts.appendSystemPrompt) args.push('--append-system-prompt', opts.appendSystemPrompt);
+  if (opts.jsonSchema) args.push('--json-schema', JSON.stringify(opts.jsonSchema));
+  if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
+  if (opts.maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(opts.maxBudgetUsd));
+  // Variadic flags last so they can't swallow other options.
+  args.push('--tools', ANALYSIS_TOOLS.join(','));
+  args.push('--allowedTools', ANALYSIS_ALLOWED.join(','));
+  args.push('--disallowedTools', ANALYSIS_DISALLOWED.join(','));
+  return args;
+}
+
+function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const k of SCRUBBED_ENV) delete out[k];
+  return out;
+}
+
+interface RawRun {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function spawnClaude(
+  bin: string,
+  args: string[],
+  input: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+) {
+  return new Promise<RawRun>((resolve, reject) => {
+    const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      const e = err as NodeJS.ErrnoException;
+      reject(
+        e.code === 'ENOENT'
+          ? new ClaudeCliError(
+              `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,
+            )
+          : err,
+      );
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+    child.stdin.end(input);
+  });
+}
+
+function parseEnvelope(raw: RawRun): Envelope {
+  const line = raw.stdout
+    .trim()
+    .split('\n')
+    .reverse()
+    .find((l) => l.trim().startsWith('{'));
+  if (!line) {
+    throw new ClaudeRunError(
+      raw.timedOut
+        ? 'Claude run timed out'
+        : `Claude produced no JSON (exit ${raw.code}): ${raw.stderr.trim().slice(0, 500)}`,
+      raw.timedOut ? 'timeout' : 'no_output',
+      0,
+      null,
+    );
+  }
+  const parsed = EnvelopeSchema.safeParse(JSON.parse(line));
+  if (!parsed.success) {
+    throw new ClaudeRunError(
+      `Unexpected Claude output: ${z.prettifyError(parsed.error)}`,
+      'bad_envelope',
+      0,
+      null,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Run Claude Code headless (`claude -p`) in read-only analysis mode.
+ *
+ * With a `schema`, structured output is validated with zod; on mismatch the session is resumed
+ * once asking for a correction. Every attempt's cost is summed into the result (or the error).
+ */
+export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise<ClaudeRunResult<T>> {
+  const bin = opts.claudeBin ?? 'claude';
+  const env = scrubEnv(opts.env ?? process.env);
+  const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
+  const jsonSchema = opts.schema ? toCliJsonSchema(opts.schema) : undefined;
+
+  let costUsd = 0;
+  let attempts = 0;
+  let resume = opts.resumeSessionId;
+  let prompt = opts.prompt;
+  let sessionId: string | null = null;
+
+  for (;;) {
+    attempts++;
+    const args = buildClaudeArgs({
+      model: opts.model,
+      jsonSchema,
+      appendSystemPrompt: opts.appendSystemPrompt,
+      resumeSessionId: resume,
+      maxBudgetUsd: opts.maxBudgetUsd,
+    });
+    const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
+    let res: Envelope;
+    try {
+      res = parseEnvelope(raw);
+    } catch (err) {
+      if (err instanceof ClaudeRunError)
+        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId);
+      throw err;
+    }
+    costUsd += res.total_cost_usd;
+    sessionId = res.session_id;
+
+    if (res.is_error || raw.timedOut) {
+      const why = raw.timedOut ? 'timeout' : res.subtype;
+      throw new ClaudeRunError(
+        `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),
+        why,
+        costUsd,
+        sessionId,
+      );
+    }
+
+    const base = {
+      sessionId,
+      text: res.result ?? '',
+      costUsd,
+      usage: {
+        inputTokens: res.usage.input_tokens ?? 0,
+        outputTokens: res.usage.output_tokens ?? 0,
+        cacheReadTokens: res.usage.cache_read_input_tokens ?? 0,
+        cacheCreationTokens: res.usage.cache_creation_input_tokens ?? 0,
+      },
+      numTurns: res.num_turns,
+      durationMs: res.duration_ms,
+      permissionDenials: res.permission_denials.length,
+      attempts,
+    };
+    if (!opts.schema) return { ...base, data: undefined };
+
+    const candidate = res.structured_output ?? tryParseJson(res.result);
+    const parsed = opts.schema.safeParse(candidate);
+    if (parsed.success) return { ...base, data: parsed.data };
+    if (attempts >= 2) {
+      throw new ClaudeRunError(
+        `Claude output did not match the schema: ${z.prettifyError(parsed.error)}`,
+        'schema_mismatch',
+        costUsd,
+        sessionId,
+      );
+    }
+    resume = sessionId;
+    prompt =
+      'Your previous structured output did not match the required JSON schema:\n' +
+      z.prettifyError(parsed.error) +
+      '\nReturn the corrected structured output only.';
+  }
+}
+
+/**
+ * zod → JSON Schema for `--json-schema`. The CLI's validator rejects zod's
+ * `$schema: draft/2020-12` meta-schema reference, so it is stripped.
+ */
+export function toCliJsonSchema(schema: z.ZodType): object {
+  const { $schema: _meta, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return rest;
+}
+
+function tryParseJson(s: string | undefined): unknown {
+  if (!s) return undefined;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Verify the CLI is installed and new enough; returns its version string. */
+export async function checkClaudeCli(bin = 'claude'): Promise<string> {
+  let out: string;
+  try {
+    out = await run(bin, ['--version']);
+  } catch {
+    throw new ClaudeCliError(
+      `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,
+    );
+  }
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(out);
+  if (!m) throw new ClaudeCliError(`Could not parse Claude Code version from: ${out.trim()}`);
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  for (let i = 0; i < 3; i++) {
+    if (v[i]! > MIN_CLAUDE_VERSION[i]!) break;
+    if (v[i]! < MIN_CLAUDE_VERSION[i]!) {
+      throw new ClaudeCliError(`Claude Code ${m[0]} is too old; need >= ${MIN_CLAUDE_VERSION.join('.')}.`);
+    }
+  }
+  return m[0];
+}
