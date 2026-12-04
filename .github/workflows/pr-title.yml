@@ -38,6 +38,9 @@ jobs:
             deps
             main
           requireScope: false
+          # Dependabot titles start with "Bump"; they are labelled `dependencies`, so skip the subject check.
+          ignoreLabels: |
+            dependencies
           subjectPattern: ^(?![A-Z]).+$
           subjectPatternError: |
             The subject "{subject}" must start with a lower-case letter.

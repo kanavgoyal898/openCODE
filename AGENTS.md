@@ -62,7 +62,7 @@ Runtime data lives in `~/.opencode/`: `opencode.db`, `repos/` mirrors, `out/` pl
 
 ### Pull requests
 
-- **The PR title must be a valid Conventional Commit.** It becomes the squash-commit message and drives the changelog. CI (`pr-title`) enforces this.
+- **The PR title must be a valid Conventional Commit.** It becomes the squash-commit message and drives the changelog. CI (`pr-title`) enforces this. Dependabot PRs, which carry the `dependencies` label, are exempt.
 - Fill in `.github/pull_request_template.md`: summary, `Closes #n`, test evidence, and the checklist.
 - Required before merge: CI `ci` green, `pr-title` green, and all conversations resolved.
 - Merge method: **squash only**. The branch is deleted automatically after merge.
