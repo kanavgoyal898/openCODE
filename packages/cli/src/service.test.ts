@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   installService,
+  isServiceInstalled,
   launchdPlist,
+  restartService,
   serviceFile,
   systemdUnit,
   uninstallService,
@@ -41,6 +43,9 @@ describe('service files', () => {
     expect(unit).toContain('Environment="PATH=/usr/bin:/a&b<c>:/50%%"');
     expect(unit).toContain('Environment="OPENCODE_HOME=/Users/me/\\"oc\\""');
     expect(unit).toContain('Restart=on-failure');
+    expect(systemdUnit({ ...spec, nodePath: '/home/u/$node/bin/node' })).toContain(
+      'ExecStart="/home/u/$$node/bin/node"',
+    );
     expect(systemdUnit({ ...spec, opencodeHome: undefined })).not.toContain('OPENCODE_HOME');
   });
 
@@ -57,12 +62,19 @@ describe('install / uninstall', () => {
       homedir: mkdtempSync(join(tmpdir(), 'oc-home-')),
       uid: 501,
       exec,
+      sleep: async () => {},
     } satisfies ServiceHost;
   };
 
   it('launchd: writes the plist and bootstraps it; uninstall boots it out', async () => {
     const h = host('darwin');
-    const file = await installService(spec, h);
+    const logFile = join(h.homedir, '.opencode/logs/daemon.out');
+    await installService({ ...spec, logFile }, h);
+    expect(existsSync(join(h.homedir, '.opencode/logs'))).toBe(true); // launchd opens the log itself
+    expect(isServiceInstalled(h)).toBe(true);
+    await restartService(h);
+    expect(h.exec).toHaveBeenLastCalledWith('launchctl', ['kickstart', '-k', 'gui/501/dev.opencode.daemon']);
+    const file = await installService({ ...spec, logFile }, h);
     expect(file).toBe(join(h.homedir, 'Library/LaunchAgents/dev.opencode.daemon.plist'));
     expect(readFileSync(file, 'utf8')).toContain('dev.opencode.daemon');
     expect(h.exec).toHaveBeenLastCalledWith('launchctl', ['bootstrap', 'gui/501', file]);
@@ -74,13 +86,35 @@ describe('install / uninstall', () => {
 
   it('systemd: writes the unit and enables it', async () => {
     const h = host('linux');
-    const file = await installService(spec, h);
+    const file = await installService({ ...spec, logFile: join(h.homedir, 'logs/daemon.out') }, h);
     expect(file).toBe(join(h.homedir, '.config/systemd/user/opencode-daemon.service'));
     expect(h.exec.mock.calls).toEqual([
       ['systemctl', ['--user', 'daemon-reload']],
-      ['systemctl', ['--user', 'enable', '--now', 'opencode-daemon.service']],
+      ['systemctl', ['--user', 'enable', 'opencode-daemon.service']],
+      ['systemctl', ['--user', 'restart', 'opencode-daemon.service']],
     ]);
     expect(await uninstallService(h)).toBe(true);
     expect(existsSync(file)).toBe(false);
+  });
+
+  it('retries a bootstrap that races the bootout, and reports failures readably', async () => {
+    const h = host('darwin');
+    let fails = 2;
+    h.exec.mockImplementation(async (_cmd, args) => {
+      if (args[0] === 'bootstrap' && fails-- > 0)
+        throw Object.assign(new Error('x'), { stderr: 'Bootstrap failed: 5' });
+      return '';
+    });
+    await installService({ ...spec, logFile: join(h.homedir, 'l/d.out') }, h);
+    expect(h.exec.mock.calls.filter(([, a]) => a[0] === 'bootstrap')).toHaveLength(3);
+
+    const l = host('linux');
+    l.exec.mockRejectedValue(Object.assign(new Error('x'), { stderr: 'Failed to connect to bus' }));
+    await expect(installService({ ...spec, logFile: join(l.homedir, 'l/d.out') }, l)).rejects.toMatchObject({
+      name: 'UsageError',
+      message: expect.stringMatching(
+        /systemctl --user daemon-reload. failed: Failed to connect to bus.*linger/,
+      ),
+    });
   });
 });

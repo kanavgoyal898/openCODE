@@ -57,8 +57,9 @@ ${envXml}
 `;
 }
 
-/** systemd quoting: double-quoted, with `\\`, `"` escaped and `%` doubled (specifier syntax). */
-const sq = (s: string) => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
+/** systemd quoting: double-quoted, `\\` and `"` escaped, `%` and `$` doubled (specifiers, variables). */
+const sq = (s: string) =>
+  `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', '$$$$')}"`;
 
 export function systemdUnit(spec: ServiceSpec): string {
   const env = [`Environment=${sq(`PATH=${spec.path}`)}`];
@@ -85,6 +86,39 @@ export interface ServiceHost {
   uid: number;
   /** Run a command; rejects on a non-zero exit. */
   exec: (cmd: string, args: string[]) => Promise<string>;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Run a service-manager command, turning a failure into a readable error. */
+async function sh(host: ServiceHost, cmd: string, args: string[]): Promise<string> {
+  try {
+    return await host.exec(cmd, args);
+  } catch (err) {
+    const e = err as { stderr?: string; message?: string };
+    const detail = (e.stderr || e.message || String(err)).trim().split('\n').slice(-3).join(' ');
+    const hint =
+      cmd === 'systemctl'
+        ? ' Is a systemd user session running? (Over SSH, try `loginctl enable-linger`.)'
+        : '';
+    throw new UsageError(`\`${cmd} ${args.join(' ')}\` failed: ${detail}.${hint}`);
+  }
+}
+
+const quiet = (host: ServiceHost, cmd: string, args: string[]) => host.exec(cmd, args).catch(() => '');
+
+/** Whether the service file is installed. */
+export function isServiceInstalled(host: Pick<ServiceHost, 'platform' | 'homedir'>): boolean {
+  if (host.platform !== 'darwin' && host.platform !== 'linux') return false;
+  return existsSync(serviceFile(host));
+}
+
+/** (Re)start the installed service, so the daemon stays under launchd/systemd supervision. */
+export async function restartService(host: ServiceHost): Promise<void> {
+  if (host.platform === 'darwin') {
+    await sh(host, 'launchctl', ['kickstart', '-k', `gui/${host.uid}/${LAUNCHD_LABEL}`]);
+  } else {
+    await sh(host, 'systemctl', ['--user', 'restart', SYSTEMD_UNIT]);
+  }
 }
 
 export function serviceFile(host: Pick<ServiceHost, 'platform' | 'homedir'>): string {
@@ -101,15 +135,29 @@ export function serviceFile(host: Pick<ServiceHost, 'platform' | 'homedir'>): st
 export async function installService(spec: ServiceSpec, host: ServiceHost): Promise<string> {
   const file = serviceFile(host);
   mkdirSync(dirname(file), { recursive: true });
+  // The service manager opens the log itself, before the daemon could create its directory.
+  mkdirSync(dirname(spec.logFile), { recursive: true, mode: 0o700 });
   if (host.platform === 'darwin') {
     const domain = `gui/${host.uid}`;
-    await host.exec('launchctl', ['bootout', `${domain}/${LAUNCHD_LABEL}`]).catch(() => ''); // not loaded yet
+    const job = `${domain}/${LAUNCHD_LABEL}`;
+    await quiet(host, 'launchctl', ['bootout', job]); // fails if not loaded yet
     writeFileSync(file, launchdPlist(spec), { mode: 0o644 });
-    await host.exec('launchctl', ['bootstrap', domain, file]);
+    // bootout can return before the job is gone; bootstrap then fails with EIO, so retry.
+    const sleep = host.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await sh(host, 'launchctl', ['bootstrap', domain, file]);
+        break;
+      } catch (err) {
+        if (attempt >= 5) throw err;
+        await sleep(500 * attempt);
+      }
+    }
   } else {
     writeFileSync(file, systemdUnit(spec), { mode: 0o644 });
-    await host.exec('systemctl', ['--user', 'daemon-reload']);
-    await host.exec('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT]);
+    await sh(host, 'systemctl', ['--user', 'daemon-reload']);
+    await sh(host, 'systemctl', ['--user', 'enable', SYSTEMD_UNIT]);
+    await sh(host, 'systemctl', ['--user', 'restart', SYSTEMD_UNIT]); // pick up a changed unit
   }
   return file;
 }
@@ -119,12 +167,12 @@ export async function uninstallService(host: ServiceHost): Promise<boolean> {
   const file = serviceFile(host);
   if (!existsSync(file)) return false;
   if (host.platform === 'darwin') {
-    await host.exec('launchctl', ['bootout', `gui/${host.uid}/${LAUNCHD_LABEL}`]).catch(() => '');
+    await quiet(host, 'launchctl', ['bootout', `gui/${host.uid}/${LAUNCHD_LABEL}`]);
     rmSync(file, { force: true });
   } else {
-    await host.exec('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT]).catch(() => '');
+    await quiet(host, 'systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT]);
     rmSync(file, { force: true });
-    await host.exec('systemctl', ['--user', 'daemon-reload']).catch(() => '');
+    await quiet(host, 'systemctl', ['--user', 'daemon-reload']);
   }
   return true;
 }

@@ -42,7 +42,7 @@ opencode daemon install                  # optional: start the daemon at login
 Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar.
 
 - **The daemon** starts on demand whenever the CLI or the extension needs it. `opencode daemon install` instead runs it at login: launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux. It restarts the daemon if it crashes, but `opencode daemon stop` still stops it. The service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move, and remove the service with `opencode daemon uninstall`. Tokens are never written into the service file; the daemon asks `gh` at runtime.
-- **Upgrading:** `git pull && npm ci && npm run package`, reinstall the `.vsix`, then `opencode daemon restart`.
+- **Upgrading:** `git pull && npm ci && npm run package`, reinstall the `.vsix`, then `opencode daemon restart`. With the service installed, `daemon start` and `daemon restart` go through launchd/systemd, so the daemon stays supervised.
 - **Data** lives in `~/.opencode` (set `OPENCODE_HOME` to move it, and the extension's `opencode.home` to match).
 
 ## Development

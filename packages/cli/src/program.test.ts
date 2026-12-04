@@ -17,7 +17,7 @@ import { DaemonService, mapError, RpcServer } from '@opencode/daemon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
-import { runCli } from './program.js';
+import { runCli, type CliOptions } from './program.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
@@ -173,7 +173,7 @@ afterEach(async () => {
   h.close();
 });
 
-async function cli(args: string, over: Partial<Io> = {}) {
+async function cli(args: string, over: Partial<Io> = {}, extra: Partial<CliOptions> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = {
@@ -186,7 +186,7 @@ async function cli(args: string, over: Partial<Io> = {}) {
     ...over,
   };
   const argv = args.match(/"[^"]*"|\S+/g)!.map((a) => a.replace(/^"|"$/g, ''));
-  const code = await runCli(argv, io, { version: '9.9.9', control });
+  const code = await runCli(argv, io, { version: '9.9.9', control, ...extra });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 const settle = async () => {
@@ -343,6 +343,20 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(unit).toContain('PATH=/x/bin:/usr/bin');
     expect(unit).not.toContain('secret-token');
     expect(out.join('\n')).toMatch(/Installed .*opencode-daemon\.service/);
+  });
+
+  it('daemon install refuses an unsupported platform without stopping the daemon', async () => {
+    const stop = vi.spyOn(control, 'stop');
+    const exec = vi.fn(async () => '');
+    const r = await cli(
+      'daemon install',
+      {},
+      { serviceHost: { platform: 'win32', homedir: base, uid: 0, exec } },
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/opencode daemon start/);
+    expect(stop).not.toHaveBeenCalled();
+    stop.mockRestore();
   });
 
   it('gives actionable errors', async () => {
