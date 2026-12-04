@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../util/exec.js';
 
@@ -61,10 +62,11 @@ export class RepoMirror {
   }
 
   /** Run git against the bare mirror. */
-  git(args: readonly string[], cwd?: string): Promise<string> {
+  git(args: readonly string[], cwd?: string, input?: string): Promise<string> {
     const base = cwd ? ['-C', cwd] : ['--git-dir', this.gitDir];
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      input,
     });
   }
 
@@ -174,6 +176,56 @@ export class RepoMirror {
       }
       return path;
     });
+  }
+
+  /**
+   * Fresh worktree for an implementation run: `branch` is (re)created at `rev`, discarding any
+   * earlier attempt on it. Returns the worktree path.
+   */
+  async branchWorktree(label: string, rev: string, branch: string): Promise<string> {
+    assertSafe('branch', branch.replaceAll('/', '-'));
+    const path = await this.worktree(label, rev);
+    await this.locked(() => this.git(['checkout', '--quiet', '-B', branch], path));
+    return path;
+  }
+
+  /**
+   * Commit everything in a worktree (local only; never pushed here). Returns the new HEAD sha,
+   * or null when there was nothing to commit. Uses the user's git identity, else openCODE's.
+   */
+  async commitAll(path: string, message: string): Promise<string | null> {
+    return this.locked(async () => {
+      await this.git(['add', '--all'], path);
+      const staged = await this.git(['diff', '--cached', '--name-only'], path);
+      if (!staged.trim()) return null;
+      const name = await this.git(['config', 'user.name'], path).catch(() => '');
+      const email = await this.git(['config', 'user.email'], path).catch(() => '');
+      const identity =
+        name.trim() && email.trim()
+          ? []
+          : ['-c', 'user.name=openCODE', '-c', 'user.email=opencode@localhost'];
+      // An internal, unattended commit: no signing prompts and no repo hooks.
+      const quiet = ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${devNull}`];
+      await this.git([...identity, ...quiet, 'commit', '--quiet', '--no-verify', '-F', '-'], path, message);
+      return (await this.git(['rev-parse', 'HEAD'], path)).trim();
+    });
+  }
+
+  /** Full diff of a worktree's HEAD against `base` (committed changes only). */
+  async worktreeDiff(path: string, base: string, stat = false): Promise<string> {
+    return this.git(['diff', ...(stat ? ['--stat'] : []), `${base}...HEAD`], path);
+  }
+
+  /** Whether a local branch exists in the mirror. */
+  async hasBranch(branch: string): Promise<boolean> {
+    return this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  async deleteBranch(branch: string): Promise<void> {
+    await this.locked(() => this.git(['branch', '-D', branch]).catch(() => ''));
   }
 
   async removeWorktree(label: string): Promise<void> {

@@ -91,7 +91,7 @@ beforeEach(() => {
 
   h = openDb(':memory:');
   repo = createRepo(h.db, { owner: 'o', name: 'r' });
-  config = { ...defaultConfig(), budget: { dailyUsd: 1, perRunUsd: 0.3 } };
+  config = { ...defaultConfig(), budget: { dailyUsd: 1, perRunUsd: 0.3, implementRunUsd: 0.5 } };
   ghComments = [];
   triageOut = {
     relevant: true,

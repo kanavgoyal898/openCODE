@@ -185,6 +185,7 @@ This implements ADR 0002.
   | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                    |
   | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                  |
   | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                             |
+  | Implementation                   | `implement.run` (approved; queued per repo), `implement.get/diff/discard`                                |
   | Notes                            | `notes.list/add/update/delete`                                                                           |
   | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                             |
   | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                  |
@@ -263,6 +264,21 @@ Each stage works the same way:
 - **Comment or review.** A `comment` draft becomes an issue or PR comment. A `review` draft becomes a PR review with `event: COMMENT`; openCODE never approves or requests changes. `pr` drafts are used when opening a PR (step 7c).
 - **No silent double posts.** The request is sent with `retries: 0`. The daemon allows one in-flight post per draft. Every attempt is logged in `events`: `draft.posting`, then `draft.posted` or `draft.post_failed` with an `ambiguous` flag. Unless the last attempt was a definite rejection (4xx), a new post is refused until the user passes `force`, so the user checks GitHub first. This covers a crash mid-post, a network error, a 5xx, and a post that succeeded but couldn't be recorded on the draft.
 
+## Implementation runs (`packages/core/src/pipeline/implement.ts`)
+
+[ADR 0004](adr/0004-implementation-runs-follow-the-approved-plan.md) describes the security model.
+
+1. **Preconditions.** The item is open and has a plan (the latest `plan` or `refine`; the user's edit wins). An existing implementation needs `restart`.
+2. **Worktree.** `RepoMirror.branchWorktree` creates `wt/impl-<kind>-<n>` on branch `opencode/<kind>-<n>`, based on the default branch for issues or the PR head for PRs. A restart resets both.
+3. **Run.** `runClaude({ mode: 'implement' })` runs with edit tools and Bash, with publishing and network tools denied. The prompt carries the approved plan, the profile and the notes, never the raw issue title or text. The run's environment has no way to authenticate to GitHub (`implementRunEnv`). The cap is `budget.implementRunUsd`, within the daily budget, and the timeout is 45 minutes.
+4. **Record.**
+   - `RepoMirror.commitAll` commits locally, using the user's git identity or openCODE's, with `--no-verify`. HEAD is compared with the base, so a commit Claude made itself counts too.
+   - An `implement` analysis stores the report plus `branch`, `baseSha`, `commitSha` and `worktree`, and is rendered as Markdown.
+   - The events `claude.run` and `implement.done` are recorded.
+   - A `pr` draft (`title\n\nbody`) is created. A user-edited one is kept.
+   - The item moves to `implementing`. The cost event is written as soon as Claude returns. If the run fails, its worktree, branch and untouched PR draft are removed and the item's status is restored. Implementation records are state, not cache, so `cache clear` keeps them.
+5. **Review and discard.** `implement.get` and `implement.diff` let the user review the result. `implement.discard` removes the worktree and branch and moves the item back to `analyzed`.
+
 ## Item flow
 
 1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.
@@ -292,6 +308,6 @@ Each stage works the same way:
 6. ✅ VS Code extension (`packages/vscode`, bundled with esbuild): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
 7. Approval actions:
    7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, VS Code **Approve & Post**).
-   7b. Implement in a worktree.
+   7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, VS Code **Implement…**).
    7c. Open a PR.
 8. README with setup instructions and `vsce package` for a local `.vsix` install.

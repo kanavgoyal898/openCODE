@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt } from 'drizzle-orm';
+import { and, ne, desc, eq, inArray, lt } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
@@ -101,6 +101,8 @@ export function clearAnalysisCache(
           analyses.itemId,
           db.select({ id: items.id }).from(items).where(eq(items.repoId, scope.repoId)),
         );
-  const where = opts.includeUserEdited ? inScope : and(inScope, eq(analyses.userEdited, false));
+  // Implementation records are state (they track a worktree and branch), not a cache.
+  const scoped = and(inScope, ne(analyses.stage, 'implement'));
+  const where = opts.includeUserEdited ? scoped : and(scoped, eq(analyses.userEdited, false));
   return db.delete(analyses).where(where).run().changes;
 }

@@ -7,7 +7,7 @@
 
 **Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
 
-> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub. Implementing and opening PRs are next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
+> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, and approved plans can be implemented in a local worktree. Opening PRs is next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
 
 ## What it does
 
@@ -57,10 +57,13 @@ opencode cost                          # today's Claude spend vs. the daily budg
 | Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models), `poll`        |
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                      |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                         |
+| Implementation    | `implement [--deep \| --restart]`, `changes [--diff \| --discard]`                                         |
 | Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm` |
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                   |
 
 Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
+
+To implement an approved plan, run `opencode implement <ref>`. Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/<kind>-<n>`, and the result is committed locally. Nothing is pushed. Before it starts, openCODE asks you to confirm, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Review the result with `opencode changes <ref> --diff` (or open the worktree), and throw it away with `changes --discard`. A second run needs `--restart`. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
 
 To post a draft, run `opencode draft post <id>`. It prints the text and the target issue or PR, asks for confirmation (`--yes` skips the question), and then posts exactly that text: a comment, or a `COMMENT` review on a PR. If the draft changes in the meantime, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
 
@@ -68,7 +71,7 @@ To post a draft, run `opencode draft post <id>`. It prints the text and the targ
 
 To try it from a checkout, open the repo in VS Code and press **F5**. This builds everything and opens an Extension Development Host. The extension needs the `opencode` CLI (see above) to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
 
-- **openCODE sidebar** (eye icon). It lists watched repos and their active issues and PRs, with each repo's **Backlog** and **Done & ignored** groups collapsed underneath. Right-click an item to **Plan**, **Refine**, **Triage**, open its draft, star it, ignore it or mark it done. Right-click a repo to poll, pause, edit or rebuild its profile, or remove it.
+- **openCODE sidebar** (eye icon). It lists watched repos and their active issues and PRs, with each repo's **Backlog** and **Done & ignored** groups collapsed underneath. Right-click an item to **Plan**, **Refine**, **Triage**, **Implement…** (then **Show Implementation** for its diff or worktree), open its draft, star it, ignore it or mark it done. Right-click a repo to poll, pause, edit or rebuild its profile, or remove it.
 - **Plans, drafts and profiles open as normal editors** (`opencode:` documents). Saving writes your version back to the database as a user edit, which later runs never overwrite. Draft editors have **Approve & Post…** and **Discard** CodeLenses. Posting asks you to confirm the exact text and the target issue or PR first.
 - **Status bar.** It shows how many items you haven't seen and today's Claude spend, or tells you when the daemon is offline.
 - **Notifications.** When a new relevant item has been analysed, a notification offers **Open Plan** and **Ignore**. Turn these off with `opencode.notifications`.

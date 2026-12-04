@@ -19,6 +19,7 @@ const CODES: Record<string, number> = {
   ClaudeRunError: RpcErrorCode.Failed,
   CommandError: RpcErrorCode.Failed,
   PostError: RpcErrorCode.Failed,
+  ImplementError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

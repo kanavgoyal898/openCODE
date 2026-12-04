@@ -52,6 +52,10 @@ import {
   updateAnalysisByUser,
   updateDraftBody,
   postDraft,
+  implementItem,
+  currentImplementation,
+  implementationDiff,
+  discardImplementation,
   updateItem,
   UpdateItemSchema,
   updateNote,
@@ -474,6 +478,40 @@ export class DaemonService {
             this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             return r;
           }),
+      ),
+
+      // ------------------------------------------------------------ implementation (approved)
+      // Edits code in a dedicated worktree (AGENTS.md §6.2); only ever started by the user.
+      'implement.run': h(
+        z
+          .object({
+            itemId: Id,
+            tier: z.enum(['plan', 'deep']).default('plan'),
+            restart: z.boolean().default(false),
+          })
+          .strict(),
+        ({ itemId, tier, restart }) =>
+          this.analysisJob('implement', itemId, 'user', async () => {
+            try {
+              return await implementItem(this.analysisDeps, itemId, { tier, restart });
+            } finally {
+              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            }
+          }),
+      ),
+      'implement.get': h(ItemRef, ({ itemId }) => {
+        getItem(db, itemId); // NotFoundError for unknown items
+        return currentImplementation(this.analysisDeps, itemId);
+      }),
+      'implement.diff': h(ItemRef, async ({ itemId }) => ({
+        diff: await implementationDiff(this.analysisDeps, itemId),
+      })),
+      'implement.discard': h(ItemRef, ({ itemId }) =>
+        this.analysisJob('implement-discard', itemId, 'user', async () => {
+          await discardImplementation(this.analysisDeps, itemId);
+          this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+          return { discarded: true };
+        }),
       ),
 
       // ------------------------------------------------------------ analyses / cache

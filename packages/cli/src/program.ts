@@ -498,6 +498,85 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       running('Refining');
       showPlanResult(await rpc('analyze.refine', { itemId: item.id, message: message.join(' ') }));
     });
+  // ------------------------------------------------------------ implementation (approved)
+  interface WImplementation {
+    analysis: WAnalysis;
+    record: {
+      branch: string;
+      worktree: string;
+      baseSha: string;
+      commitSha: string | null;
+      summary: string;
+      tests: { command: string | null; passed: boolean | null; notes: string };
+      followUps: string[];
+    };
+  }
+  const showImplementation = (r: WImplementation['record'], diffStat: string) => {
+    out(r.summary);
+    out('');
+    out(`Branch:   ${r.branch}${r.commitSha ? ` @ ${r.commitSha.slice(0, 12)}` : ' (no changes)'}`);
+    out(`Worktree: ${r.worktree}`);
+    out(
+      `Checks:   ${
+        r.tests.command
+          ? `${r.tests.command}: ${r.tests.passed === null ? 'not run' : r.tests.passed ? s.green('passed') : s.red('failed')}`
+          : 'none run'
+      }`,
+    );
+    if (diffStat.trim()) out(`\n${diffStat.trimEnd()}`);
+    for (const f of r.followUps) out(s.yellow(`! ${f}`));
+  };
+  program
+    .command('implement <item>')
+    .description('carry out the approved plan in a local worktree on opencode/<kind>-<n> (nothing is pushed)')
+    .option('--deep', 'use the deep model tier (costs more)')
+    .option('--restart', 'discard the current implementation and start over')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
+      const { item, ref: r } = await itemByRef(ref);
+      await confirm(
+        `Let Claude edit files and run commands (including ${r.owner}/${r.name}'s own build and test scripts) ` +
+          `in a separate worktree on your machine? Nothing is pushed or posted.`,
+        o.yes,
+        'implement',
+      );
+      running(o.deep ? 'Implementing with the deep model' : 'Implementing');
+      const res = await rpc<{
+        output: WImplementation['record'];
+        diffStat: string;
+        costUsd: number;
+        prDraft: WDraft | null;
+      }>('implement.run', { itemId: item.id, tier: o.deep ? 'deep' : 'plan', restart: o.restart ?? false });
+      showImplementation(res.output, res.diffStat);
+      out('');
+      out(s.dim(`Cost: ${usd(res.costUsd)}`));
+      out(
+        res.output.commitSha
+          ? `Review it with \`opencode changes ${ref} --diff\` or open ${res.output.worktree}.` +
+              (res.prDraft ? ` PR description: draft #${res.prDraft.id}.` : '')
+          : 'Claude made no changes.',
+      );
+    });
+  program
+    .command('changes <item>')
+    .description("show an item's implementation (branch, checks, diff), or discard it")
+    .option('--diff', 'print the full diff')
+    .option('--discard', 'delete the worktree and its local branch')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { diff?: boolean; discard?: boolean; yes?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      const cur = await rpc<WImplementation | null>('implement.get', { itemId: item.id });
+      if (!cur)
+        throw new UsageError(`No implementation for ${ref}. Run \`opencode implement ${ref}\` first.`);
+      if (o.discard) {
+        await confirm(`Delete the worktree and branch ${cur.record.branch}?`, o.yes);
+        await rpc('implement.discard', { itemId: item.id });
+        return out('Discarded.');
+      }
+      if (o.diff)
+        return out((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd());
+      showImplementation(cur.record, '');
+    });
   program
     .command('process <item>')
     .description('run the automatic pipeline now (filters → triage → plan if relevant)')

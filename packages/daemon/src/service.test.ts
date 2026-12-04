@@ -135,7 +135,7 @@ const git = (cwd: string, ...args: string[]) =>
 function makeService(over: Partial<ConstructorParameters<typeof DaemonService>[0]> = {}) {
   const s = new DaemonService({
     db: h.db,
-    config: { ...defaultConfig(), budget: { dailyUsd: 5, perRunUsd: 0.5 } },
+    config: { ...defaultConfig(), budget: { dailyUsd: 5, perRunUsd: 0.5, implementRunUsd: 1 } },
     request,
     reposDir: join(base, 'repos'),
     version: '1.2.3',
@@ -404,7 +404,7 @@ describe('handlers', () => {
     const next = (await call('config.update', {
       patch: JSON.parse('{"budget":{"dailyUsd":2},"__proto__":{"polluted":true}}'),
     })) as { budget: { dailyUsd: number; perRunUsd: number } };
-    expect(next.budget).toEqual({ dailyUsd: 2, perRunUsd: 0.5 });
+    expect(next.budget).toEqual({ dailyUsd: 2, perRunUsd: 0.5, implementRunUsd: 1 });
     expect(JSON.parse(readFileSync(configPath, 'utf8')).budget.dailyUsd).toBe(2);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(() => call('config.update', { patch: { pollIntervalSec: 5 } })).toThrow();

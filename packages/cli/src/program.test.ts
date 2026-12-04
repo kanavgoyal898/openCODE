@@ -6,6 +6,7 @@ import {
   defaultConfig,
   openDb,
   opencodePaths,
+  ImplementOutputSchema,
   ProfileOutputSchema,
   TriageOutputSchema,
   type DbHandle,
@@ -58,6 +59,14 @@ const request: RequestFn = async (route, params) => {
   throw new Error(`unexpected ${route} ${JSON.stringify(params)}`);
 };
 const outputs = {
+  implement: {
+    summary: 'Updated the README',
+    changes: [{ path: 'README.md', what: 'note' }],
+    tests: { command: null, passed: null, notes: 'no tests' },
+    followUps: [],
+    prTitle: 'docs: note the fix',
+    prBody: 'Closes #1',
+  },
   triage: {
     relevant: true,
     category: 'bug',
@@ -111,21 +120,26 @@ beforeEach(async () => {
 
   const paths = opencodePaths(join(base, 'home'));
   h = openDb(':memory:');
-  runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => ({
-    sessionId: 's',
-    text: '',
-    data: (o.schema === TriageOutputSchema
-      ? outputs.triage
-      : o.schema === ProfileOutputSchema
-        ? outputs.profile
-        : outputs.plan) as never,
-    costUsd: 0.05,
-    usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
-    numTurns: 1,
-    durationMs: 1,
-    permissionDenials: 0,
-    attempts: 1,
-  }));
+  runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
+    if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), '# r\n\nFixed.\n');
+    return {
+      sessionId: 's',
+      text: '',
+      data: (o.schema === ImplementOutputSchema
+        ? outputs.implement
+        : o.schema === TriageOutputSchema
+          ? outputs.triage
+          : o.schema === ProfileOutputSchema
+            ? outputs.profile
+            : outputs.plan) as never,
+      costUsd: 0.05,
+      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      numTurns: 1,
+      durationMs: 1,
+      permissionDenials: 0,
+      attempts: 1,
+    };
+  });
   svc = new DaemonService({
     db: h.db,
     config: defaultConfig(),
@@ -258,6 +272,24 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(posted).toEqual([expect.objectContaining({ body: 'I can take this.', issue_number: 1 })]);
     expect((await cli(`draft post ${draftId} --yes`)).err).toMatch(/already posted/);
     expect((await cli('drafts --status posted')).out).toContain(`#${draftId}`);
+  });
+
+  it('implements only after confirmation, then shows, diffs and discards the change', async () => {
+    await cli('add octo/repo');
+    await settle();
+    expect((await cli('implement octo/repo#1 --yes')).err).toMatch(/no plan yet/i);
+    await cli('plan octo/repo#1');
+    expect((await cli('implement octo/repo#1')).err).toContain('--yes'); // not a TTY
+    const r = await cli('implement octo/repo#1', { isTTY: true, confirm: async () => true });
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/Branch:\s+opencode\/issue-1 @ [0-9a-f]{12}/);
+    expect(r.out).toContain('README.md');
+    expect(r.out).toMatch(/PR description: draft #\d+/);
+    expect((await cli('implement octo/repo#1 --yes')).err).toMatch(/already implemented/);
+    expect((await cli('changes octo/repo#1 --diff')).out).toContain('+Fixed.');
+    expect((await cli('changes octo/repo#1')).out).toContain('Worktree:');
+    expect((await cli('changes octo/repo#1 --discard --yes')).out).toBe('Discarded.');
+    expect((await cli('changes octo/repo#1')).err).toMatch(/No implementation/);
   });
 
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {
