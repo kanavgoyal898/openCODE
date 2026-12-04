@@ -1,0 +1,159 @@
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  toCliJsonSchema,
+  buildClaudeArgs,
+  checkClaudeCli,
+  ClaudeCliError,
+  ClaudeRunError,
+  runClaude,
+} from './runner.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'opencode-claude-'));
+
+/**
+ * Fake `claude` binary. Behaviour is chosen by FAKE_MODE; it echoes what it received
+ * (argv, stdin, whether GITHUB_TOKEN leaked) back in `result` so tests can assert on it.
+ */
+const fake = join(dir, 'claude');
+writeFileSync(
+  fake,
+  `#!/usr/bin/env node
+if (process.env.FAKE_MODE === 'early-exit') process.exit(3); // never reads stdin
+let input = '';
+process.stdin.on('data', (d) => (input += d)).on('end', () => {
+  const argv = process.argv.slice(2);
+  const mode = process.env.FAKE_MODE;
+  const resumed = argv.includes('--resume');
+  if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
+  if (mode === 'garbage') { console.error('boom'); process.exit(1); }
+  if (mode === 'hang') { setTimeout(() => {}, 60000); return; }
+  const env = {
+    type: 'result', subtype: 'success', is_error: false, session_id: resumed ? 'sess-2' : 'sess-1',
+    total_cost_usd: 0.01, num_turns: 1, duration_ms: 5,
+    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3 },
+    result: JSON.stringify({ argv, input, token: process.env.GITHUB_TOKEN ?? null }),
+  };
+  if (mode === 'structured') env.structured_output = { ok: true, n: 3 };
+  if (mode === 'bad-then-good') env.structured_output = resumed ? { ok: true, n: 1 } : { ok: 'nope' };
+  if (mode === 'always-bad') env.structured_output = { ok: 'nope' };
+  if (mode === 'error') { env.is_error = true; env.subtype = 'error_max_budget_usd'; }
+  console.log(JSON.stringify(env));
+});
+`,
+);
+chmodSync(fake, 0o755);
+
+const Out = z.object({ ok: z.boolean(), n: z.number().int() });
+const base = { prompt: 'hello', cwd: dir, model: 'haiku', claudeBin: fake };
+const withMode = (mode: string, extra: NodeJS.ProcessEnv = {}) => ({
+  ...process.env,
+  FAKE_MODE: mode,
+  ...extra,
+});
+
+describe('buildClaudeArgs', () => {
+  it('builds a restricted, read-only analysis invocation', () => {
+    const args = buildClaudeArgs({
+      model: 'sonnet',
+      resumeSessionId: 's',
+      maxBudgetUsd: 0.5,
+      jsonSchema: { a: 1 },
+    });
+    expect(args.slice(0, 7)).toEqual([
+      '-p',
+      '--output-format',
+      'json',
+      '--model',
+      'sonnet',
+      '--restricted',
+      '--strict-mcp-config',
+    ]);
+    expect(args).toEqual(
+      expect.arrayContaining(['--resume', 's', '--max-budget-usd', '0.5', '--json-schema', '{"a":1}']),
+    );
+    const allowed = args[args.indexOf('--allowedTools') + 1]!;
+    expect(allowed).toContain('Bash(git log:*)');
+    expect(allowed).not.toMatch(/Edit|Write/);
+    expect(args[args.indexOf('--disallowedTools') + 1]).toMatch(/Edit.*Write/);
+    expect(args.at(-2)).toBe('--disallowedTools'); // variadic flags come last
+  });
+});
+
+describe('toCliJsonSchema', () => {
+  it('omits the $schema meta reference the CLI rejects', () => {
+    const js = toCliJsonSchema(Out) as Record<string, unknown>;
+    expect(js).not.toHaveProperty('$schema');
+    expect(js).toMatchObject({ type: 'object', required: ['ok', 'n'] });
+  });
+});
+
+describe('runClaude', () => {
+  it('sends the prompt on stdin, scrubs GitHub tokens and reports usage', async () => {
+    const r = await runClaude({ ...base, env: withMode('plain', { GITHUB_TOKEN: 'secret' }) });
+    const echoed = JSON.parse(r.text);
+    expect(echoed.input).toBe('hello');
+    expect(echoed.token).toBeNull();
+    expect(r).toMatchObject({ sessionId: 'sess-1', costUsd: 0.01, attempts: 1, data: undefined });
+    expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheCreationTokens: 0 });
+  });
+
+  it('validates structured output against the schema', async () => {
+    const r = await runClaude({ ...base, schema: Out, env: withMode('structured') });
+    expect(r.data).toEqual({ ok: true, n: 3 });
+    const argv: string[] = JSON.parse(r.text).argv;
+    expect(JSON.parse(argv[argv.indexOf('--json-schema') + 1]!)).toMatchObject({ type: 'object' });
+  });
+
+  it('repairs a schema mismatch once via --resume and sums the cost', async () => {
+    const r = await runClaude({ ...base, schema: Out, env: withMode('bad-then-good') });
+    expect(r).toMatchObject({ data: { ok: true, n: 1 }, attempts: 2, sessionId: 'sess-2', costUsd: 0.02 });
+    const echoed = JSON.parse(r.text);
+    expect(echoed.argv).toContain('sess-1');
+    expect(echoed.input).toMatch(/did not match the required JSON schema/);
+  });
+
+  it('gives up after one repair, carrying the spent cost', async () => {
+    const err = await runClaude({ ...base, schema: Out, env: withMode('always-bad') }).catch((e) => e);
+    expect(err).toBeInstanceOf(ClaudeRunError);
+    expect(err).toMatchObject({ subtype: 'schema_mismatch', costUsd: 0.02, sessionId: 'sess-2' });
+  });
+
+  it('surfaces CLI-reported errors with their cost', async () => {
+    const err = await runClaude({ ...base, env: withMode('error') }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'error_max_budget_usd', costUsd: 0.01 });
+  });
+
+  it('survives a child that exits without reading a large prompt (EPIPE)', async () => {
+    const err = await runClaude({
+      ...base,
+      prompt: 'x'.repeat(1024 * 1024),
+      env: withMode('early-exit'),
+    }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'no_output' });
+  });
+
+  it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
+    await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({
+      subtype: 'no_output',
+    });
+    await expect(runClaude({ ...base, env: withMode('hang'), timeoutMs: 300 })).rejects.toMatchObject({
+      subtype: 'timeout',
+    });
+    await expect(runClaude({ ...base, claudeBin: join(dir, 'nope') })).rejects.toBeInstanceOf(ClaudeCliError);
+  });
+});
+
+describe('checkClaudeCli', () => {
+  it('accepts supported versions and rejects old or missing CLIs', async () => {
+    process.env.FAKE_VERSION = '2.1.336 (Claude Code)';
+    expect(await checkClaudeCli(fake)).toBe('2.1.336');
+    process.env.FAKE_VERSION = '2.0.9 (Claude Code)';
+    await expect(checkClaudeCli(fake)).rejects.toThrow(/too old/);
+    delete process.env.FAKE_VERSION;
+    await expect(checkClaudeCli(join(dir, 'nope'))).rejects.toThrow(/not found/);
+  });
+});

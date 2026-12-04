@@ -107,12 +107,23 @@ The user gets full create/read/update/delete access to everything stored per rep
 - **Raw access:** `opencode db export [--repo] > backup.json`, `opencode db import`, and `opencode db path` (to open the SQLite file in any DB browser). A schema version check runs on import.
 - User edits to profiles and plans are treated as authoritative. The hash includes the `user_edited` revision, so Claude's next run builds on the user's version rather than replacing it.
 
+## Repo mirrors (`packages/core/src/repos/mirror.ts`)
+
+Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, blobless partial clone**, so file contents are fetched only when a worktree needs them. Analysis runs in detached worktrees under `wt/<label>/`, for example `analysis` or `pr-42`, and these are force-reset and cleaned before every reuse. They never run in the user's own checkout. PR heads are fetched into `refs/pull/<n>/head`. `changedFiles`, `diffStat` and `commitCount` support incremental profile refresh. Owner, name and label are validated against path traversal. HTTPS credentials come from `gh auth git-credential` and are never stored.
+
 ## Claude runner (`packages/core/src/claude/runner.ts`)
 
-- Spawns `claude -p <prompt> --output-format json --model <m> --allowedTools "Read,Grep,Glob,Bash(git log:*),Bash(git diff:*)" --append-system-prompt <sys> [--resume id]` with cwd set to the repo worktree.
-- Passes `--json-schema` (generated from the zod schema) so the CLI returns structured output, then re-validates it with zod. On failure it retries once via `--resume`. `--max-budget-usd` caps each run.
-- Analysis runs are strictly read-only. Implementation runs only after approval, inside a dedicated **git worktree** on branch `opencode/<kind>-<n>`, with Edit/Write/Bash enabled. Afterwards the profile's test command runs.
-- Verified on Claude Code 2.1.336: `-p`, `--output-format`, `--json-schema`, `--resume`, `--allowedTools`, `--append-system-prompt`, `--model`, `--permission-mode`, `--max-budget-usd`. The runner checks `claude --version` at startup.
+Every analysis run is `claude -p --output-format json --model <m> --restricted --strict-mcp-config` with:
+
+- `--tools Read,Grep,Glob,Bash` and `--allowedTools Read,Grep,Glob,Bash(git log|diff|show|blame:*)`
+- `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`
+
+`--restricted` confines file tools to the worktree and ignores the analysed repo's settings files. The run's working directory is the worktree, and the prompt is sent on stdin.
+
+- `--json-schema` is generated from the zod schema (with the `$schema` key stripped, because the CLI rejects it), and `structured_output` is re-validated with zod. On a mismatch, the runner resumes the session once and asks for a correction.
+- `--max-budget-usd` caps each run. `total_cost_usd` is summed across attempts and is carried on `ClaudeRunError` too, so failed runs are still billed in the spend log.
+- `GITHUB_TOKEN` and `GH_TOKEN` are removed from the child's environment. Runs have a timeout. `checkClaudeCli()` requires CLI version 2.1.0 or later.
+- **Verified live** (Claude Code 2.1.336): when prompted to write a file and to read a file outside the worktree, both attempts were denied (2 permission denials). Cost: about $0.003 with Haiku.
 
 ## Item flow
 
