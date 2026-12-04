@@ -26,6 +26,7 @@ export * from './store/analyses.js';
 export * from './store/drafts.js';
 export * from './store/notes.js';
 export * from './store/events.js';
+export * from './store/transfer.js';
 export * from './store/profiles.js';
 export * from './pipeline/profile.js';
 export * from './pipeline/analyze.js';

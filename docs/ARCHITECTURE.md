@@ -114,7 +114,13 @@ The user gets full create/read/update/delete access to everything stored per rep
 - Deleting a repo or an item cascades to everything below it.
 
 - **VS Code:** every tree node has a context menu with Edit / Delete / Rebuild / Clear cache. A **"Database" view** lists the tables with row counts. Editing a row opens it as JSON or Markdown through a custom `opencode:` FileSystemProvider (`opencode:/repos/owner/name/profile.md`, `opencode:/items/owner/name/123/plan.md`), so a normal save writes back via RPC. Each delete asks for a modal confirmation.
-- **Raw access:** `opencode db export [--repo] > backup.json`, `opencode db import`, and `opencode db path` (to open the SQLite file in any DB browser). A schema version check runs on import.
+- **Raw access:** `opencode db export [--repo] > backup.json`, `opencode db import`, and `opencode db path` (to open the SQLite file in any DB browser).
+- **Export/import (`store/transfer.ts`):**
+  - The file is plain JSON `{format: "opencode-db", version, exportedAt, repos, profiles, items, analyses, drafts, notes, events}`. Its `version` is independent of the SQLite migrations. Older versions are upgraded on import, and newer ones are refused with "upgrade openCODE first".
+  - Import validates every row with strict zod schemas, so unknown or misspelled columns are errors. It also checks that every reference points inside the file, then writes everything in **one transaction** (all or nothing). Row ids are reassigned and all references remapped, so a backup can be merged into a DB that already has data.
+  - Repos are matched by `owner/name`. When one exists, `--on-conflict fail` (the default) aborts, `skip` keeps yours, and `replace` deletes yours first.
+  - Events come along with their repos. Global events (no repo) are imported only into a DB with no events yet, so restoring twice never double-counts spend against the budget.
+  - User edits (`userEdited` on profiles, plans and drafts) survive the round trip.
 - User edits to profiles and plans are treated as authoritative. The hash includes the `user_edited` revision, so Claude's next run builds on the user's version rather than replacing it.
 
 ## Repo mirrors (`packages/core/src/repos/mirror.ts`)
