@@ -1,22 +1,333 @@
 {
   "name": "@opencode/vscode",
+  "displayName": "openCODE",
   "version": "0.0.0",
   "private": true,
-  "description": "openCODE VS Code extension",
+  "description": "Watch GitHub repos; Claude Code triages new issues and PRs, plans the work and drafts comments, before you write code (draft-only).",
   "license": "MIT",
+  "publisher": "kanavgoyal898",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kanavgoyal898/openCODE"
+  },
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./bundle/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished",
+    "onFileSystem:opencode"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencode",
+          "title": "openCODE",
+          "icon": "$(eye)"
+        }
+      ]
+    },
+    "views": {
+      "opencode": [
+        {
+          "id": "opencode.items",
+          "name": "Issues & PRs"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "opencode.items",
+        "contents": "Watch a GitHub repository to get Claude-drafted plans for its new issues and PRs.\n[Add Repository](command:opencode.addRepo)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "opencode.refresh",
+        "title": "Refresh",
+        "category": "openCODE",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "opencode.addRepo",
+        "title": "Add Repository\u2026",
+        "category": "openCODE",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opencode.removeRepo",
+        "title": "Remove Repository\u2026",
+        "category": "openCODE",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "opencode.pauseRepo",
+        "title": "Pause Polling",
+        "category": "openCODE",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "opencode.resumeRepo",
+        "title": "Resume Polling",
+        "category": "openCODE",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "opencode.pollNow",
+        "title": "Poll Now",
+        "category": "openCODE",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "opencode.openItem",
+        "title": "Open Item",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.triage",
+        "title": "Triage (cheap model)",
+        "category": "openCODE",
+        "icon": "$(search)"
+      },
+      {
+        "command": "opencode.plan",
+        "title": "Plan of Action",
+        "category": "openCODE",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "opencode.planDeep",
+        "title": "Plan with Deep Model (costs more)",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.refine",
+        "title": "Refine Plan\u2026",
+        "category": "openCODE",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "opencode.openDraft",
+        "title": "Open Draft",
+        "category": "openCODE",
+        "icon": "$(note)"
+      },
+      {
+        "command": "opencode.discardDraft",
+        "title": "Discard Draft",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.ignore",
+        "title": "Ignore",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.done",
+        "title": "Mark Done",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.star",
+        "title": "Star",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.unstar",
+        "title": "Unstar",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.openOnGitHub",
+        "title": "Open on GitHub",
+        "category": "openCODE",
+        "icon": "$(github)"
+      },
+      {
+        "command": "opencode.editProfile",
+        "title": "Edit Repo Profile",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.rebuildProfile",
+        "title": "Rebuild Repo Profile",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.showCost",
+        "title": "Show Claude Spend",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.showLog",
+        "title": "Show Log",
+        "category": "openCODE"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opencode.addRepo",
+          "when": "view == opencode.items",
+          "group": "navigation@1"
+        },
+        {
+          "command": "opencode.pollNow",
+          "when": "view == opencode.items",
+          "group": "navigation@2"
+        },
+        {
+          "command": "opencode.refresh",
+          "when": "view == opencode.items",
+          "group": "navigation@3"
+        },
+        {
+          "command": "opencode.showCost",
+          "when": "view == opencode.items"
+        },
+        {
+          "command": "opencode.showLog",
+          "when": "view == opencode.items"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "opencode.plan",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "1_analyse@1"
+        },
+        {
+          "command": "opencode.refine",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "1_analyse@2"
+        },
+        {
+          "command": "opencode.triage",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "1_analyse@3"
+        },
+        {
+          "command": "opencode.planDeep",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "1_analyse@4"
+        },
+        {
+          "command": "opencode.openDraft",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "2_draft@1"
+        },
+        {
+          "command": "opencode.openOnGitHub",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "3_nav@1"
+        },
+        {
+          "command": "opencode.star",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "4_state@1"
+        },
+        {
+          "command": "opencode.ignore",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "4_state@2"
+        },
+        {
+          "command": "opencode.done",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "4_state@3"
+        },
+        {
+          "command": "opencode.unstar",
+          "when": "view == opencode.items && viewItem =~ /^item\\..*\\.starred$/",
+          "group": "4_state@1"
+        },
+        {
+          "command": "opencode.plan",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "inline"
+        },
+        {
+          "command": "opencode.pollNow",
+          "when": "view == opencode.items && viewItem =~ /^repo/",
+          "group": "inline"
+        },
+        {
+          "command": "opencode.pollNow",
+          "when": "view == opencode.items && viewItem =~ /^repo/",
+          "group": "1_repo@1"
+        },
+        {
+          "command": "opencode.pauseRepo",
+          "when": "view == opencode.items && viewItem == repo",
+          "group": "1_repo@2"
+        },
+        {
+          "command": "opencode.resumeRepo",
+          "when": "view == opencode.items && viewItem == repo.paused",
+          "group": "1_repo@2"
+        },
+        {
+          "command": "opencode.editProfile",
+          "when": "view == opencode.items && viewItem =~ /^repo/",
+          "group": "2_profile@1"
+        },
+        {
+          "command": "opencode.rebuildProfile",
+          "when": "view == opencode.items && viewItem =~ /^repo/",
+          "group": "2_profile@2"
+        },
+        {
+          "command": "opencode.removeRepo",
+          "when": "view == opencode.items && viewItem =~ /^repo/",
+          "group": "9_danger@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "opencode.discardDraft",
+          "when": "false"
+        },
+        {
+          "command": "opencode.unstar",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "openCODE",
+      "properties": {
+        "opencode.cliPath": {
+          "type": "string",
+          "default": "opencode",
+          "description": "Path to the `opencode` CLI, used to start the daemon when it isn't running."
+        },
+        "opencode.home": {
+          "type": "string",
+          "default": "",
+          "description": "openCODE data directory (default: ~/.opencode). Must match the daemon's OPENCODE_HOME."
+        },
+        "opencode.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Notify when a new relevant issue or PR has been analysed."
+        }
+      }
     }
   },
-  "files": [
-    "dist"
-  ],
+  "scripts": {
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=bundle/extension.cjs --sourcemap"
+  },
   "dependencies": {
     "@opencode/core": "0.0.0"
+  },
+  "devDependencies": {
+    "@opencode/daemon": "0.0.0",
+    "@types/vscode": "~1.95.0",
+    "esbuild": "^0.28.2"
   }
 }
