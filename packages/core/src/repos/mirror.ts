@@ -25,6 +25,14 @@ export interface MirrorOptions {
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
+/**
+ * Per-mirror mutex (keyed by git dir, shared across RepoMirror instances in this process): git
+ * operations that write refs or worktrees must not run concurrently on the same repository.
+ */
+const locks = new Map<string, Promise<unknown>>();
+/** Last successful fetch per mirror, for `freshen()` throttling. */
+const lastFetch = new Map<string, number>();
+
 function assertSafe(kind: string, value: string): void {
   if (!SAFE_SEGMENT.test(value) || value === '.' || value === '..') {
     throw new Error(`Unsafe ${kind}: ${JSON.stringify(value)}`);
@@ -60,22 +68,50 @@ export class RepoMirror {
     });
   }
 
+  /** Run `fn` while holding this mirror's lock. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = locks.get(this.gitDir) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    locks.set(
+      this.gitDir,
+      next.catch(() => {}),
+    );
+    return next;
+  }
+
   get exists(): boolean {
     return existsSync(join(this.gitDir, 'HEAD'));
   }
 
   /** Clone on first use, otherwise fetch. Returns the remote default branch name. */
-  async sync(): Promise<string> {
-    if (!this.exists) {
-      mkdirSync(this.root, { recursive: true, mode: 0o700 });
-      await run(this.gitBin, [...CRED_ARGS, 'clone', '--bare', '--filter=blob:none', this.url, this.gitDir], {
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      });
-      await this.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*']);
-    } else {
-      await this.git(['fetch', '--prune', '--quiet', 'origin']);
-    }
-    return this.defaultBranch();
+  sync(): Promise<string> {
+    return this.locked(async () => {
+      if (!this.exists) {
+        mkdirSync(this.root, { recursive: true, mode: 0o700 });
+        await run(
+          this.gitBin,
+          [...CRED_ARGS, 'clone', '--bare', '--filter=blob:none', this.url, this.gitDir],
+          {
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+          },
+        );
+        await this.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*']);
+      } else {
+        await this.git(['fetch', '--prune', '--quiet', 'origin']);
+      }
+      lastFetch.set(this.gitDir, Date.now());
+      return this.defaultBranch();
+    });
+  }
+
+  /**
+   * Like `sync()`, but skips the network fetch if this mirror was fetched within `maxAgeMs`
+   * (so a burst of analyses after one poll doesn't fetch N times).
+   */
+  async freshen(maxAgeMs = 60_000): Promise<string> {
+    const last = lastFetch.get(this.gitDir);
+    if (this.exists && last !== undefined && Date.now() - last < maxAgeMs) return this.defaultBranch();
+    return this.sync();
   }
 
   async defaultBranch(): Promise<string> {
@@ -90,8 +126,15 @@ export class RepoMirror {
   /** Fetch a PR head into `refs/pull/<n>/head` and return its SHA. */
   async fetchPullHead(number: number): Promise<string> {
     if (!Number.isInteger(number) || number <= 0) throw new Error(`Invalid PR number ${number}`);
-    await this.git(['fetch', '--quiet', 'origin', `+refs/pull/${number}/head:refs/pull/${number}/head`]);
-    return this.resolve(`refs/pull/${number}/head`);
+    return this.locked(async () => {
+      await this.git(['fetch', '--quiet', 'origin', `+refs/pull/${number}/head:refs/pull/${number}/head`]);
+      return this.resolve(`refs/pull/${number}/head`);
+    });
+  }
+
+  /** Best common ancestor of two commits (the base a PR's changes are measured against). */
+  async mergeBase(a: string, b: string): Promise<string> {
+    return (await this.git(['merge-base', a, b])).trim();
   }
 
   /** Changed paths between two commits (for incremental profile refresh). */
@@ -119,25 +162,30 @@ export class RepoMirror {
    */
   async worktree(label: string, rev: string): Promise<string> {
     const path = this.worktreePath(label);
-    const sha = await this.resolve(rev);
-    if (existsSync(join(path, '.git'))) {
-      await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
-      await this.git(['clean', '-fdxq'], path);
-    } else {
-      mkdirSync(join(this.root, 'wt'), { recursive: true });
-      await this.git(['worktree', 'prune']);
-      await this.git(['worktree', 'add', '--quiet', '--detach', '--force', path, sha]);
-    }
-    return path;
+    return this.locked(async () => {
+      const sha = await this.resolve(rev);
+      if (existsSync(join(path, '.git'))) {
+        await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
+        await this.git(['clean', '-fdxq'], path);
+      } else {
+        mkdirSync(join(this.root, 'wt'), { recursive: true });
+        await this.git(['worktree', 'prune']);
+        await this.git(['worktree', 'add', '--quiet', '--detach', '--force', path, sha]);
+      }
+      return path;
+    });
   }
 
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
-    if (existsSync(path)) await this.git(['worktree', 'remove', '--force', path]);
+    await this.locked(async () => {
+      if (existsSync(path)) await this.git(['worktree', 'remove', '--force', path]);
+    });
   }
 
   /** Delete the mirror and all worktrees from disk. */
   destroy(): void {
     rmSync(this.root, { recursive: true, force: true });
+    lastFetch.delete(this.gitDir);
   }
 }

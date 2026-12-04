@@ -1,4 +1,4 @@
-import { and, desc, eq, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
@@ -40,6 +40,7 @@ export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertRes
     state: n.state,
     labels: [...n.labels].sort(),
     author: n.author,
+    authorIsBot: n.authorIsBot,
     htmlUrl: n.htmlUrl,
     isDraft: n.isDraft,
     headSha: n.headSha,
@@ -127,6 +128,26 @@ export function updateItem(db: Db, id: number, patch: z.input<typeof UpdateItemS
   const v = UpdateItemSchema.parse(patch);
   if (Object.keys(v).length === 0) return getItem(db, id);
   return must(db.update(items).set(v).where(eq(items.id, id)).returning().get(), 'item', id);
+}
+
+/**
+ * Move an item to `to` only if its CURRENT status (in the DB, at write time) is one of `from`.
+ * Atomic, so a status the user set while a long Claude run was in flight is never overwritten.
+ * Returns true if the status changed.
+ */
+export function advanceItemStatus(
+  db: Db,
+  id: number,
+  from: (typeof ITEM_STATUSES)[number][],
+  to: (typeof ITEM_STATUSES)[number],
+): boolean {
+  return (
+    db
+      .update(items)
+      .set({ status: to })
+      .where(and(eq(items.id, id), inArray(items.status, from)))
+      .run().changes > 0
+  );
 }
 
 /** Deletes the item and (via FK cascade) its analyses, drafts and notes. */

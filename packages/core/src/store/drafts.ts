@@ -34,10 +34,11 @@ export function getDraft(db: Db, id: number): Draft {
 
 export function listDrafts(
   db: Db,
-  q: { itemId?: number; status?: (typeof DRAFT_STATUSES)[number] } = {},
+  q: { itemId?: number; status?: (typeof DRAFT_STATUSES)[number]; type?: (typeof DRAFT_TYPES)[number] } = {},
 ): Draft[] {
   const where: SQL[] = [];
   if (q.itemId !== undefined) where.push(eq(drafts.itemId, q.itemId));
+  if (q.type) where.push(eq(drafts.type, q.type));
   if (q.status) where.push(eq(drafts.status, q.status));
   return db
     .select()
@@ -66,7 +67,7 @@ function updateOpen(db: Db, id: number, set: Partial<typeof drafts.$inferInsert>
 
 /** Edit an unposted draft (e.g. saved from the editor). */
 export function updateDraftBody(db: Db, id: number, body: string): Draft {
-  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body) });
+  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body), userEdited: true });
 }
 
 export function discardDraft(db: Db, id: number): Draft {

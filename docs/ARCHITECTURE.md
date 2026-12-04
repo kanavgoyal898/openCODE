@@ -48,14 +48,14 @@ openCODE/                         # npm workspaces monorepo
                                   #   difficulty/category/status, unread dot
     src/commands.ts               # addRepo, analyze, refine, approveComment, discard,
                                   #   implement, openWorktree, openPr, rebuildProfile, showCost
-    src/views/plan.ts             # opens ~/.opencode/out/<owner>/<repo>/<n>/plan.md in Markdown preview
-    src/views/draft.ts            # opens draft-comment.md as an editable file + CodeLens
+    src/views/plan.ts             # opens opencode:/items/<owner>/<repo>/<n>/plan.md (DB-backed) in Markdown preview
+    src/views/draft.ts            # opens opencode:/…/draft-comment.md as an editable virtual doc + CodeLens
                                   #   "Approve & Post | Discard"; posts the edited text
     src/statusBar.ts              # "openCODE: 3 new · $0.42 today"
     package.json                  # contributes viewsContainer, views, commands, menus, config
 ```
 
-The user sees results as files in `~/.opencode/out/…`: `plan.md`, `draft-comment.md`, and `review.md` for PRs. The user can read and edit them as normal files in VS Code, and the edited draft is exactly what gets posted.
+Results live in the DB and are shown as editable `opencode:` virtual documents: `profile.md`, `plan.md`, `draft-comment.md`, and `review.md` for PRs. Saving writes back through RPC, so the edited draft is exactly what gets posted.
 
 ## GitHub polling
 
@@ -155,11 +155,36 @@ Every run, successful or failed, is recorded in `events` with its cost. Profile 
 
 **Measured on this repo (Sonnet):** a first build cost **$0.096** (10 turns, 26 s), and a second call skipped at **$0**.
 
-1. The daemon polls, then upserts items. The rule filter and the hash check run next, then Haiku triage.
-2. When an item is relevant, the daemon emits an RPC event. VS Code then refreshes the tree and shows a notification with **Open Plan** and **Ignore** buttons. If VS Code is closed, an OS notification appears instead.
-3. The Sonnet plan writes `plan.md`: summary, root-cause hypothesis, affected files (verified with Grep), steps, risks, test plan and effort. If a comment is warranted, it also writes `draft-comment.md`. For PRs it writes `review.md` with line-level suggestions.
+## Analysis pipeline (`packages/core/src/pipeline/analyze.ts`)
+
+| Function      | What it does                                                                                                                                                                                                                                   | Model (default)  |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `processItem` | The daemon's entry point after a poll. It skips items that aren't open ($0) and applies the free rule filter (filtered items become `ignored`). Then it runs triage, and a plan only if triage says the item is relevant and lazy mode is off. | —                |
+| `triageItem`  | Category, difficulty, relevance, and whether a comment is needed                                                                                                                                                                               | `haiku`          |
+| `planItem`    | Summary, root cause, affected files, steps, risks, test plan, effort, open questions, a **comment draft**, and for PRs a **review draft** with line comments. `tier: 'deep'` uses Opus.                                                        | `sonnet`         |
+| `refineItem`  | **Resumes the plan's Claude session** with the contributor's request and any comments posted since, so the repo context isn't paid for again                                                                                                   | the plan's model |
+
+Each stage works the same way:
+
+1. **Context.** The item is loaded and the mirror is fetched (`freshen()`, at most once a minute per repo; git operations on a mirror are serialised by a per-mirror lock). The repo profile is built if missing, always _before_ any stage, so cache keys are stable. The thread is fetched: issue comments, plus reviews and inline review comments for PRs, newest N. Repo-wide and per-item notes are added. For PRs, the mirror fetches `refs/pull/<n>/head` and computes the merge base and `git diff --stat`.
+2. **Cache.** `computeInputHash` covers stage, model, item content (title, body hash, labels, state, PR head), comment `kind:id` plus edit time, profile commit and revision, notes, and the refine text. Bumping `PROMPT_VERSION` invalidates everything. On a hit the cached analysis is returned for **$0**. An exact repeat of the latest refine request (for example a double submit) is also served from the cache.
+3. **Budget.** `reserveBudget` holds `min(perRun, remaining)` in a process-wide `BudgetLedger`, so concurrent runs can't overshoot the daily cap. That amount is passed as `--max-budget-usd`. The hold is released only after the run's cost is in `events`. Failed runs record their cost too.
+4. **Run.** The worktree is `wt/analysis` at the default branch, or `wt/pr-<n>` at the PR head. The run uses the restricted, read-only runner with the shared "untrusted data" system prompt.
+5. **Store.** The analysis is saved, with the plan rendered as Markdown in `outputMd`. Drafts are synced: an untouched open draft is superseded (discarded), but a **user-edited draft (`drafts.user_edited`) is never replaced**. Status moves forward automatically only through `new → triaged → analyzed`, and a status set by the user is never overridden (the change is a conditional `UPDATE … WHERE status IN (…)`, so it also holds when the user acts during a run). When a new plan no longer wants a comment or review, the untouched old draft is discarded too.
+
+**User-edited plans (§6.4):** `processItem` never auto re-plans over a plan the user edited; it returns `planHeld` instead. `refineItem` sends the user's edited Markdown as the plan of record. `refineItem` also passes comments created _or edited_ since the base plan.
+
+**Prompt-injection hardening:** all third-party text sits inside fences: `<item>`, one `<comment>` per comment, and `<pr_diff_stat>`. Invisible characters are stripped: all Unicode format characters (`\p{Cf}`: zero-width, bidi, BOM, soft hyphen, the U+E0000 tag block used for ASCII smuggling), plus U+034F and the variation-selector supplement. ZWJ and ZWNJ are kept for emoji and scripts such as Persian, and tag matching tolerates them. Anything resembling the fence's own tag is neutralised (`</item>`, `< /item>`, `<\/item>`, any case). Authorship appears only in escaped attributes, so a comment can't fake a separator and pose as a maintainer.
+
+**Measured live** on PR #12 of this repo (fresh DB): profile **$0.138**, triage **$0.003** (Haiku) and plan **$0.092** (Sonnet). The plan produced a comment draft and a review with 3 line comments, for **$0.23** in total. Repeat runs cost **$0**.
+
+## Item flow
+
+1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.
+2. When an item is relevant, the daemon emits an RPC event. VS Code refreshes the tree and shows a notification with **Open Plan** and **Ignore** buttons. If VS Code is closed, an OS notification appears instead.
+3. Plans, drafts and profiles live in the DB. VS Code opens them as editable `opencode:` virtual documents, and saving writes back through RPC. The CLI prints them, or opens `$EDITOR` for edits.
 4. The user acts from the tree's context menu or CodeLens:
-   - **Approve & Post** sends the edited draft via Octokit.
+   - **Approve & Post** sends the edited draft via Octokit, and the draft is then marked as posted.
    - **Implement** runs `implement.ts` in a worktree.
    - **Open Worktree** opens it in a new VS Code window so the user can review the diff.
    - **Open PR** forks the repo if needed, pushes, and opens the PR.

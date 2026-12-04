@@ -22,7 +22,7 @@ docs/              ARCHITECTURE.md, ADRs
 .github/           CI workflows, templates, CODEOWNERS, dependabot
 ```
 
-Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests always do): `opencode.db`, `repos/` mirrors, `out/` plans and drafts, and `opencode.sock`. **Never** commit any of it.
+Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests always do): `opencode.db` (everything, including profiles, plans and drafts), `repos/` mirrors and worktrees, `config.json`, and `opencode.sock`. **Never** commit any of it.
 
 ## 3. Commands
 

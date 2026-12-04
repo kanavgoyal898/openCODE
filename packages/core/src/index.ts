@@ -28,6 +28,7 @@ export * from './store/notes.js';
 export * from './store/events.js';
 export * from './store/profiles.js';
 export * from './pipeline/profile.js';
+export * from './pipeline/analyze.js';
 export { openDb, MIGRATIONS_DIR, type Db, type DbHandle } from './db/client.js';
 
 /** Parse an `owner/repo#123` reference. Returns null when the input is malformed. */

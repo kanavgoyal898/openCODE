@@ -82,6 +82,8 @@ export const items = sqliteTable(
     state: text('state', { enum: ITEM_STATES }).notNull().default('open'),
     labels: text('labels', { mode: 'json' }).$type<string[]>().notNull().default([]),
     author: text('author'),
+    /** GitHub `user.type === 'Bot'` or a `[bot]` login, so the free bot filter works from the DB. */
+    authorIsBot: integer('author_is_bot', { mode: 'boolean' }).notNull().default(false),
     htmlUrl: text('html_url'),
     isDraft: integer('is_draft', { mode: 'boolean' }).notNull().default(false),
     headSha: text('head_sha'),
@@ -129,6 +131,8 @@ export const drafts = sqliteTable(
     analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
     type: text('type', { enum: DRAFT_TYPES }).notNull(),
     body: text('body').notNull(),
+    /** Set when the user edited the body; re-plans never replace such a draft. */
+    userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
     status: text('status', { enum: DRAFT_STATUSES }).notNull().default('draft'),
     githubUrl: text('github_url'),
     postedAt: integer('posted_at', { mode: 'timestamp_ms' }),
