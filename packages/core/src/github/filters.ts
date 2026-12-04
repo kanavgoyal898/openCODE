@@ -1,10 +1,10 @@
-import { FiltersSchema, type Filters } from '../config.js';
+import { FiltersSchema, type FilterOverrides, type Filters } from '../config.js';
 import type { NormalizedItem } from './types.js';
 
 export type FilterResult = { pass: true } | { pass: false; reason: string };
 
 /** Merge global default filters with per-repo overrides (repo wins, key by key). */
-export function resolveFilters(defaults: Filters, repoOverrides: Partial<Filters> = {}): Filters {
+export function resolveFilters(defaults: Filters, repoOverrides: FilterOverrides = {}): Filters {
   return FiltersSchema.parse({ ...defaults, ...repoOverrides });
 }
 

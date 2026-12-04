@@ -1,0 +1,127 @@
+import { and, desc, eq, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
+import type { Db } from '../db/client.js';
+import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
+import type { NormalizedItem } from '../github/types.js';
+import { sha256 } from '../util/hash.js';
+import { must } from './errors.js';
+
+export type Item = typeof items.$inferSelect;
+
+/** Fields whose change means the item's content changed (and analyses may be stale). */
+const CONTENT_FIELDS = [
+  'title',
+  'bodyHash',
+  'state',
+  'labels',
+  'headSha',
+  'commentsCount',
+  'isDraft',
+] as const;
+
+export interface UpsertResult {
+  item: Item;
+  created: boolean;
+  /** True when content fields changed (always true when created). */
+  changed: boolean;
+}
+
+/** Insert or update an item from the poller. Never touches user fields (status/starred/seen). */
+export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertResult {
+  const values = {
+    kind: n.kind,
+    title: n.title,
+    body: n.body,
+    bodyHash: sha256(n.body),
+    state: n.state,
+    labels: [...n.labels].sort(),
+    author: n.author,
+    htmlUrl: n.htmlUrl,
+    isDraft: n.isDraft,
+    headSha: n.headSha,
+    commentsCount: n.commentsCount,
+    ghUpdatedAt: n.ghUpdatedAt,
+  };
+  return db.transaction((tx) => {
+    const existing = tx
+      .select()
+      .from(items)
+      .where(and(eq(items.repoId, repoId), eq(items.number, n.number)))
+      .get();
+    if (!existing) {
+      const item = tx
+        .insert(items)
+        .values({ repoId, number: n.number, ...values })
+        .returning()
+        .get();
+      return { item, created: true, changed: true };
+    }
+    // PR head SHA comes from a separate call; don't let an un-enriched poll erase it.
+    const next = { ...values, headSha: values.headSha ?? existing.headSha };
+    const changed = CONTENT_FIELDS.some(
+      (k) => JSON.stringify(existing[k]) !== JSON.stringify(next[k as keyof typeof next]),
+    );
+    const item = tx.update(items).set(next).where(eq(items.id, existing.id)).returning().get();
+    return { item, created: false, changed };
+  });
+}
+
+export function getItem(db: Db, id: number): Item {
+  return must(db.select().from(items).where(eq(items.id, id)).get(), 'item', id);
+}
+
+export function findItem(db: Db, repoId: number, number: number): Item | undefined {
+  return db
+    .select()
+    .from(items)
+    .where(and(eq(items.repoId, repoId), eq(items.number, number)))
+    .get();
+}
+
+export const ListItemsSchema = z
+  .object({
+    repoId: z.number().int().positive(),
+    status: z.enum(ITEM_STATUSES),
+    kind: z.enum(ITEM_KINDS),
+    starred: z.boolean(),
+    unseen: z.boolean(),
+    limit: z.number().int().min(1).max(500).default(100),
+    offset: z.number().int().min(0).default(0),
+  })
+  .partial()
+  .strict();
+
+/** Most recently updated on GitHub first. */
+export function listItems(db: Db, query: z.input<typeof ListItemsSchema> = {}): Item[] {
+  const q = ListItemsSchema.parse(query);
+  const where: SQL[] = [];
+  if (q.repoId !== undefined) where.push(eq(items.repoId, q.repoId));
+  if (q.status) where.push(eq(items.status, q.status));
+  if (q.kind) where.push(eq(items.kind, q.kind));
+  if (q.starred !== undefined) where.push(eq(items.starred, q.starred));
+  if (q.unseen) where.push(eq(items.seen, false));
+  return db
+    .select()
+    .from(items)
+    .where(where.length ? and(...where) : undefined)
+    .orderBy(desc(items.ghUpdatedAt), desc(items.id))
+    .limit(q.limit ?? 100)
+    .offset(q.offset ?? 0)
+    .all();
+}
+
+export const UpdateItemSchema = z
+  .object({ status: z.enum(ITEM_STATUSES), starred: z.boolean(), seen: z.boolean() })
+  .partial()
+  .strict();
+
+export function updateItem(db: Db, id: number, patch: z.input<typeof UpdateItemSchema>): Item {
+  const v = UpdateItemSchema.parse(patch);
+  if (Object.keys(v).length === 0) return getItem(db, id);
+  return must(db.update(items).set(v).where(eq(items.id, id)).returning().get(), 'item', id);
+}
+
+/** Deletes the item and (via FK cascade) its analyses, drafts and notes. */
+export function deleteItem(db: Db, id: number): Item {
+  return must(db.delete(items).where(eq(items.id, id)).returning().get(), 'item', id);
+}

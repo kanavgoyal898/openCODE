@@ -10,21 +10,35 @@ export const ModelsSchema = z.object({
   deep: z.string().min(1).default('opus'),
 });
 
-/** Which issues/PRs a repo watch picks up. Also stored per repo in the DB. */
-export const FiltersSchema = z.object({
-  kinds: z
-    .array(z.enum(['issue', 'pr']))
-    .min(1)
-    .default(['issue', 'pr']),
+const filterFields = {
+  kinds: z.array(z.enum(['issue', 'pr'])).min(1),
   /** If non-empty, the item must carry at least one of these labels. */
-  labels: z.array(z.string()).default([]),
-  excludeLabels: z.array(z.string()).default([]),
-  ignoreBots: z.boolean().default(true),
-  ignoreDraftPrs: z.boolean().default(true),
+  labels: z.array(z.string()),
+  excludeLabels: z.array(z.string()),
+  ignoreBots: z.boolean(),
+  ignoreDraftPrs: z.boolean(),
   /** Case-insensitive substrings matched against title + body. */
-  keywordsAllow: z.array(z.string()).default([]),
-  keywordsDeny: z.array(z.string()).default([]),
+  keywordsAllow: z.array(z.string()),
+  keywordsDeny: z.array(z.string()),
+};
+
+/** Which issues/PRs a repo watch picks up (global defaults, fully populated). */
+export const FiltersSchema = z.object({
+  kinds: filterFields.kinds.default(['issue', 'pr']),
+  labels: filterFields.labels.default([]),
+  excludeLabels: filterFields.excludeLabels.default([]),
+  ignoreBots: filterFields.ignoreBots.default(true),
+  ignoreDraftPrs: filterFields.ignoreDraftPrs.default(true),
+  keywordsAllow: filterFields.keywordsAllow.default([]),
+  keywordsDeny: filterFields.keywordsDeny.default([]),
 });
+
+/**
+ * Per-repo overrides: only keys the user set explicitly, with NO defaults, so changes to the
+ * global defaults still reach every repo that didn't override that key.
+ */
+export const FilterOverridesSchema = z.object(filterFields).partial().strict();
+export type FilterOverrides = z.infer<typeof FilterOverridesSchema>;
 export type Filters = z.infer<typeof FiltersSchema>;
 
 export const ConfigSchema = z.object({
