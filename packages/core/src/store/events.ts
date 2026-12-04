@@ -1,4 +1,4 @@
-import { and, desc, gte, like, sql, sum } from 'drizzle-orm';
+import { and, desc, eq, gte, like, sql, sum } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { events } from '../db/schema.js';
 
@@ -47,12 +47,18 @@ export function spendSince(db: Db, since: Date): number {
   return Number(row?.total ?? 0);
 }
 
-/** The most recent `draft.*` posting event for a draft (to detect an interrupted post). */
-export function lastDraftPostEvent(db: Db, draftId: number) {
+/** The most recent `draft.*` posting event of this kind (comment/review) on an item. */
+export function lastPostEvent(db: Db, itemId: number, kind: string) {
   return db
     .select()
     .from(events)
-    .where(and(like(events.type, 'draft.%'), sql`json_extract(${events.detail}, '$.draftId') = ${draftId}`))
+    .where(
+      and(
+        like(events.type, 'draft.%'),
+        eq(events.itemId, itemId),
+        sql`json_extract(${events.detail}, '$.kind') = ${kind}`,
+      ),
+    )
     .orderBy(desc(events.id))
     .limit(1)
     .get();

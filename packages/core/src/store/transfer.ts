@@ -254,6 +254,7 @@ export function importDb(
     const repoMap = new Map<number, number>();
     const itemMap = new Map<number, number>();
     const analysisMap = new Map<number, number>();
+    const draftMap = new Map<number, number>();
 
     for (const { id: oldId, ...row } of file.repos) {
       const ref = `${row.owner}/${row.name}`;
@@ -303,13 +304,16 @@ export function importDb(
       analysisMap.set(oldId, newId);
       summary.inserted.analyses++;
     }
-    for (const { id: _id, itemId, analysisId, ...row } of file.drafts) {
+    for (const { id: oldId, itemId, analysisId, ...row } of file.drafts) {
       const newItem = itemMap.get(itemId);
       if (newItem === undefined) continue;
       const newAnalysis = analysisId === null ? null : (analysisMap.get(analysisId) ?? null);
-      tx.insert(drafts)
+      const newId = tx
+        .insert(drafts)
         .values({ ...row, itemId: newItem, analysisId: newAnalysis })
-        .run();
+        .returning({ id: drafts.id })
+        .get().id;
+      draftMap.set(oldId, newId);
       summary.inserted.drafts++;
     }
     for (const { id: _id, repoId, itemId, ...row } of file.notes) {
@@ -340,9 +344,14 @@ export function importDb(
         )
         .get();
       if (dup) continue;
+      // Posting events name their draft; drafts get new ids on import.
+      const draftId = row.detail.draftId;
+      const detail =
+        typeof draftId === 'number' ? { ...row.detail, draftId: draftMap.get(draftId) ?? null } : row.detail;
       tx.insert(events)
         .values({
           ...row,
+          detail,
           repoId: repoId === null ? null : repoMap.get(repoId)!,
           itemId: itemId === null ? null : (itemMap.get(itemId) ?? null),
         })

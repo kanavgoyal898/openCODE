@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { draftBodyHash, opencodePaths, RpcError, VERSION } from '@opencode/core/rpc';
+import { draftBodyHash, opencodePaths, RpcError, showDeceptiveChars, VERSION } from '@opencode/core/rpc';
 import * as vscode from 'vscode';
 import { Connection, type ConnectionState } from './connection.js';
 import { DocNotFoundError, readDoc, writeDoc, type Rpc } from './docs.js';
@@ -357,19 +357,39 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const d = await rpc<Draft & { itemId: number }>('drafts.get', { id: draftId });
     if (d.status !== 'draft') throw new Error(`Draft #${d.id} is already ${d.status}`);
+    if (d.type === 'pr')
+      throw new Error(`Draft #${d.id} is a pull request description; it is used when opening a PR`);
     const { item, repo } = await rpc<{ item: WireItem; repo: WireRepo }>('items.get', { id: d.itemId });
     const ref = `${repo.owner}/${repo.name}#${item.number}`;
     const what = d.type === 'review' ? 'review' : 'comment';
     const ok = await vscode.window.showWarningMessage(
       `Post this ${what} publicly to ${ref} on GitHub?`,
-      { modal: true, detail: d.body.length > 600 ? `${d.body.slice(0, 600)}…` : d.body },
+      // The full text, with any control characters made visible: approve exactly what is posted.
+      { modal: true, detail: showDeceptiveChars(d.body) },
       'Post',
     );
     if (ok !== 'Post') return;
     // The hash pins the text just shown: if the draft changed meanwhile, nothing is posted.
-    const r = await progress(`openCODE: posting to ${ref}…`, () =>
-      rpc<{ url: string }>('drafts.post', { id: d.id, bodyHash: draftBodyHash(d.body) }),
-    );
+    const post = (force: boolean) =>
+      progress(`openCODE: posting to ${ref}…`, () =>
+        rpc<{ url: string }>('drafts.post', { id: d.id, bodyHash: draftBodyHash(d.body), force }),
+      );
+    let r: { url: string };
+    try {
+      r = await post(false);
+    } catch (err) {
+      if (!(err instanceof RpcError && err.data?.type === 'PostBlockedError')) throw err;
+      const choice = await vscode.window.showWarningMessage(
+        'An earlier attempt to post here did not finish, so it may already be on GitHub.',
+        { modal: true, detail: `${err.message}\n\nCheck the item on GitHub first.` },
+        'Open on GitHub',
+        'I checked: Post Anyway',
+      );
+      if (choice === 'Open on GitHub' && item.htmlUrl)
+        await vscode.env.openExternal(vscode.Uri.parse(item.htmlUrl));
+      if (choice !== 'I checked: Post Anyway') return;
+      r = await post(true);
+    }
     if (doc) {
       await vscode.window.showTextDocument(doc);
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');

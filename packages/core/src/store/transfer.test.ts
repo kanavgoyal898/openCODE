@@ -5,7 +5,7 @@ import { normalizeIssue } from '../github/types.js';
 import { saveAnalysis, updateAnalysisByUser } from './analyses.js';
 import { createDraft, listDrafts, updateDraftBody } from './drafts.js';
 import { ConflictError } from './errors.js';
-import { recordEvent, spendSince } from './events.js';
+import { lastPostEvent, recordEvent, spendSince } from './events.js';
 import { listItems, upsertItem } from './items.js';
 import { addNote, listNotes } from './notes.js';
 import { getProfile, saveGeneratedProfile } from './profiles.js';
@@ -106,6 +106,25 @@ describe('export/import', () => {
       'item note',
     );
     expect(listRepos(dst.db)).toHaveLength(2);
+  });
+
+  it('remaps the draft named by posting events', () => {
+    seed(dst.db, 'other', 'repo');
+    seed(src.db);
+    const srcItem = listItems(src.db)[0]!;
+    const srcDraft = listDrafts(src.db, { itemId: srcItem.id })[0]!;
+    recordEvent(src.db, {
+      type: 'draft.posting',
+      repoId: srcItem.repoId,
+      itemId: srcItem.id,
+      detail: { draftId: srcDraft.id, kind: 'comment' },
+    });
+    importDb(dst.db, viaJson(exportDb(src.db)));
+    const repo = findRepo(dst.db, 'o', 'r')!;
+    const [item] = listItems(dst.db, { repoId: repo.id });
+    const draft = listDrafts(dst.db, { itemId: item!.id })[0]!;
+    expect(draft.id).not.toBe(srcDraft.id);
+    expect(lastPostEvent(dst.db, item!.id, 'comment')?.detail).toMatchObject({ draftId: draft.id });
   });
 
   it('exports a single repo with only its rows and events', () => {

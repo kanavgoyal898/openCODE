@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
-import { draftBodyHash, PROTOCOL_VERSION, type RpcClient } from '@opencode/core/rpc';
+import { draftBodyHash, PROTOCOL_VERSION, showDeceptiveChars, type RpcClient } from '@opencode/core/rpc';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { DaemonControl } from './daemon.js';
 import { describeError } from './errors.js';
@@ -606,11 +606,16 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--force', 'post even though an earlier attempt may already have reached GitHub')
     .action(async (id: number, o: { yes?: boolean; force?: boolean }) => {
       const d = await rpc<WDraft>('drafts.get', { id });
+      if (d.status !== 'draft') throw new UsageError(`Draft #${d.id} is already ${d.status}.`);
+      if (d.type === 'pr') {
+        throw new UsageError(`Draft #${d.id} is a pull request description; it is used when opening a PR.`);
+      }
       const { item, repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
       const ref = `${repo.owner}/${repo.name}#${item.number}`;
       const what = d.type === 'review' ? 'a review' : 'a comment';
       out(s.dim(`Draft #${d.id} → ${what} on ${ref}${item.state === 'open' ? '' : ` (${item.state})`}`));
-      out(d.body);
+      // Escapes shown visibly: a terminal must never render text other than what gets posted.
+      out(showDeceptiveChars(d.body));
       out('');
       await confirm(`Post this publicly to ${ref} on GitHub?`, o.yes, 'post');
       // The hash pins the exact text shown above: if it changed meanwhile, nothing is posted.

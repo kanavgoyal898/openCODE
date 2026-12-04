@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/client.js';
 import { draftBodyHash } from '../rpc/drafts.js';
-import { createDraft, getDraft, updateDraftBody } from '../store/drafts.js';
+import { createDraft, discardDraft, getDraft, updateDraftBody } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
-import { lastDraftPostEvent } from '../store/events.js';
+import { lastPostEvent } from '../store/events.js';
 import { upsertItem } from '../store/items.js';
 import { createRepo } from '../store/repos.js';
 import { postDraft, PostError } from './actions.js';
@@ -45,7 +45,7 @@ describe('postDraft', () => {
       request: { retries: 0 },
     });
     expect(r.draft).toMatchObject({ status: 'posted', githubUrl: r.url });
-    expect(lastDraftPostEvent(h.db, draft.id)).toMatchObject({ type: 'draft.posted' });
+    expect(lastPostEvent(h.db, draft.itemId, 'comment')).toMatchObject({ type: 'draft.posted' });
     await expect(postDraft(h.db, request, { draftId: draft.id, bodyHash: hash })).rejects.toThrow(
       /already posted/,
     );
@@ -117,10 +117,58 @@ describe('postDraft', () => {
     await expect(postDraft(h.db, request, { draftId: draft.id, bodyHash: hash })).rejects.toThrow(
       ConflictError,
     );
-    expect(lastDraftPostEvent(h.db, draft.id)).toMatchObject({ type: 'draft.posted' });
+    expect(lastPostEvent(h.db, draft.itemId, 'comment')).toMatchObject({ type: 'draft.posted' });
     // GitHub has it, so another attempt needs force.
     await expect(
       postDraft(h.db, ok(), { draftId: draft.id, bodyHash: draftBodyHash('edited meanwhile') }),
     ).rejects.toThrow(/may already be on GitHub/);
+  });
+
+  it('a re-plan replacing the draft does not get around an unfinished attempt', async () => {
+    const { draft, hash } = setup();
+    await postDraft(h.db, httpError(504), { draftId: draft.id, bodyHash: hash }).catch(() => {});
+    discardDraft(h.db, draft.id); // superseded by a re-plan
+    const next = createDraft(h.db, {
+      itemId: draft.itemId,
+      type: 'comment',
+      body: 'Thanks, I can take this!',
+    });
+    const request = ok();
+    await expect(
+      postDraft(h.db, request, { draftId: next.id, bodyHash: draftBodyHash(next.body) }),
+    ).rejects.toMatchObject({ name: 'PostBlockedError' });
+    expect(request).not.toHaveBeenCalled();
+    // A different kind on the same item is unaffected.
+  });
+
+  it('records a draft superseded while posting as posted', async () => {
+    const { draft, hash } = setup();
+    const request = vi.fn<RequestFn>(async () => {
+      discardDraft(h.db, draft.id);
+      return { status: 201, headers: {}, data: { html_url: 'https://github.com/octo/repo/issues/7#c' } };
+    });
+    await postDraft(h.db, request, { draftId: draft.id, bodyHash: hash });
+    expect(getDraft(h.db, draft.id)).toMatchObject({
+      status: 'posted',
+      githubUrl: 'https://github.com/octo/repo/issues/7#c',
+    });
+  });
+
+  it('treats a 2xx with an unexpected body as posted', async () => {
+    const { draft, hash } = setup();
+    const request = vi.fn<RequestFn>(async () => ({ status: 200, headers: {}, data: {} }));
+    const r = await postDraft(h.db, request, { draftId: draft.id, bodyHash: hash });
+    expect(r.draft.status).toBe('posted');
+    expect(r.url).toBe('https://github.com/o/r/issues/7');
+  });
+
+  it('refuses bodies with terminal escapes or bidi overrides', async () => {
+    const { item } = setup();
+    for (const body of ['ok \x1b[8mhidden\x1b[0m', 'abc \u202Eevil', 'bell\x07']) {
+      const d = createDraft(h.db, { itemId: item.id, type: 'comment', body });
+      await expect(postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash(d.body) })).rejects.toThrow(
+        /control or text-direction/,
+      );
+    }
   });
 });

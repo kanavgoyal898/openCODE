@@ -76,15 +76,25 @@ export function discardDraft(db: Db, id: number): Draft {
 
 /**
  * Called only by the GitHub action layer after a successful, user-approved post. `postedBody`
- * must equal the stored body, so the record always matches what GitHub actually received.
+ * must equal the stored body, so the record always matches what GitHub actually received. A
+ * draft discarded or superseded while its post was in flight is still recorded as posted.
  */
 export function markDraftPosted(db: Db, id: number, githubUrl: string, postedBody: string): Draft {
-  return updateOpen(
-    db,
-    id,
-    { status: 'posted', githubUrl, postedAt: new Date() },
-    eq(drafts.body, postedBody),
-  );
+  const row = db
+    .update(drafts)
+    .set({ status: 'posted', githubUrl, postedAt: new Date() })
+    .where(and(eq(drafts.id, id), ne(drafts.status, 'posted'), eq(drafts.body, postedBody)))
+    .returning()
+    .get();
+  if (row) return row;
+  const d = getDraft(db, id); // NotFoundError if it doesn't exist
+  if (d.status === 'posted') throw new ConflictError(`Draft ${id} is already posted`);
+  throw new ConflictError(`Draft ${id} was edited while being posted; nothing was recorded`);
+}
+
+/** A draft by id, or undefined. */
+export function findDraft(db: Db, id: number): Draft | undefined {
+  return db.select().from(drafts).where(eq(drafts.id, id)).get();
 }
 
 /** Open or discarded drafts can be deleted; posted drafts are kept as a record of what was said. */
