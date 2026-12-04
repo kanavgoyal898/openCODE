@@ -124,6 +124,37 @@ The user gets full create/read/update/delete access to everything stored per rep
   - User edits (`userEdited` on profiles, plans and drafts) survive the round trip.
 - User edits to profiles and plans are treated as authoritative. The hash includes the `user_edited` revision, so Claude's next run builds on the user's version rather than replacing it.
 
+## Daemon RPC (`@opencode/core/rpc`, `packages/daemon/src/rpc/`)
+
+This implements ADR 0002.
+
+- **Transport:** JSON-RPC 2.0, one JSON message per line (NDJSON), over `~/.opencode/opencode.sock`.
+  - The server makes the parent directory 0700 and the socket 0600.
+  - Startup is exclusive. The daemon first takes an `O_EXCL` lock file, `opencode.sock.lock`, holding its pid and a random token, so two daemons started at once can't both bind. A lock is stale if its pid is dead, or if it is older than 30 s and nothing listens on the socket (pid reuse). A stale lock or socket file left by a crash is removed. On shutdown the daemon removes the socket only while it still holds the lock.
+  - The umask is 077 while binding, so the socket is never briefly accessible to others.
+  - Each message is capped at 32 MiB. A subscriber with more than 8 MiB of unread notifications is dropped.
+- **Handshake:** every connection must call `hello {protocolVersion, client}` first, and the server returns `{protocolVersion, daemonVersion, pid}`. When `PROTOCOL_VERSION` differs, the call fails with code `-32004` and tells the user to restart the daemon or update the client. Bump `PROTOCOL_VERSION` on any incompatible change to methods, params or results.
+- **Events:** `subscribe` / `unsubscribe` switch a connection's notifications on or off. The server pushes them with `server.notify(method, params)`.
+- **Concurrency:** requests on one connection run concurrently and are matched by id, so a long `plan` never blocks a quick `items.list`. Client calls have no timeout by default, because analyses can take minutes. A timeout can be set per call, and an expired timeout raises `RpcTimeoutError`, distinct from daemon errors.
+- **Errors:** the client never sees a stack trace.
+
+  | Daemon-side error                                                         | RPC code                                                          |
+  | ------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+  | `NotFoundError`                                                           | `-32001`                                                          |
+  | `ConflictError` / `ProfileConflictError`                                  | `-32002`                                                          |
+  | `BudgetExceededError`                                                     | `-32003`                                                          |
+  | Actionable failures (GitHub, Claude, git, config, import, analysis input) | `-32010`, with the original message                               |
+  | zod validation errors                                                     | `-32602`, with the issues listed                                  |
+  | Anything else                                                             | `-32603` "Internal error". The stack goes only to the daemon log. |
+
+  `data.type` carries the original class name, so clients can branch on it.
+
+- **Client:**
+  - `RpcClient.connect(socket, {client})` throws `DaemonUnavailableError` (with a "run `opencode daemon start`" hint) when nothing is listening.
+  - `call()` rejects with `RpcError {code, type}`.
+  - Pending calls reject with `ConnectionClosedError` if the daemon goes away.
+  - `@opencode/core/rpc` imports only `node:` builtins. A test enforces this, so the VS Code extension can bundle it without native modules.
+
 ## Repo mirrors (`packages/core/src/repos/mirror.ts`)
 
 Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, blobless partial clone**, so file contents are fetched only when a worktree needs them. Analysis runs in detached worktrees under `wt/<label>/`, for example `analysis` or `pr-42`, and these are force-reset and cleaned before every reuse. They never run in the user's own checkout. PR heads are fetched into `refs/pull/<n>/head`. `changedFiles`, `diffStat` and `commitCount` support incremental profile refresh. Owner, name and label are validated against path traversal. HTTPS credentials come from `gh auth git-credential` and are never stored.
