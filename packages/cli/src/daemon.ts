@@ -49,6 +49,11 @@ export class DaemonControl {
     this.paths = o.paths ?? opencodePaths(this.env.OPENCODE_HOME?.trim() || undefined);
   }
 
+  /** The daemon entry point (absolute path). */
+  get daemonBin(): string {
+    return this.o.daemonBin ?? fileURLToPath(import.meta.resolve('@opencode/daemon/bin'));
+  }
+
   get logFile(): string {
     return join(this.paths.logs, 'daemon.log');
   }
@@ -91,7 +96,7 @@ export class DaemonControl {
 
     mkdirSync(this.paths.logs, { recursive: true, mode: 0o700 });
     const out = openSync(this.outFile, 'a', 0o600);
-    const bin = this.o.daemonBin ?? fileURLToPath(import.meta.resolve('@opencode/daemon/bin'));
+    const bin = this.daemonBin;
     const child = spawn(process.execPath, [bin], {
       detached: true,
       stdio: ['ignore', out, out],

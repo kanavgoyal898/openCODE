@@ -318,6 +318,33 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('inbox --limit 1')).out).toMatch(/octo\/repo#1\s+issue\s+new/);
   });
 
+  it('daemon install writes a service file with this PATH and no tokens', async () => {
+    const homedir = join(base, 'userhome');
+    const exec = vi.fn(async () => '');
+    const argv = ['daemon', 'install'];
+    const out: string[] = [];
+    const io: Io = {
+      out: (t) => out.push(t),
+      err: () => {},
+      env: { PATH: '/x/bin:/usr/bin', GITHUB_TOKEN: 'secret-token' },
+      isTTY: false,
+      confirm: async () => false,
+      edit: async (t) => t,
+    };
+    // A control with no daemon running: the test daemon lives in this process.
+    const idle = new DaemonControl({ client: 'cli/test', paths: opencodePaths(join(base, 'idle')) });
+    const code = await runCli(argv, io, {
+      version: '9.9.9',
+      control: idle,
+      serviceHost: { platform: 'linux', homedir, uid: 1, exec },
+    });
+    expect(code).toBe(0);
+    const unit = readFileSync(join(homedir, '.config/systemd/user/opencode-daemon.service'), 'utf8');
+    expect(unit).toContain('PATH=/x/bin:/usr/bin');
+    expect(unit).not.toContain('secret-token');
+    expect(out.join('\n')).toMatch(/Installed .*opencode-daemon\.service/);
+  });
+
   it('gives actionable errors', async () => {
     expect((await cli('show nope')).err).toMatch(/owner\/name#12/);
     expect((await cli('show octo/repo#1')).err).toMatch(/not watched.*opencode add octo\/repo/);

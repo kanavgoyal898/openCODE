@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { promisify } from 'node:util';
 import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
 import { draftBodyHash, PROTOCOL_VERSION, showDeceptiveChars, type RpcClient } from '@opencode/core/rpc';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { DaemonControl } from './daemon.js';
+import { installService, uninstallService, type ServiceHost } from './service.js';
 import { describeError } from './errors.js';
 import { ago, styles, table, truncate, usd, type Styles } from './format.js';
 import type { Io } from './io.js';
@@ -29,7 +33,11 @@ type WNote = Wire<Note>;
 export interface CliOptions {
   version: string;
   control?: DaemonControl;
+  /** Injected for tests (default: this machine, real launchctl/systemctl). */
+  serviceHost?: ServiceHost;
 }
+
+const execFileAsync = promisify(execFile);
 
 const ITEM_STATUSES = [
   'backlog',
@@ -210,6 +218,37 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       out(
         p ? `Running (pid ${p.pid}, version ${p.version}, protocol v${PROTOCOL_VERSION}).` : 'Not running.',
       );
+    });
+  const serviceHost = (): ServiceHost =>
+    opts.serviceHost ?? {
+      platform: process.platform,
+      homedir: homedir(),
+      uid: process.getuid?.() ?? 0,
+      exec: async (cmd, args) => (await execFileAsync(cmd, args)).stdout,
+    };
+  daemon
+    .command('install')
+    .description('run the daemon at login (launchd on macOS, systemd --user on Linux)')
+    .action(async () => {
+      if (await control.stop()) out('Stopped the running daemon; the service takes over.');
+      const file = await installService(
+        {
+          nodePath: process.execPath,
+          daemonBin: control.daemonBin,
+          path: io.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          opencodeHome: io.env.OPENCODE_HOME?.trim() || undefined,
+          logFile: control.outFile,
+        },
+        serviceHost(),
+      );
+      out(`Installed ${file}. The daemon now starts at login and restarts if it crashes.`);
+      out(s.dim('It uses the PATH of this shell to find git, gh and claude; re-run install if those move.'));
+    });
+  daemon
+    .command('uninstall')
+    .description('stop running the daemon at login')
+    .action(async () => {
+      out((await uninstallService(serviceHost())) ? 'Uninstalled; the daemon is stopped.' : 'Not installed.');
     });
   daemon
     .command('logs')

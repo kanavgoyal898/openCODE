@@ -27,4 +27,5 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run build
+      - run: npm run package:check -w @opencode/vscode
       - run: npm test
