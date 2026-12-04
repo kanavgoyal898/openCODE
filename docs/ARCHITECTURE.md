@@ -155,6 +155,45 @@ This implements ADR 0002.
   - Pending calls reject with `ConnectionClosedError` if the daemon goes away.
   - `@opencode/core/rpc` imports only `node:` builtins. A test enforces this, so the VS Code extension can bundle it without native modules.
 
+## Daemon service (`packages/daemon/src/`)
+
+- **`main.ts` / `bin.ts`.** `opencode-daemon` runs in the foreground; the CLI spawns it detached.
+  - It makes `~/.opencode` 0700, loads the config, opens the DB, resolves the GitHub token (`gh auth token` / `GITHUB_TOKEN`, never logged) and starts the RPC server.
+  - Logs go to `~/.opencode/logs/daemon.log`.
+  - On SIGINT/SIGTERM it stops polling and finishes running jobs while clients are still connected. Then it removes the socket and lock and closes the DB. A second signal exits immediately.
+- **Job queue (`queue.ts`):**
+  - Concurrency is bounded (`analysis.concurrency`), and user requests run before background work. A user request for queued background work upgrades it.
+  - Jobs with the same key are deduplicated.
+  - **At most one running job per repo**, because analyses share the repo's worktrees.
+  - On shutdown, pending jobs are dropped and running ones finish. **Durability:** when a poll finds activity, it sets `items.queued_at` in the same write. The marker is cleared when processing finishes. It is kept when the budget ran out, and cleared after other failures, whose cost is already recorded, so they aren't retried at a cost. On startup the daemon resumes **exactly** the items with the marker. Items that were tracked, imported or are in the backlog are never resumed, and an import never restores the marker.
+  - `config.update` applies a new `analysis.concurrency` immediately.
+  - `repos.remove` blocks new jobs for the repo and cancels its queued ones. It waits for running jobs, which use its worktrees, before deleting.
+- **Scheduler.** A 30 s tick polls every unpaused repo whose interval (`settings.pollIntervalSec` or `pollIntervalSec`) has elapsed.
+  - **The first poll creates open items directly as `backlog` (in one write), and they are never analysed automatically.** A big repo's backlog would otherwise spend the whole daily budget. Backlog items can be analysed on demand, and any later activity on them triggers processing.
+  - After the first poll, new or changed open items go to `processItem` (filter, triage, then plan), where PRs are enriched.
+  - A failed poll records a `poll.failed` event and backs off exponentially from the last attempt (interval × 2^(n−1), capped at 6 h). A successful poll resets the backoff.
+- **Events.** `queue.changed`, `repo.changed`, `repo.polled`, `item.changed`, and `item.analyzed` (relevant items, with the triage summary).
+  - When no client is subscribed (VS Code closed) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
+- **RPC methods.** Params are zod-validated and strict, so unknown keys are rejected.
+
+  | Area                             | Methods                                                                                                  |
+  | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+  | Status                           | `status`                                                                                                 |
+  | Config                           | `config.get`, `config.update {patch}` (deep-merged, validated, saved)                                    |
+  | Repos                            | `repos.list/get/add/update/remove {purge?}/poll`. `add` checks the repo exists and uses GitHub's casing. |
+  | Items                            | `items.list/get/update/delete/track {repoId, number}`                                                    |
+  | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                    |
+  | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                  |
+  | Drafts                           | `drafts.list/get/update/discard/delete`                                                                  |
+  | Notes                            | `notes.list/add/update/delete`                                                                           |
+  | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                             |
+  | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                  |
+  | Cost                             | `cost.summary`                                                                                           |
+
+  Plus `hello`, `subscribe` and `unsubscribe` from the transport.
+
+**Measured live** (this repo, isolated home): `repos.add` with the wrong casing resolved to `kanavgoyal898/openCODE`. The first poll imported the open PR as `backlog` for **$0**. A missing item returned `-32001 NotFoundError`, and SIGTERM removed the socket and lock.
+
 ## Repo mirrors (`packages/core/src/repos/mirror.ts`)
 
 Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, blobless partial clone**, so file contents are fetched only when a worktree needs them. Analysis runs in detached worktrees under `wt/<label>/`, for example `analysis` or `pr-42`, and these are force-reset and cleaned before every reuse. They never run in the user's own checkout. PR heads are fetched into `refs/pull/<n>/head`. `changedFiles`, `diffStat` and `commitCount` support incremental profile refresh. Owner, name and label are validated against path traversal. HTTPS credentials come from `gh auth git-credential` and are never stored.

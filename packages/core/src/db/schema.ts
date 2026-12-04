@@ -11,6 +11,8 @@ const timestamps = {
 export const ITEM_KINDS = ['issue', 'pr'] as const;
 export const ITEM_STATES = ['open', 'closed', 'merged'] as const;
 export const ITEM_STATUSES = [
+  /** Already open when the repo was added: never auto-analysed (saves credits); analyse on demand. */
+  'backlog',
   'new',
   'triaged',
   'analyzed',
@@ -92,6 +94,11 @@ export const items = sqliteTable(
     status: text('status', { enum: ITEM_STATUSES }).notNull().default('new'),
     starred: integer('starred', { mode: 'boolean' }).notNull().default(false),
     seen: integer('seen', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * Set when the daemon queues automatic processing for this item, cleared when it finishes.
+     * Durable work marker: a restart resumes exactly these items, never anything else.
+     */
+    queuedAt: integer('queued_at', { mode: 'timestamp_ms' }),
     ...timestamps,
   },
   (t) => [uniqueIndex('items_repo_number_uq').on(t.repoId, t.number), index('items_status_idx').on(t.status)],

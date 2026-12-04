@@ -1,0 +1,150 @@
+export type Priority = 'user' | 'background';
+
+export interface JobSpec<T> {
+  /** Identical keys are deduplicated: enqueueing a pending/running key returns the same promise. */
+  key: string;
+  /**
+   * Jobs with the same group never run concurrently (we use the repo id: analyses of one repo
+   * share its mirror's worktrees, so two at once would reset a worktree under a running Claude).
+   */
+  group: string;
+  priority: Priority;
+  run: () => Promise<T>;
+}
+
+interface Entry {
+  spec: JobSpec<unknown>;
+  promise: Promise<unknown>;
+  resolve: (v: unknown) => void;
+  reject: (e: unknown) => void;
+  seq: number;
+}
+
+export interface QueueStats {
+  running: number;
+  pending: number;
+  /** Keys of running jobs (for `status`). */
+  active: string[];
+}
+
+/**
+ * In-memory job queue: bounded concurrency, user requests before background work, one running
+ * job per group, dedupe by key. (Durability comes from item statuses: on startup the daemon
+ * re-enqueues open items still in `new`.)
+ */
+export class JobQueue {
+  private readonly pending: Entry[] = [];
+  private readonly running = new Map<string, Entry>();
+  private readonly busyGroups = new Set<string>();
+  private seq = 0;
+  private stopped = false;
+  private idleWaiters: (() => void)[] = [];
+
+  constructor(
+    private concurrency: number,
+    private readonly onChange: (stats: QueueStats) => void = () => {},
+  ) {}
+
+  enqueue<T>(spec: JobSpec<T>): Promise<T> {
+    const existing = this.running.get(spec.key) ?? this.pending.find((e) => e.spec.key === spec.key);
+    if (existing) {
+      // A user asking for queued background work makes it urgent.
+      if (spec.priority === 'user') existing.spec.priority = 'user';
+      return existing.promise as Promise<T>;
+    }
+    if (this.stopped) return Promise.reject(new Error('The daemon is shutting down'));
+    let resolve!: (v: unknown) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<unknown>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    this.pending.push({ spec: spec as JobSpec<unknown>, promise, resolve, reject, seq: this.seq++ });
+    this.pump();
+    return promise as Promise<T>;
+  }
+
+  get stats(): QueueStats {
+    return { running: this.running.size, pending: this.pending.length, active: [...this.running.keys()] };
+  }
+
+  /** Change the concurrency limit; takes effect immediately for queued work. */
+  setConcurrency(n: number): void {
+    this.concurrency = Math.max(1, Math.floor(n));
+    this.pump();
+  }
+
+  /** Reject every pending job of `group` (running ones are unaffected). */
+  cancelGroup(group: string, reason: string): number {
+    let n = 0;
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const e = this.pending[i]!;
+      if (e.spec.group !== group) continue;
+      this.pending.splice(i, 1);
+      e.reject(new Error(reason));
+      n++;
+    }
+    if (n) this.onChange(this.stats);
+    return n;
+  }
+
+  /** Resolves once no job of `group` is running. */
+  async groupIdle(group: string): Promise<void> {
+    while (this.busyGroups.has(group)) {
+      const running = [...this.running.values()].find((e) => e.spec.group === group);
+      await running?.promise.catch(() => {});
+    }
+  }
+
+  /** Stop accepting work, drop pending background jobs, and wait for running ones. */
+  async drain(): Promise<void> {
+    this.stopped = true;
+    for (const e of this.pending.splice(0)) e.reject(new Error('The daemon is shutting down'));
+    this.onChange(this.stats);
+    if (this.running.size === 0) return;
+    await new Promise<void>((r) => this.idleWaiters.push(r));
+  }
+
+  private pump(): void {
+    while (!this.stopped && this.running.size < this.concurrency) {
+      const next = this.pickNext();
+      if (!next) break;
+      this.pending.splice(this.pending.indexOf(next), 1);
+      this.start(next);
+    }
+    this.onChange(this.stats);
+  }
+
+  /** Highest priority first, then FIFO, skipping groups that already have a running job. */
+  private pickNext(): Entry | undefined {
+    let best: Entry | undefined;
+    for (const e of this.pending) {
+      if (this.busyGroups.has(e.spec.group)) continue;
+      if (
+        !best ||
+        (e.spec.priority === 'user' && best.spec.priority !== 'user') ||
+        (e.spec.priority === best.spec.priority && e.seq < best.seq)
+      ) {
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  private start(e: Entry): void {
+    this.running.set(e.spec.key, e);
+    this.busyGroups.add(e.spec.group);
+    void (async () => {
+      try {
+        e.resolve(await e.spec.run());
+      } catch (err) {
+        e.reject(err);
+      } finally {
+        this.running.delete(e.spec.key);
+        this.busyGroups.delete(e.spec.group);
+        if (this.running.size === 0) for (const w of this.idleWaiters.splice(0)) w();
+        this.pump();
+      }
+    })();
+  }
+}

@@ -19,5 +19,8 @@
   "dependencies": {
     "@opencode/core": "0.0.0",
     "zod": "^4.6.7"
+  },
+  "bin": {
+    "opencode-daemon": "dist/bin.js"
   }
 }

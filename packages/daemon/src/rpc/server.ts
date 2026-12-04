@@ -174,6 +174,13 @@ export class RpcServer {
     }
   }
 
+  /** Connections that called `subscribe` (e.g. a running VS Code window). */
+  get subscriberCount(): number {
+    let n = 0;
+    for (const c of this.conns) if (c.subscribed && !c.socket.destroyed) n++;
+    return n;
+  }
+
   get connectionCount(): number {
     return this.conns.size;
   }

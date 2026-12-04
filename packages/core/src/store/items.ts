@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
@@ -31,7 +31,20 @@ export interface UpsertResult {
  * Insert or update an item from the poller. Never touches user fields (status/starred/seen),
  * and ignores data older than what is stored (out-of-order or overlapping polls).
  */
-export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertResult {
+export interface UpsertOptions {
+  /** Status for a newly created item (default `new`), e.g. `backlog` on a repo's first poll. */
+  createStatus?: (typeof ITEM_STATUSES)[number];
+  /** Mark created/changed open items as queued for processing, in the same transaction. */
+  queue?: boolean;
+}
+
+export function upsertItem(
+  db: Db,
+  repoId: number,
+  n: NormalizedItem,
+  opts: UpsertOptions = {},
+): UpsertResult {
+  const queuedAt = opts.queue && n.state === 'open' ? new Date() : undefined;
   const values = {
     kind: n.kind,
     title: n.title,
@@ -57,7 +70,7 @@ export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertRes
     if (!existing) {
       const item = tx
         .insert(items)
-        .values({ repoId, number: n.number, ...values })
+        .values({ repoId, number: n.number, ...values, status: opts.createStatus ?? 'new', queuedAt })
         .returning()
         .get();
       return { item, created: true, changed: true };
@@ -70,7 +83,12 @@ export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertRes
     const changed = CONTENT_FIELDS.some(
       (k) => JSON.stringify(existing[k]) !== JSON.stringify(next[k as keyof typeof next]),
     );
-    const item = tx.update(items).set(next).where(eq(items.id, existing.id)).returning().get();
+    const item = tx
+      .update(items)
+      .set(changed && queuedAt ? { ...next, queuedAt } : next)
+      .where(eq(items.id, existing.id))
+      .returning()
+      .get();
     return { item, created: false, changed };
   });
 }
@@ -128,6 +146,22 @@ export function updateItem(db: Db, id: number, patch: z.input<typeof UpdateItemS
   const v = UpdateItemSchema.parse(patch);
   if (Object.keys(v).length === 0) return getItem(db, id);
   return must(db.update(items).set(v).where(eq(items.id, id)).returning().get(), 'item', id);
+}
+
+/** Items the daemon queued for automatic processing and hasn't finished (oldest first). */
+export function listQueuedItems(db: Db, limit = 500): Item[] {
+  return db
+    .select()
+    .from(items)
+    .where(isNotNull(items.queuedAt))
+    .orderBy(asc(items.queuedAt))
+    .limit(limit)
+    .all();
+}
+
+/** Processing finished (or was abandoned on purpose): drop the durable queue marker. */
+export function clearItemQueued(db: Db, id: number): void {
+  db.update(items).set({ queuedAt: null }).where(eq(items.id, id)).run();
 }
 
 /**

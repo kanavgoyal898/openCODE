@@ -1,0 +1,575 @@
+import {
+  addNote,
+  BudgetExceededError,
+  BudgetLedger,
+  budgetStatus,
+  clearAnalysisCache,
+  clearItemQueued,
+  ConflictError,
+  ConfigSchema,
+  createRepo,
+  deleteAnalysis,
+  deleteDraft,
+  deleteItem,
+  deleteNote,
+  deleteProfile,
+  deleteRepo,
+  discardDraft,
+  enrichPullRequest,
+  ensureProfile,
+  exportDb,
+  getAnalysis,
+  getDraft,
+  getItem,
+  getProfile,
+  getRepo,
+  GhIssueSchema,
+  importDb,
+  ListItemsSchema,
+  listAnalyses,
+  listDrafts,
+  listItems,
+  listNotes,
+  listQueuedItems,
+  listRepos,
+  modelFor,
+  normalizeIssue,
+  parseGitHub,
+  planItem,
+  pollRepo,
+  processItem,
+  recordEvent,
+  refineItem,
+  RepoMirror,
+  reserveBudget,
+  saveConfig,
+  setRepoPollState,
+  spendSince,
+  startOfLocalDay,
+  triageItem,
+  updateAnalysisByUser,
+  updateDraftBody,
+  updateItem,
+  UpdateItemSchema,
+  updateNote,
+  updateProfileByUser,
+  updateRepo,
+  upsertItem,
+  UpdateRepoSchema,
+  CreateRepoSchema,
+  type AnalysisDeps,
+  type Config,
+  type Db,
+  type ProcessOutcome,
+  type Repo,
+  type RequestFn,
+  type runClaude,
+} from '@opencode/core';
+import { z } from 'zod';
+import type { Notifier } from './notify.js';
+import { JobQueue, type Priority } from './queue.js';
+import type { Handler } from './rpc/server.js';
+
+export interface DaemonServiceOptions {
+  db: Db;
+  config: Config;
+  /** Where `config.update` persists changes; omitted = in-memory only (tests). */
+  configPath?: string;
+  request: RequestFn;
+  reposDir: string;
+  version: string;
+  /** Clone URL override (tests use `file://` repos). */
+  cloneUrl?: (owner: string, name: string) => string;
+  runner?: typeof runClaude;
+  notifier?: Notifier;
+  log?: (line: string) => void;
+  /** Scheduler tick; polls repos whose interval has elapsed. */
+  tickMs?: number;
+}
+
+/** Server-side hooks the service needs (set by `main` once the RPC server exists). */
+export interface Emitter {
+  notify(method: string, params?: unknown): void;
+  /** Connected clients receiving events (e.g. VS Code); OS notifications only when there are none. */
+  subscriberCount(): number;
+}
+
+const Id = z.number().int().positive();
+const RepoRef = z.object({ id: Id }).strict();
+const ItemRef = z.object({ itemId: Id }).strict();
+
+const GhRepoSchema = z.object({
+  name: z.string(),
+  owner: z.object({ login: z.string() }),
+  default_branch: z.string(),
+  archived: z.boolean().optional(),
+});
+
+/**
+ * The daemon's brain: owns the job queue and poll scheduler, and exposes every store/pipeline
+ * operation as an RPC handler with zod-validated params (AGENTS.md §5).
+ */
+export class DaemonService {
+  readonly ledger = new BudgetLedger();
+  readonly queue: JobQueue;
+  readonly startedAt = new Date();
+  private config: Config;
+  private emitter: Emitter = { notify: () => {}, subscriberCount: () => 0 };
+  private timer: NodeJS.Timeout | null = null;
+  private stopping = false;
+  /** Repos being removed: no new jobs may start for them. */
+  private readonly removing = new Set<number>();
+  /** Consecutive poll failures per repo, for backoff. */
+  private readonly pollFailures = new Map<number, { count: number; at: number }>();
+  private readonly log: (line: string) => void;
+
+  constructor(private readonly o: DaemonServiceOptions) {
+    this.config = o.config;
+    this.log = o.log ?? (() => {});
+    this.queue = new JobQueue(o.config.analysis.concurrency, (stats) =>
+      this.emitter.notify('queue.changed', stats),
+    );
+  }
+
+  setEmitter(e: Emitter): void {
+    this.emitter = e;
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  /** Start the poll scheduler and resume items left in `new` by a previous run. */
+  start(): void {
+    // Resume exactly the work the daemon had queued (never items merely tracked or imported).
+    for (const item of listQueuedItems(this.o.db)) this.background(this.processJob(item.id, 'background'));
+    const tick = () => {
+      for (const repo of listRepos(this.o.db)) {
+        if (!repo.settings.paused && this.pollDue(repo)) this.background(this.pollJob(repo.id, 'background'));
+      }
+    };
+    tick();
+    this.timer = setInterval(tick, this.o.tickMs ?? 30_000);
+    this.timer.unref();
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await this.queue.drain();
+  }
+
+  /**
+   * Due when the repo's interval has elapsed since the last success. After failures, back off
+   * exponentially from the last attempt (interval × 2^(n-1), capped at 6 h) so a rate-limited
+   * or deleted repo isn't hammered every tick.
+   */
+  pollDue(repo: Repo, now = Date.now()): boolean {
+    const interval = (repo.settings.pollIntervalSec ?? this.config.pollIntervalSec) * 1000;
+    const failed = this.pollFailures.get(repo.id);
+    if (failed) {
+      const backoff = Math.min(interval * 2 ** (failed.count - 1), 6 * 3600_000);
+      return now - failed.at >= backoff;
+    }
+    return !repo.lastPolledAt || now - repo.lastPolledAt.getTime() >= interval;
+  }
+
+  /** Background jobs report failures to the log, never as unhandled rejections. */
+  private background(p: Promise<unknown>): void {
+    p.catch((err: unknown) => {
+      if (err instanceof BudgetExceededError) this.log(`budget: ${err.message}`);
+      else this.log(`job failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    });
+  }
+
+  // ---------------------------------------------------------------- jobs
+
+  private get analysisDeps(): AnalysisDeps {
+    return {
+      db: this.o.db,
+      request: this.o.request,
+      config: this.config,
+      ledger: this.ledger,
+      mirrorFor: (r) => this.mirrorFor(r),
+      runner: this.o.runner,
+    };
+  }
+
+  mirrorFor(repo: Repo): RepoMirror {
+    return new RepoMirror(
+      { owner: repo.owner, name: repo.name },
+      { reposDir: this.o.reposDir, url: this.o.cloneUrl?.(repo.owner, repo.name) },
+    );
+  }
+
+  private assertNotRemoving(repoId: number): void {
+    if (this.removing.has(repoId)) throw new ConflictError(`Repo ${repoId} is being removed`);
+  }
+
+  pollJob(repoId: number, priority: Priority) {
+    this.assertNotRemoving(repoId);
+    return this.queue.enqueue({
+      key: `poll:${repoId}`,
+      // Polls don't touch worktrees, so they don't wait behind a long analysis of the same repo.
+      group: `poll:${repoId}`,
+      priority,
+      run: () => this.pollOnce(repoId),
+    });
+  }
+
+  private analysisJob<T>(kind: string, itemId: number, priority: Priority, run: () => Promise<T>) {
+    const item = getItem(this.o.db, itemId);
+    this.assertNotRemoving(item.repoId);
+    return this.queue.enqueue({ key: `${kind}:${itemId}`, group: `repo:${item.repoId}`, priority, run });
+  }
+
+  processJob(itemId: number, priority: Priority): Promise<ProcessOutcome> {
+    return this.analysisJob('process', itemId, priority, async () => {
+      let outcome: ProcessOutcome;
+      try {
+        outcome = await processItem(this.analysisDeps, itemId);
+      } catch (err) {
+        // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
+        // Claude error, whose cost is already recorded) is not retried automatically.
+        if (!(err instanceof BudgetExceededError)) clearItemQueued(this.o.db, itemId);
+        throw err;
+      }
+      clearItemQueued(this.o.db, itemId);
+      this.afterProcess(itemId, outcome);
+      return outcome;
+    });
+  }
+
+  /**
+   * One poll: import new/updated items. Items already open when the repo was first polled
+   * become `backlog` and are not analysed automatically (a big repo's backlog would otherwise
+   * spend the whole daily budget); anything that changes afterwards is processed.
+   */
+  async pollOnce(repoId: number): Promise<{ status: string; imported: number; queued: number }> {
+    const db = this.o.db;
+    const repo = getRepo(db, repoId);
+    const first = repo.lastPolledAt === null;
+    try {
+      const res = await pollRepo(this.o.request, {
+        owner: repo.owner,
+        name: repo.name,
+        etag: repo.etag,
+        lastPolledAt: repo.lastPolledAt,
+      });
+      if (res.status === 'not-modified') {
+        setRepoPollState(db, repoId, { lastPolledAt: res.polledAt });
+        this.pollFailures.delete(repoId);
+        return { status: 'not-modified', imported: 0, queued: 0 };
+      }
+      let imported = 0;
+      let queued = 0;
+      for (const raw of res.items) {
+        // On the first poll PR details are fetched lazily (when analysed) to save API calls.
+        const n = first ? raw : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
+        // First poll: create as `backlog` atomically. Later: mark changed open items as queued in
+        // the same write, so the work survives a crash or shutdown before it runs.
+        const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: true });
+        if (!r.changed) continue;
+        imported++;
+        if (r.item.queuedAt) {
+          queued++;
+          this.background(this.processJob(r.item.id, 'background'));
+        }
+        this.emitter.notify('item.changed', { itemId: r.item.id, repoId });
+      }
+      setRepoPollState(db, repoId, { etag: res.etag, lastPolledAt: res.polledAt });
+      this.pollFailures.delete(repoId);
+      if (res.truncated) this.log(`${repo.owner}/${repo.name}: poll truncated at the page cap`);
+      this.emitter.notify('repo.polled', { repoId, imported, queued });
+      return { status: 'ok', imported, queued };
+    } catch (err) {
+      const prev = this.pollFailures.get(repoId);
+      this.pollFailures.set(repoId, { count: (prev?.count ?? 0) + 1, at: Date.now() });
+      const message = err instanceof Error ? err.message : String(err);
+      recordEvent(db, { type: 'poll.failed', repoId, detail: { message } });
+      this.emitter.notify('repo.polled', { repoId, error: message });
+      throw err;
+    }
+  }
+
+  private afterProcess(itemId: number, outcome: ProcessOutcome): void {
+    const item = getItem(this.o.db, itemId);
+    this.emitter.notify('item.changed', { itemId, repoId: item.repoId });
+    if (outcome.action === 'filtered' || !outcome.triage.output.relevant) return;
+    const repo = getRepo(this.o.db, item.repoId);
+    this.emitter.notify('item.analyzed', {
+      itemId,
+      repoId: repo.id,
+      ref: `${repo.owner}/${repo.name}#${item.number}`,
+      title: item.title,
+      action: outcome.action,
+      summary: outcome.triage.output.summary,
+    });
+    // VS Code shows its own notification; fall back to the OS when no client is listening.
+    if (
+      !this.stopping &&
+      this.config.notifications.os &&
+      this.emitter.subscriberCount() === 0 &&
+      this.o.notifier
+    ) {
+      void this.o.notifier(
+        `openCODE · ${repo.owner}/${repo.name}#${item.number}`,
+        `${item.title}\n${outcome.triage.output.summary}`,
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------- handlers
+
+  handlers(): Record<string, Handler> {
+    const db = this.o.db;
+    const h =
+      <S extends z.ZodType>(schema: S, fn: (p: z.output<S>) => unknown): Handler =>
+      (params) =>
+        fn(schema.parse(params ?? {}));
+    const none = z.object({}).strict();
+    const changed = (repoId: number) => this.emitter.notify('repo.changed', { repoId });
+
+    return {
+      status: h(none, () => ({
+        version: this.o.version,
+        pid: process.pid,
+        startedAt: this.startedAt,
+        queue: this.queue.stats,
+        budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
+        repos: listRepos(db).length,
+      })),
+
+      // ------------------------------------------------------------ config
+      'config.get': h(none, () => this.config),
+      'config.update': h(z.object({ patch: z.record(z.string(), z.unknown()) }).strict(), ({ patch }) => {
+        const next = ConfigSchema.parse(deepMerge(this.config, patch));
+        if (this.o.configPath) saveConfig(next, this.o.configPath);
+        this.config = next;
+        this.queue.setConcurrency(next.analysis.concurrency);
+        return next;
+      }),
+
+      // ------------------------------------------------------------ repos
+      'repos.list': h(none, () => listRepos(db)),
+      'repos.get': h(RepoRef, ({ id }) => getRepo(db, id)),
+      'repos.add': h(CreateRepoSchema.strict(), async (input) => {
+        // Verify it exists (and use GitHub's canonical casing) before watching it.
+        const res = await this.o.request('GET /repos/{owner}/{repo}', {
+          owner: input.owner,
+          repo: input.name,
+        });
+        const gh = parseGitHub(GhRepoSchema, res.data, `${input.owner}/${input.name}`);
+        const repo = createRepo(db, { ...input, owner: gh.owner.login, name: gh.name });
+        setRepoPollState(db, repo.id, { defaultBranch: gh.default_branch });
+        changed(repo.id);
+        this.background(this.pollJob(repo.id, 'user'));
+        return getRepo(db, repo.id);
+      }),
+      'repos.update': h(z.object({ id: Id, patch: UpdateRepoSchema }).strict(), ({ id, patch }) => {
+        const repo = updateRepo(db, id, patch);
+        changed(id);
+        return repo;
+      }),
+      'repos.remove': h(
+        z.object({ id: Id, purge: z.boolean().default(false) }).strict(),
+        async ({ id, purge }) => {
+          getRepo(db, id); // NotFoundError before anything else
+          // Stop new work, drop queued work, and wait for running jobs (which use the repo's
+          // worktrees and rows) before deleting anything.
+          this.removing.add(id);
+          try {
+            for (const group of [`repo:${id}`, `poll:${id}`]) {
+              this.queue.cancelGroup(group, 'The repo was removed');
+              await this.queue.groupIdle(group);
+            }
+            const repo = deleteRepo(db, id);
+            if (purge) this.mirrorFor(repo).destroy();
+            this.pollFailures.delete(id);
+            changed(id);
+            return repo;
+          } finally {
+            this.removing.delete(id);
+          }
+        },
+      ),
+      'repos.poll': h(RepoRef, ({ id }) => this.pollJob(id, 'user')),
+
+      // ------------------------------------------------------------ items
+      'items.list': h(ListItemsSchema, (q) => listItems(db, q)),
+      'items.get': h(z.object({ id: Id }).strict(), ({ id }) => {
+        const item = getItem(db, id);
+        return {
+          item,
+          repo: getRepo(db, item.repoId),
+          analyses: listAnalyses(db, id),
+          drafts: listDrafts(db, { itemId: id }),
+          notes: listNotes(db, { repoId: item.repoId, itemId: id }),
+        };
+      }),
+      'items.update': h(z.object({ id: Id, patch: UpdateItemSchema }).strict(), ({ id, patch }) => {
+        const item = updateItem(db, id, patch);
+        this.emitter.notify('item.changed', { itemId: id, repoId: item.repoId });
+        return item;
+      }),
+      'items.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteItem(db, id)),
+      'items.track': h(
+        z.object({ repoId: Id, number: z.number().int().positive() }).strict(),
+        async ({ repoId, number }) => {
+          const repo = getRepo(db, repoId);
+          const res = await this.o.request('GET /repos/{owner}/{repo}/issues/{issue_number}', {
+            owner: repo.owner,
+            repo: repo.name,
+            issue_number: number,
+          });
+          const n = normalizeIssue(
+            parseGitHub(GhIssueSchema, res.data, `${repo.owner}/${repo.name}#${number}`),
+          );
+          const item = upsertItem(
+            db,
+            repoId,
+            await enrichPullRequest(this.o.request, repo.owner, repo.name, n),
+          ).item;
+          this.emitter.notify('item.changed', { itemId: item.id, repoId });
+          return item;
+        },
+      ),
+
+      // ------------------------------------------------------------ analysis (queued, user priority)
+      'analyze.process': h(ItemRef, ({ itemId }) => this.processJob(itemId, 'user')),
+      'analyze.triage': h(ItemRef, ({ itemId }) =>
+        this.analysisJob('triage', itemId, 'user', async () => {
+          const r = await triageItem(this.analysisDeps, itemId);
+          this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+          return r;
+        }),
+      ),
+      'analyze.plan': h(
+        z.object({ itemId: Id, tier: z.enum(['plan', 'deep']).default('plan') }).strict(),
+        ({ itemId, tier }) =>
+          this.analysisJob(`plan-${tier}`, itemId, 'user', async () => {
+            const r = await planItem(this.analysisDeps, itemId, { tier });
+            this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            return r;
+          }),
+      ),
+      'analyze.refine': h(
+        z.object({ itemId: Id, message: z.string().min(1) }).strict(),
+        ({ itemId, message }) =>
+          this.analysisJob(`refine:${message}`, itemId, 'user', async () => {
+            const r = await refineItem(this.analysisDeps, itemId, message);
+            this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            return r;
+          }),
+      ),
+
+      // ------------------------------------------------------------ analyses / cache
+      'analyses.list': h(ItemRef, ({ itemId }) => listAnalyses(db, itemId)),
+      'analyses.get': h(z.object({ id: Id }).strict(), ({ id }) => getAnalysis(db, id)),
+      'analyses.update': h(z.object({ id: Id, outputMd: z.string().min(1) }).strict(), ({ id, outputMd }) =>
+        updateAnalysisByUser(db, id, outputMd),
+      ),
+      'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteAnalysis(db, id)),
+      'cache.clear': h(
+        z.union([
+          z.object({ itemId: Id, includeUserEdited: z.boolean().optional() }).strict(),
+          z.object({ repoId: Id, includeUserEdited: z.boolean().optional() }).strict(),
+        ]),
+        ({ includeUserEdited, ...scope }) => ({
+          deleted: clearAnalysisCache(db, scope, { includeUserEdited }),
+        }),
+      ),
+
+      // ------------------------------------------------------------ drafts
+      'drafts.list': h(
+        z
+          .object({ itemId: Id, status: z.enum(['draft', 'posted', 'discarded']) })
+          .partial()
+          .strict(),
+        (q) => listDrafts(db, q),
+      ),
+      'drafts.get': h(z.object({ id: Id }).strict(), ({ id }) => getDraft(db, id)),
+      'drafts.update': h(z.object({ id: Id, body: z.string() }).strict(), ({ id, body }) =>
+        updateDraftBody(db, id, body),
+      ),
+      'drafts.discard': h(z.object({ id: Id }).strict(), ({ id }) => discardDraft(db, id)),
+      'drafts.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteDraft(db, id)),
+
+      // ------------------------------------------------------------ notes
+      'notes.list': h(z.object({ repoId: Id, itemId: Id.optional() }).strict(), (q) => listNotes(db, q)),
+      'notes.add': h(
+        z.object({ repoId: Id, itemId: Id.nullable().optional(), body: z.string() }).strict(),
+        (n) => addNote(db, n),
+      ),
+      'notes.update': h(z.object({ id: Id, body: z.string() }).strict(), ({ id, body }) =>
+        updateNote(db, id, body),
+      ),
+      'notes.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteNote(db, id)),
+
+      // ------------------------------------------------------------ profiles
+      'profile.get': h(z.object({ repoId: Id }).strict(), ({ repoId }) => getProfile(db, repoId) ?? null),
+      'profile.update': h(
+        z.object({ repoId: Id, profileMd: z.string().min(1) }).strict(),
+        ({ repoId, profileMd }) => updateProfileByUser(db, repoId, profileMd),
+      ),
+      'profile.rebuild': h(
+        z.object({ repoId: Id, force: z.boolean().default(false) }).strict(),
+        ({ repoId, force }) => {
+          const repo = getRepo(db, repoId);
+          return this.queue.enqueue({
+            key: `profile:${repoId}`,
+            group: `repo:${repoId}`,
+            priority: 'user',
+            run: async () => {
+              const reservation = reserveBudget(db, this.ledger, this.config.budget);
+              try {
+                return await ensureProfile({
+                  db,
+                  mirror: this.mirrorFor(repo),
+                  repoId,
+                  model: modelFor(repo, this.config, 'plan'),
+                  maxBudgetUsd: reservation.nextRunCapUsd,
+                  force,
+                  runner: this.o.runner,
+                });
+              } finally {
+                reservation.release();
+              }
+            },
+          });
+        },
+      ),
+      'profile.delete': h(z.object({ repoId: Id }).strict(), ({ repoId }) => ({
+        deleted: deleteProfile(db, repoId),
+      })),
+
+      // ------------------------------------------------------------ data & cost
+      'db.export': h(z.object({ repoIds: z.array(Id).optional() }).strict(), (o) => exportDb(db, o)),
+      'db.import': h(
+        z.object({ data: z.unknown(), onConflict: z.enum(['fail', 'skip', 'replace']).optional() }).strict(),
+        ({ data, onConflict }) => {
+          const summary = importDb(db, data, { onConflict });
+          this.emitter.notify('repo.changed', {});
+          return summary;
+        },
+      ),
+      'cost.summary': h(none, () => ({
+        today: spendSince(db, startOfLocalDay()),
+        last7Days: spendSince(db, new Date(startOfLocalDay().getTime() - 6 * 86_400_000)),
+        budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
+      })),
+    };
+  }
+}
+
+/** Recursive merge of plain objects (arrays and scalars replace). */
+function deepMerge(base: unknown, patch: unknown): unknown {
+  if (!isPlain(base) || !isPlain(patch)) return patch;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = Object.hasOwn(out, k) ? deepMerge(out[k], v) : v;
+  }
+  return out;
+}
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;

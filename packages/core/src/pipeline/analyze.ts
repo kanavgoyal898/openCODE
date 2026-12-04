@@ -259,7 +259,12 @@ function syncDrafts(deps: AnalysisDeps, itemId: number, analysisId: number, plan
  * status in the DB at write time, so a status the user set during a long run is never overwritten.
  */
 function advanceStatus(deps: AnalysisDeps, item: Item, to: 'triaged' | 'analyzed'): void {
-  advanceItemStatus(deps.db, item.id, to === 'triaged' ? ['new'] : ['new', 'triaged'], to);
+  advanceItemStatus(
+    deps.db,
+    item.id,
+    to === 'triaged' ? ['backlog', 'new'] : ['backlog', 'new', 'triaged'],
+    to,
+  );
 }
 
 // ------------------------------------------------------------------ public API
@@ -391,7 +396,8 @@ export async function processItem(deps: AnalysisDeps, itemId: number): Promise<P
   const filters = resolveFilters(deps.config.defaultFilters, repo.filters);
   const verdict = applyFilters(toNormalized(item), filters);
   if (!verdict.pass) {
-    if (item.status === 'new') updateItem(deps.db, item.id, { status: 'ignored' });
+    if (item.status === 'new' || item.status === 'backlog')
+      updateItem(deps.db, item.id, { status: 'ignored' });
     return { action: 'filtered', reason: verdict.reason };
   }
   const triage = await triageItem(deps, itemId);
