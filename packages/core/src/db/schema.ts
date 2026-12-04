@@ -1,0 +1,168 @@
+import { sql } from 'drizzle-orm';
+import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import type { Filters } from '../config.js';
+
+const now = () => new Date();
+const timestamps = {
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(now),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(now).$onUpdateFn(now),
+};
+
+export const ITEM_KINDS = ['issue', 'pr'] as const;
+export const ITEM_STATES = ['open', 'closed', 'merged'] as const;
+export const ITEM_STATUSES = [
+  'new',
+  'triaged',
+  'analyzed',
+  'approved',
+  'implementing',
+  'done',
+  'ignored',
+] as const;
+export const ANALYSIS_STAGES = ['triage', 'plan', 'refine', 'implement'] as const;
+export const DRAFT_TYPES = ['comment', 'review', 'pr'] as const;
+export const DRAFT_STATUSES = ['draft', 'posted', 'discarded'] as const;
+
+/** Per-repo overrides of global config. Absent keys fall back to config.json. */
+export interface RepoSettings {
+  pollIntervalSec?: number;
+  models?: { triage?: string; plan?: string; deep?: string };
+  lazy?: boolean;
+  paused?: boolean;
+}
+
+export const repos = sqliteTable(
+  'repos',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    owner: text('owner').notNull(),
+    name: text('name').notNull(),
+    defaultBranch: text('default_branch'),
+    filters: text('filters', { mode: 'json' }).$type<Partial<Filters>>().notNull().default({}),
+    settings: text('settings', { mode: 'json' }).$type<RepoSettings>().notNull().default({}),
+    /** ETag of the last issues listing, for conditional requests. */
+    etag: text('etag'),
+    lastPolledAt: integer('last_polled_at', { mode: 'timestamp_ms' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('repos_owner_name_uq').on(sql`lower(${t.owner})`, sql`lower(${t.name})`)],
+);
+
+/** The cached "knowledge" about a repo, built once and refreshed incrementally. One per repo. */
+export const repoProfiles = sqliteTable('repo_profiles', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  repoId: integer('repo_id')
+    .notNull()
+    .unique()
+    .references(() => repos.id, { onDelete: 'cascade' }),
+  commitSha: text('commit_sha').notNull(),
+  profileMd: text('profile_md').notNull(),
+  /** Set when the user edited the profile; auto-refresh must not overwrite it silently. */
+  userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
+  /** Bumped on every change; part of analysis input hashes. */
+  revision: integer('revision').notNull().default(1),
+  claudeSessionId: text('claude_session_id'),
+  model: text('model'),
+  costUsd: real('cost_usd').notNull().default(0),
+  ...timestamps,
+});
+
+export const items = sqliteTable(
+  'items',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: integer('repo_id')
+      .notNull()
+      .references(() => repos.id, { onDelete: 'cascade' }),
+    number: integer('number').notNull(),
+    kind: text('kind', { enum: ITEM_KINDS }).notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull().default(''),
+    bodyHash: text('body_hash'),
+    state: text('state', { enum: ITEM_STATES }).notNull().default('open'),
+    labels: text('labels', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    author: text('author'),
+    htmlUrl: text('html_url'),
+    isDraft: integer('is_draft', { mode: 'boolean' }).notNull().default(false),
+    headSha: text('head_sha'),
+    commentsCount: integer('comments_count').notNull().default(0),
+    ghUpdatedAt: integer('gh_updated_at', { mode: 'timestamp_ms' }),
+    status: text('status', { enum: ITEM_STATUSES }).notNull().default('new'),
+    starred: integer('starred', { mode: 'boolean' }).notNull().default(false),
+    seen: integer('seen', { mode: 'boolean' }).notNull().default(false),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('items_repo_number_uq').on(t.repoId, t.number), index('items_status_idx').on(t.status)],
+);
+
+/** Cached Claude output. Looked up by (item, stage, input_hash) before any Claude call. */
+export const analyses = sqliteTable(
+  'analyses',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    itemId: integer('item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    stage: text('stage', { enum: ANALYSIS_STAGES }).notNull(),
+    inputHash: text('input_hash').notNull(),
+    model: text('model'),
+    output: text('output', { mode: 'json' }).$type<unknown>().notNull(),
+    /** Rendered Markdown (plan.md); user edits are stored here. */
+    outputMd: text('output_md'),
+    userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
+    claudeSessionId: text('claude_session_id'),
+    costUsd: real('cost_usd').notNull().default(0),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index('analyses_lookup_idx').on(t.itemId, t.stage, t.inputHash)],
+);
+
+export const drafts = sqliteTable(
+  'drafts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    itemId: integer('item_id')
+      .notNull()
+      .references(() => items.id, { onDelete: 'cascade' }),
+    analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
+    type: text('type', { enum: DRAFT_TYPES }).notNull(),
+    body: text('body').notNull(),
+    status: text('status', { enum: DRAFT_STATUSES }).notNull().default('draft'),
+    githubUrl: text('github_url'),
+    postedAt: integer('posted_at', { mode: 'timestamp_ms' }),
+    ...timestamps,
+  },
+  (t) => [index('drafts_item_idx').on(t.itemId)],
+);
+
+/** Free-form user notes on a repo or a specific item; injected into prompts. */
+export const notes = sqliteTable(
+  'notes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: integer('repo_id')
+      .notNull()
+      .references(() => repos.id, { onDelete: 'cascade' }),
+    itemId: integer('item_id').references(() => items.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    ...timestamps,
+  },
+  (t) => [index('notes_repo_idx').on(t.repoId)],
+);
+
+/** Append-only audit log: GitHub writes, Claude runs (with cost), approvals. */
+export const events = sqliteTable(
+  'events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: integer('repo_id').references(() => repos.id, { onDelete: 'set null' }),
+    itemId: integer('item_id').references(() => items.id, { onDelete: 'set null' }),
+    type: text('type').notNull(),
+    detail: text('detail', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
+    costUsd: real('cost_usd').notNull().default(0),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index('events_created_idx').on(t.createdAt), index('events_type_idx').on(t.type)],
+);
