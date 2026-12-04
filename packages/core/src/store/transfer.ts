@@ -1,4 +1,4 @@
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { FilterOverridesSchema } from '../config.js';
 import type { Db } from '../db/client.js';
@@ -212,13 +212,13 @@ function upgrade(data: unknown): unknown {
 
 /** Validate a parsed JSON backup, with a readable error for the user. */
 export function parseExportFile(data: unknown): ExportFile {
-  const head = z.object({ format: z.string(), version: z.number() }).safeParse(data);
-  if (!head.success || head.data.format !== EXPORT_FORMAT) {
-    throw new ImportError('Not an openCODE export file');
-  }
-  if (head.data.version > EXPORT_VERSION) {
+  const format = z.object({ format: z.literal(EXPORT_FORMAT) }).safeParse(data);
+  if (!format.success) throw new ImportError('Not an openCODE export file');
+  const version = z.object({ version: z.number().int().positive() }).safeParse(data);
+  if (!version.success) throw new ImportError('Export file has a missing or invalid "version"');
+  if (version.data.version > EXPORT_VERSION) {
     throw new ImportError(
-      `Export version ${head.data.version} is newer than this openCODE supports (${EXPORT_VERSION}); upgrade openCODE first.`,
+      `Export version ${version.data.version} is newer than this openCODE supports (${EXPORT_VERSION}); upgrade openCODE first.`,
     );
   }
   const parsed = ExportFileSchema.safeParse(upgrade(data));
@@ -230,8 +230,9 @@ export function parseExportFile(data: unknown): ExportFile {
  * Import a backup in one transaction (all or nothing). Repos are matched by `owner/name`
  * (case-insensitive); when one already exists, `onConflict` decides: `fail` (default) aborts,
  * `skip` keeps the existing repo and ignores the file's copy, `replace` deletes the existing
- * repo (and everything under it) first. Events are imported for inserted repos; global events
- * (no repo) only into a DB that has no events yet, so restoring twice never double-counts spend.
+ * repo (and everything under it) first. Events are imported for inserted repos and global
+ * events, skipping any identical event (type, time, cost) already present, so restoring twice,
+ * or after `replace`/delete, never double-counts spend against the budget.
  */
 export function importDb(
   db: Db,
@@ -320,13 +321,23 @@ export function importDb(
       summary.inserted.notes++;
     }
 
-    const freshDb =
-      tx
-        .select({ n: sql<number>`count(*)` })
-        .from(events)
-        .get()!.n === 0;
     for (const { id: _id, repoId, itemId, ...row } of file.events) {
-      if (repoId === null ? !freshDb : !repoMap.has(repoId)) continue;
+      if (repoId !== null && !repoMap.has(repoId)) continue; // its repo was skipped
+      // An identical event already here (same type, instant and cost) is the same history:
+      // e.g. a repo replaced or deleted earlier keeps its events with repo_id NULL. Never
+      // insert it twice, or the spend would count twice against the daily budget.
+      const dup = tx
+        .select({ id: events.id })
+        .from(events)
+        .where(
+          and(
+            eq(events.type, row.type),
+            eq(events.createdAt, row.createdAt),
+            eq(events.costUsd, row.costUsd),
+          ),
+        )
+        .get();
+      if (dup) continue;
       tx.insert(events)
         .values({
           ...row,
@@ -361,12 +372,36 @@ function checkReferences(f: ExportFile): void {
     if (!ok) throw new ImportError(`Export file is inconsistent: ${msg}`);
   };
   const itemRepo = new Map(f.items.map((i) => [i.id, i.repoId]));
+  const analysisItem = new Map(f.analyses.map((a) => [a.id, a.itemId]));
+  const unique = (keys: string[], what: string) => {
+    const seen = new Set<string>();
+    for (const k of keys) {
+      if (seen.has(k)) throw new ImportError(`Export file is inconsistent: duplicate ${what} ${k}`);
+      seen.add(k);
+    }
+  };
+  unique(
+    f.repos.map((r) => `${r.owner}/${r.name}`.toLowerCase()),
+    'repo',
+  );
+  unique(
+    f.items.map((i) => `${i.repoId}#${i.number}`),
+    'item (repo id#number)',
+  );
+  unique(
+    f.profiles.map((p) => String(p.repoId)),
+    'profile for repo id',
+  );
   for (const p of f.profiles) need(repoIds.has(p.repoId), `profile ${p.id} → missing repo ${p.repoId}`);
   for (const i of f.items) need(repoIds.has(i.repoId), `item ${i.id} → missing repo ${i.repoId}`);
   for (const a of f.analyses) need(itemIds.has(a.itemId), `analysis ${a.id} → missing item ${a.itemId}`);
   for (const d of f.drafts) {
     need(itemIds.has(d.itemId), `draft ${d.id} → missing item ${d.itemId}`);
     need(d.analysisId === null || analysisIds.has(d.analysisId), `draft ${d.id} → missing analysis`);
+    need(
+      d.analysisId === null || analysisItem.get(d.analysisId) === d.itemId,
+      `draft ${d.id} → analysis ${d.analysisId} belongs to another item`,
+    );
   }
   for (const n of f.notes) {
     need(repoIds.has(n.repoId), `note ${n.id} → missing repo ${n.repoId}`);
@@ -375,5 +410,9 @@ function checkReferences(f: ExportFile): void {
   for (const e of f.events) {
     need(e.repoId === null || repoIds.has(e.repoId), `event ${e.id} → missing repo ${e.repoId}`);
     need(e.itemId === null || itemIds.has(e.itemId), `event ${e.id} → missing item ${e.itemId}`);
+    need(
+      e.itemId === null || e.repoId === null || itemRepo.get(e.itemId) === e.repoId,
+      `event ${e.id} → item ${e.itemId} is not in repo ${e.repoId}`,
+    );
   }
 }

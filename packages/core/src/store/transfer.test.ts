@@ -9,9 +9,10 @@ import { recordEvent, spendSince } from './events.js';
 import { listItems, upsertItem } from './items.js';
 import { addNote, listNotes } from './notes.js';
 import { getProfile, saveGeneratedProfile } from './profiles.js';
-import { createRepo, findRepo, listRepos, updateRepo } from './repos.js';
-import { getTableColumns } from 'drizzle-orm';
-import { analyses, drafts, events, items, notes, repoProfiles, repos } from '../db/schema.js';
+import { createRepo, deleteRepo, findRepo, listRepos, updateRepo } from './repos.js';
+import { getTableColumns, getTableName, is } from 'drizzle-orm';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import * as schema from '../db/schema.js';
 import { EXPORT_VERSION, ExportFileSchema, exportDb, ImportError, importDb } from './transfer.js';
 
 let src: DbHandle;
@@ -135,18 +136,27 @@ describe('export/import', () => {
     expect(listItems(dst.db)).toHaveLength(1);
   });
 
-  it('never double-counts spend when restoring into a DB that already has events', () => {
+  it('never double-counts spend: re-import, replace, and restore after delete', () => {
     seed(src.db);
-    recordEvent(dst.db, { type: 'claude.run', costUsd: 0.01 });
-    importDb(dst.db, viaJson(exportDb(src.db)));
-    // repo event imported (new repo), global event skipped (target has history)
-    expect(spendSince(dst.db, new Date(0))).toBeCloseTo(0.21);
+    const file = viaJson(exportDb(src.db));
+    recordEvent(dst.db, { type: 'claude.run', costUsd: 0.01 }); // unrelated history in the target
+    importDb(dst.db, file);
+    const total = 0.01 + 0.2 + 0.05;
+    expect(spendSince(dst.db, new Date(0))).toBeCloseTo(total);
+
+    importDb(dst.db, file, { onConflict: 'replace' }); // old repo events survive with repo_id NULL
+    expect(spendSince(dst.db, new Date(0))).toBeCloseTo(total);
+
+    deleteRepo(dst.db, findRepo(dst.db, 'o', 'r')!.id);
+    importDb(dst.db, file);
+    expect(spendSince(dst.db, new Date(0))).toBeCloseTo(total);
   });
 
   it('rejects foreign, newer, invalid or inconsistent files with readable errors', () => {
     seed(src.db);
     const good = viaJson(exportDb(src.db)) as Record<string, unknown> & { items: { repoId: number }[] };
     expect(() => importDb(dst.db, { hello: 1 })).toThrow(/Not an openCODE export/);
+    expect(() => importDb(dst.db, { ...good, version: '1' })).toThrow(/invalid "version"/);
     expect(() => importDb(dst.db, { ...good, version: EXPORT_VERSION + 1 })).toThrow(/newer/);
     expect(() => importDb(dst.db, { ...good, repos: [{ id: 1 }] })).toThrow(ImportError);
     const broken = structuredClone(good);
@@ -155,11 +165,55 @@ describe('export/import', () => {
     expect(listRepos(dst.db)).toEqual([]);
   });
 
-  it('covers exactly the DB columns (a new migration must update the export schema)', () => {
-    const tables = { repos, profiles: repoProfiles, items, analyses, drafts, notes, events } as const;
-    for (const [key, table] of Object.entries(tables)) {
-      const schemaKeys = Object.keys(ExportFileSchema.shape[key as keyof typeof tables].element.shape).sort();
-      expect([key, schemaKeys]).toEqual([key, Object.keys(getTableColumns(table)).sort()]);
+  it('rejects duplicates and cross-links in hand-edited files before writing anything', () => {
+    seed(src.db);
+    seed(src.db, 'x', 'y');
+    type F = ReturnType<typeof exportDb>;
+    const good = viaJson(exportDb(src.db)) as F;
+    const edit = (fn: (f: F) => void): F => {
+      const f = structuredClone(good);
+      fn(f);
+      return f;
+    };
+    const cases: [F, RegExp][] = [
+      [
+        edit((f) => {
+          f.repos[1]!.owner = 'O';
+          f.repos[1]!.name = 'R';
+        }),
+        /duplicate repo o\/r/,
+      ],
+      [edit((f) => void (f.items[1]!.repoId = f.items[0]!.repoId)), /duplicate item/],
+      [edit((f) => void (f.profiles[1]!.repoId = f.profiles[0]!.repoId)), /duplicate profile/],
+      [edit((f) => void (f.drafts[0]!.analysisId = f.analyses[1]!.id)), /belongs to another item/],
+      [edit((f) => void (f.events[0]!.itemId = f.items[1]!.id)), /is not in repo/],
+    ];
+    for (const [file, msg] of cases) expect(() => importDb(dst.db, file)).toThrow(msg);
+    expect(listRepos(dst.db)).toEqual([]);
+  });
+
+  it('covers every table and exactly its columns (new tables/columns must update the export)', () => {
+    const tables = Object.values(schema).filter((v): v is SQLiteTable => is(v, SQLiteTable));
+    const shape = ExportFileSchema.shape;
+    const byTable: Record<string, keyof typeof shape> = {
+      repos: 'repos',
+      repo_profiles: 'profiles',
+      items: 'items',
+      analyses: 'analyses',
+      drafts: 'drafts',
+      notes: 'notes',
+      events: 'events',
+    };
+    for (const table of tables) {
+      const name = getTableName(table);
+      const key = byTable[name];
+      expect(key, `table ${name} is not exported`).toBeDefined();
+      const rowShape = (shape[key!] as unknown as { element: { shape: object } }).element.shape;
+      expect([name, Object.keys(rowShape).sort()]).toEqual([
+        name,
+        Object.keys(getTableColumns(table)).sort(),
+      ]);
     }
+    expect(tables).toHaveLength(Object.keys(byTable).length);
   });
 });
