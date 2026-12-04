@@ -66,7 +66,12 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - Fill in `.github/pull_request_template.md`: summary, `Closes #n`, test evidence, and the checklist.
 - Required before merge: CI `ci` green, `pr-title` green, and all conversations resolved. **CodeQL alerts must be fixed, not dismissed.** Resolve the bot's review thread only after the alert has closed.
 - Merge method: **squash only**. The branch is deleted automatically after merge.
-- **Agents open PRs but never merge them** unless the user explicitly tells them to merge that PR.
+- **Merging (standing approval from the owner, 2026-12-04):** agents may squash-merge their **own** PRs without asking, once all of the following hold:
+  1. `/code-review` has been run on the PR and every real finding is fixed (or answered in the PR with a reason it isn't a bug);
+  2. all checks are green: `ci`, `pr-title` and **CodeQL with no new alerts**;
+  3. review threads are resolved and the branch is up to date with `main`.
+
+  Still **ask first** for release-please release PRs, dependency major upgrades, changes to repo settings or rulesets, and anything destructive or outside this repo.
 
 ### Releases
 
@@ -110,4 +115,4 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - [ ] Docs, ADRs and this file were updated if behavior or conventions changed
 - [ ] No secrets, tokens, `.env` files or `~/.opencode` data are staged (`git diff --staged` reviewed)
 - [ ] Commits and the PR title follow Conventional Commits; the PR template is filled in
-- [ ] The PR is opened and CI is watched until green. Don't merge without the user's go-ahead.
+- [ ] The PR is opened, `/code-review` findings are fixed, and CI and CodeQL are green; then squash-merge (see §4 Pull requests).
