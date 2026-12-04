@@ -1,0 +1,44 @@
+name: Bug report
+description: Something isn't working as expected
+title: 'bug: '
+labels: ['type:bug', 'needs-triage']
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. opencode add owner/repo
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [core, daemon, cli, vscode, docs, other]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: openCODE version / commit
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node version, VS Code version, `claude --version`, `gh --version`
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove any tokens or private repository content first.
+      render: text

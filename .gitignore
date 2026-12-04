@@ -1,0 +1,31 @@
+# deps & builds
+node_modules/
+dist/
+*.tsbuildinfo
+*.vsix
+coverage/
+.vscode-test/
+
+# env & secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local runtime data (lives in ~/.opencode normally)
+.opencode/
+*.db
+*.db-wal
+*.db-shm
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/settings.json
+
+# Claude Code local settings
+.claude/settings.local.json

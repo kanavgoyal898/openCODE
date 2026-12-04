@@ -1,0 +1,132 @@
+# Architecture
+
+> This is a living design doc. Update it in the same PR as any design change. Decisions with lasting consequences also get an ADR in [`adr/`](adr/).
+
+## Goals
+
+- Track issues and PRs on repositories the user chooses, and alert the user.
+- Use the Claude Code CLI to analyse each item: summary, plan of action, and a draft comment or review, **before** any implementation.
+- **Draft-only.** Nothing is posted and no code is written without explicit user approval.
+- Store per-repo data persistently so Claude credits aren't spent repeatedly on the same work.
+- Give the user full CRUD over everything stored, from the VS Code extension and the CLI.
+
+## Components
+
+A **single local daemon** owns all state, and the CLI and the VS Code extension are thin clients of it. This avoids loading native SQLite modules inside VS Code's Electron runtime, and it keeps exactly one poller running.
+
+```
+openCODE/                         # npm workspaces monorepo
+  packages/core/                  # pure library, no UI
+    src/config.ts                 # ~/.opencode/config.json (poll interval, models, daily budget, filters)
+    src/db/schema.ts, migrate.ts  # SQLite via better-sqlite3 + drizzle-orm, WAL mode
+    src/github/client.ts          # Octokit; token via `gh auth token`, fallback GITHUB_TOKEN
+    src/github/poller.ts          # per-repo polling with ETag + `since`
+    src/github/actions.ts         # post comment / PR review / fork + open PR (approval only)
+    src/repos/mirror.ts           # bare clone + git worktrees in ~/.opencode/repos/<owner>/<name>
+    src/claude/runner.ts          # spawn `claude -p`, parse JSON result, cost, session_id
+    src/claude/prompts.ts, schemas.ts (zod)
+    src/pipeline/{profile,triage,plan,implement}.ts
+    src/cache.ts                  # input hashing + cache lookup
+    src/budget.ts                 # daily spend guard
+  packages/daemon/
+    src/index.ts                  # scheduler + persistent job queue (p-queue, concurrency 2)
+    src/rpc.ts                    # JSON-RPC over unix socket ~/.opencode/opencode.sock
+                                  #   methods: repos.*, items.list/get, analyze, refine,
+                                  #   draft.approve/discard, implement, openPr, status
+                                  #   + `subscribe` stream of change events
+    src/notify.ts                 # node-notifier OS alerts (used when VS Code is closed)
+  packages/cli/                   # `opencode` binary (commander)
+    add <owner/repo> [--labels ..] | remove | repos
+    inbox [--repo] [--status]      | show <owner/repo#n> | plan <ref> [--model opus]
+    refine <ref> "<msg>"           | approve <ref> [--comment|--implement] | pr <ref>
+    daemon start|stop|status|install   # `install` writes a launchd plist for always-on
+    cost [--today]
+  packages/vscode/                # VS Code extension (esbuild bundle, no native deps)
+    src/extension.ts              # activate: ensure daemon running (spawn if not), connect RPC
+    src/rpcClient.ts
+    src/tree/ReposTree.ts         # sidebar "openCODE": Repo -> Issues/PRs, badges for
+                                  #   difficulty/category/status, unread dot
+    src/commands.ts               # addRepo, analyze, refine, approveComment, discard,
+                                  #   implement, openWorktree, openPr, rebuildProfile, showCost
+    src/views/plan.ts             # opens ~/.opencode/out/<owner>/<repo>/<n>/plan.md in Markdown preview
+    src/views/draft.ts            # opens draft-comment.md as an editable file + CodeLens
+                                  #   "Approve & Post | Discard"; posts the edited text
+    src/statusBar.ts              # "openCODE: 3 new · $0.42 today"
+    package.json                  # contributes viewsContainer, views, commands, menus, config
+```
+
+The user sees results as files in `~/.opencode/out/…`: `plan.md`, `draft-comment.md`, and `review.md` for PRs. The user can read and edit them as normal files in VS Code, and the edited draft is exactly what gets posted.
+
+## Persistent storage and credit saving
+
+Everything is stored in `~/.opencode/opencode.db`, outside the project folder, so it survives reinstalls. The tables:
+
+- **repos**: owner, name, default_branch, filters (labels, kinds, bots/drafts ignored, keyword allow/deny), etag, last_polled_at.
+- **repo_profiles**: repo_id, commit_sha, `profile_md` (architecture, module map, build/test commands, conventions, CONTRIBUTING rules, label meanings), claude_session_id, cost_usd. **Built once per repo.** A refresh happens only when key files change (manifests, CONTRIBUTING, top-level dirs) or the branch has moved more than N commits. The refresh is _incremental_: it works from `git diff old..new --stat`, not a full re-scan.
+- **items**: repo_id, number, kind, title, body_hash, labels, author, updated_at, head_sha, status (`new|triaged|analyzed|approved|implementing|done|ignored`), seen.
+- **analyses**: item_id, stage (`triage|plan|refine|implement`), input_hash, model, output_json, claude_session_id, cost_usd, tokens, created_at.
+- **drafts**: item_id, type (comment/review/pr), body, status (`draft|posted|discarded`), github_url.
+- **events**: an audit log of everything posted, and the daily spend.
+
+How credits are saved:
+
+1. **Content-hash cache.** `input_hash = sha256(title + body + labels + comments + head_sha + profile.commit_sha)`. If the hash is already stored, the result is reused and Claude is not called. Reactions and other noise-only updates don't change the hash.
+2. **Cached repo profile in every prompt.** Claude doesn't re-explore the repo. It keeps read-only `Read/Grep/Glob` access for targeted lookups.
+3. **Session resume.** Follow-ups (new comments, `refine`) use `claude -p --resume <session_id>` instead of starting cold.
+4. **Tiered models.** The free rule filter runs first, then a short **Haiku** triage (`{relevant, difficulty, category, needs_comment}`). A **Sonnet** deep plan runs only for relevant or starred items. **Opus** runs only when requested (`--model opus` or a command option).
+5. **Daily USD budget guard**, based on `total_cost_usd` from the CLI output. When the cap is reached, jobs queue and a warning shows in the status bar and CLI.
+6. **Optional lazy mode.** The deep plan runs only when the user opens the item.
+
+## User CRUD access to the repository database
+
+The user gets full create/read/update/delete access to everything stored per repo. The logic lives in one place, `packages/core/src/store/*.ts`, with one module per entity. Each module validates input with zod. The daemon exposes it as RPC methods `<entity>.create|get|list|update|delete`, and the CLI and VS Code both call those methods.
+
+| Entity                                                                           | Create                                             | Read                                           | Update                                                                                                                                                                                                 | Delete                                                                                           |
+| -------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| **Repos**                                                                        | `opencode add` / tree "+"                          | `repos`, tree                                  | `repo edit` (filters, labels, poll interval, model tier, lazy mode, pause)                                                                                                                             | `remove` (optional `--purge` removes the mirror + all rows; cascade FKs)                         |
+| **Repo profile**                                                                 | `profile build`                                    | `profile show` / opens `profile.md`            | Edit `profile.md` in VS Code; on save it is written back to the DB and marked `user_edited`. Auto-refresh then won't overwrite it (refresh shows a diff to merge instead). Can also `profile rebuild`. | `profile delete`                                                                                 |
+| **Items**                                                                        | `item track <ref>` (manually pull in one issue/PR) | `inbox`, `show`, tree                          | status, star, ignore, notes                                                                                                                                                                            | `item delete` (also deletes its analyses/drafts)                                                 |
+| **Analyses** (cached Claude output)                                              | produced by `plan`/`refine`                        | `history <ref>` (all versions with cost/model) | `plan.md` edits saved back as a user-edited version                                                                                                                                                    | `cache clear <ref>` / `cache clear --repo` / per-version delete, which forces a re-run next time |
+| **Drafts**                                                                       | produced by plan, or `draft new <ref>`             | `drafts`                                       | edit `draft-comment.md` (saved to DB)                                                                                                                                                                  | `discard`                                                                                        |
+| **Notes** (new table: free-form per repo/item user notes, injected into prompts) | `note add`                                         | `note list`                                    | `note edit`                                                                                                                                                                                            | `note rm`                                                                                        |
+
+- **VS Code:** every tree node has a context menu with Edit / Delete / Rebuild / Clear cache. A **"Database" view** lists the tables with row counts. Editing a row opens it as JSON or Markdown through a custom `opencode:` FileSystemProvider (`opencode:/repos/owner/name/profile.md`, `opencode:/items/owner/name/123/plan.md`), so a normal save writes back via RPC. Each delete asks for a modal confirmation.
+- **Raw access:** `opencode db export [--repo] > backup.json`, `opencode db import`, and `opencode db path` (to open the SQLite file in any DB browser). A schema version check runs on import.
+- User edits to profiles and plans are treated as authoritative. The hash includes the `user_edited` revision, so Claude's next run builds on the user's version rather than replacing it.
+
+## Claude runner (`packages/core/src/claude/runner.ts`)
+
+- Spawns `claude -p <prompt> --output-format json --model <m> --allowedTools "Read,Grep,Glob,Bash(git log:*),Bash(git diff:*)" --append-system-prompt <sys> [--resume id]` with cwd set to the repo worktree.
+- Passes `--json-schema` (generated from the zod schema) so the CLI returns structured output, then re-validates it with zod. On failure it retries once via `--resume`. `--max-budget-usd` caps each run.
+- Analysis runs are strictly read-only. Implementation runs only after approval, inside a dedicated **git worktree** on branch `opencode/<kind>-<n>`, with Edit/Write/Bash enabled. Afterwards the profile's test command runs.
+- Verified on Claude Code 2.1.336: `-p`, `--output-format`, `--json-schema`, `--resume`, `--allowedTools`, `--append-system-prompt`, `--model`, `--permission-mode`, `--max-budget-usd`. The runner checks `claude --version` at startup.
+
+## Item flow
+
+1. The daemon polls, then upserts items. The rule filter and the hash check run next, then Haiku triage.
+2. When an item is relevant, the daemon emits an RPC event. VS Code then refreshes the tree and shows a notification with **Open Plan** and **Ignore** buttons. If VS Code is closed, an OS notification appears instead.
+3. The Sonnet plan writes `plan.md`: summary, root-cause hypothesis, affected files (verified with Grep), steps, risks, test plan and effort. If a comment is warranted, it also writes `draft-comment.md`. For PRs it writes `review.md` with line-level suggestions.
+4. The user acts from the tree's context menu or CodeLens:
+   - **Approve & Post** sends the edited draft via Octokit.
+   - **Implement** runs `implement.ts` in a worktree.
+   - **Open Worktree** opens it in a new VS Code window so the user can review the diff.
+   - **Open PR** forks the repo if needed, pushes, and opens the PR.
+
+## Key dependencies
+
+- **core/daemon:** `octokit`, `better-sqlite3`, `drizzle-orm`, `zod`, `p-queue`, `simple-git`, `node-notifier`, `json-rpc-2.0`.
+- **cli:** `commander`, `picocolors`, `cli-table3`.
+- **vscode:** `@types/vscode`, `esbuild`, `@vscode/vsce`.
+- **dev:** `typescript`, `tsx`, `vitest`.
+
+## Build order
+
+1. Monorepo scaffold, config, DB schema and migrations.
+2. Core: GitHub client and poller, repo mirror, Claude runner, profile builder.
+   2b. Core: `store/*` CRUD modules + export/import.
+3. Core: triage/plan pipeline with caching, tiered models and the budget guard.
+4. Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
+5. CLI commands, including `daemon install` (launchd).
+6. VS Code extension: tree view, commands, plan/draft files with CodeLens, status bar, notifications.
+7. Approval actions: post comment/review, implement in worktree, open PR.
+8. README with setup instructions and `vsce package` for a local `.vsix` install.
