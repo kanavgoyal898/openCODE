@@ -7,7 +7,7 @@
 
 **Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
 
-> **Status: early development.** The core, the daemon and the CLI work. The VS Code extension and the approval actions (posting, implementing) are next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
+> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. The approval actions (posting, implementing) are next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
 
 ## What it does
 
@@ -61,6 +61,16 @@ opencode cost                          # today's Claude spend vs. the daily budg
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`              |
 
 Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
+
+## Using the VS Code extension
+
+To try it from a checkout, open the repo in VS Code and press **F5**. This builds everything and opens an Extension Development Host. The extension needs the `opencode` CLI (see above) to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
+
+- **openCODE sidebar** (eye icon). It lists watched repos and their active issues and PRs, with each repo's **Backlog** and **Done & ignored** groups collapsed underneath. Right-click an item to **Plan**, **Refine**, **Triage**, open its draft, star it, ignore it or mark it done. Right-click a repo to poll, pause, edit or rebuild its profile, or remove it.
+- **Plans, drafts and profiles open as normal editors** (`opencode:` documents). Saving writes your version back to the database as a user edit, which later runs never overwrite. Draft editors have a **Discard** CodeLens. Nothing is posted to GitHub from here.
+- **Status bar.** It shows how many items you haven't seen and today's Claude spend, or tells you when the daemon is offline.
+- **Notifications.** When a new relevant item has been analysed, a notification offers **Open Plan** and **Ignore**. Turn these off with `opencode.notifications`.
+- **Settings:** `opencode.cliPath`, `opencode.home` (must match the daemon's `OPENCODE_HOME`) and `opencode.notifications`.
 
 ## Contributing
 

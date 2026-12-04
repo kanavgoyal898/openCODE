@@ -281,6 +281,6 @@ Each stage works the same way:
 3. ✅ Core: triage/plan pipeline with caching, tiered models and the budget guard.
 4. ✅ Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
 5. ✅ CLI commands (`packages/cli`: a thin RPC client that never loads SQLite and starts the daemon on demand; see the README). `daemon install` (launchd/systemd) follows with step 8.
-6. VS Code extension: tree view, commands, plan/draft files with CodeLens, status bar, notifications.
+6. ✅ VS Code extension (`packages/vscode`, bundled with esbuild): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
 7. Approval actions: post comment/review, implement in worktree, open PR.
 8. README with setup instructions and `vsce package` for a local `.vsix` install.

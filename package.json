@@ -2,7 +2,7 @@
   "name": "opencode-monorepo",
   "private": true,
   "version": "0.0.0",
-  "description": "Watch GitHub issues/PRs and get Claude Code analysis, plans and draft comments — from VS Code and the CLI.",
+  "description": "Watch GitHub issues/PRs and get Claude Code analysis, plans and draft comments \u2014 from VS Code and the CLI.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -15,7 +15,7 @@
     "packages/vscode"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && npm run bundle -w @opencode/vscode",
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "format": "prettier --write .",
