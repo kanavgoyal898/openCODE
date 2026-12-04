@@ -3,6 +3,7 @@ import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
 import { must } from './errors.js';
+import { getItem } from './items.js';
 
 export type Analysis = typeof analyses.$inferSelect;
 export type AnalysisStage = (typeof ANALYSIS_STAGES)[number];
@@ -33,7 +34,10 @@ export function latestAnalysis(db: Db, itemId: number, stage: AnalysisStage): An
 }
 
 export function saveAnalysis(db: Db, a: NewAnalysis): Analysis {
-  return db.insert(analyses).values(a).returning().get();
+  return db.transaction((tx) => {
+    getItem(tx as unknown as Db, a.itemId);
+    return tx.insert(analyses).values(a).returning().get();
+  });
 }
 
 export function getAnalysis(db: Db, id: number): Analysis {
@@ -59,26 +63,23 @@ export function deleteAnalysis(db: Db, id: number): Analysis {
 }
 
 /**
- * Clear cached analyses so the next run calls Claude again. Scope to one item or a whole repo;
- * optionally keep user-edited versions. Returns the number of rows deleted.
+ * Clear cached analyses so the next run calls Claude again. Scope to one item or a whole repo.
+ * User-edited plans are kept unless `includeUserEdited` is set (AGENTS.md §6.4).
+ * Returns the number of rows deleted.
  */
 export function clearAnalysisCache(
   db: Db,
   scope: { itemId: number } | { repoId: number },
-  opts: { keepUserEdited?: boolean } = {},
+  opts: { includeUserEdited?: boolean } = {},
 ): number {
-  const itemIds =
+  const inScope =
     'itemId' in scope
-      ? [scope.itemId]
-      : db
-          .select({ id: items.id })
-          .from(items)
-          .where(eq(items.repoId, scope.repoId))
-          .all()
-          .map((r) => r.id);
-  if (itemIds.length === 0) return 0;
-  const where = opts.keepUserEdited
-    ? and(inArray(analyses.itemId, itemIds), eq(analyses.userEdited, false))
-    : inArray(analyses.itemId, itemIds);
+      ? eq(analyses.itemId, scope.itemId)
+      : // Subquery, not an id list: no SQL-variable limit on large repos.
+        inArray(
+          analyses.itemId,
+          db.select({ id: items.id }).from(items).where(eq(items.repoId, scope.repoId)),
+        );
+  const where = opts.includeUserEdited ? inScope : and(inScope, eq(analyses.userEdited, false));
   return db.delete(analyses).where(where).run().changes;
 }

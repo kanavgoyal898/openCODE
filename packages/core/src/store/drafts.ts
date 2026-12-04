@@ -1,9 +1,11 @@
-import { and, desc, eq, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ne, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import type { DRAFT_STATUSES } from '../db/schema.js';
 import { DRAFT_TYPES, drafts } from '../db/schema.js';
 import { ConflictError, must } from './errors.js';
+import { getAnalysis } from './analyses.js';
+import { getItem } from './items.js';
 
 export type Draft = typeof drafts.$inferSelect;
 
@@ -15,7 +17,15 @@ export const CreateDraftSchema = z.object({
 });
 
 export function createDraft(db: Db, input: z.input<typeof CreateDraftSchema>): Draft {
-  return db.insert(drafts).values(CreateDraftSchema.parse(input)).returning().get();
+  const v = CreateDraftSchema.parse(input);
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    getItem(t, v.itemId);
+    if (v.analysisId !== null && getAnalysis(t, v.analysisId).itemId !== v.itemId) {
+      throw new ConflictError(`Analysis ${v.analysisId} belongs to a different item`);
+    }
+    return tx.insert(drafts).values(v).returning().get();
+  });
 }
 
 export function getDraft(db: Db, id: number): Draft {
@@ -37,38 +47,53 @@ export function listDrafts(
     .all();
 }
 
-function requireOpen(d: Draft): Draft {
-  if (d.status !== 'draft') throw new ConflictError(`Draft ${d.id} is ${d.status} and can no longer change`);
-  return d;
+/**
+ * Atomic state transition: the UPDATE only matches while the draft is still open, so a concurrent
+ * post/discard/edit can't slip in between a check and a write.
+ */
+function updateOpen(db: Db, id: number, set: Partial<typeof drafts.$inferInsert>, extra?: SQL): Draft {
+  const row = db
+    .update(drafts)
+    .set(set)
+    .where(and(eq(drafts.id, id), eq(drafts.status, 'draft'), extra))
+    .returning()
+    .get();
+  if (row) return row;
+  const d = getDraft(db, id); // NotFoundError if it doesn't exist
+  if (d.status !== 'draft') throw new ConflictError(`Draft ${id} is ${d.status} and can no longer change`);
+  throw new ConflictError(`Draft ${id} was edited while being posted; nothing was recorded`);
 }
 
-/** Edit an unposted draft (e.g. saved from draft-comment.md). */
+/** Edit an unposted draft (e.g. saved from the editor). */
 export function updateDraftBody(db: Db, id: number, body: string): Draft {
-  requireOpen(getDraft(db, id));
-  const text = z.string().trim().min(1).parse(body);
-  return db.update(drafts).set({ body: text }).where(eq(drafts.id, id)).returning().get();
+  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body) });
 }
 
 export function discardDraft(db: Db, id: number): Draft {
-  requireOpen(getDraft(db, id));
-  return db.update(drafts).set({ status: 'discarded' }).where(eq(drafts.id, id)).returning().get();
+  return updateOpen(db, id, { status: 'discarded' });
 }
 
-/** Called only by the GitHub action layer after a successful, user-approved post. */
-export function markDraftPosted(db: Db, id: number, githubUrl: string): Draft {
-  requireOpen(getDraft(db, id));
-  return db
-    .update(drafts)
-    .set({ status: 'posted', githubUrl, postedAt: new Date() })
-    .where(eq(drafts.id, id))
+/**
+ * Called only by the GitHub action layer after a successful, user-approved post. `postedBody`
+ * must equal the stored body, so the record always matches what GitHub actually received.
+ */
+export function markDraftPosted(db: Db, id: number, githubUrl: string, postedBody: string): Draft {
+  return updateOpen(
+    db,
+    id,
+    { status: 'posted', githubUrl, postedAt: new Date() },
+    eq(drafts.body, postedBody),
+  );
+}
+
+/** Open or discarded drafts can be deleted; posted drafts are kept as a record of what was said. */
+export function deleteDraft(db: Db, id: number): Draft {
+  const row = db
+    .delete(drafts)
+    .where(and(eq(drafts.id, id), ne(drafts.status, 'posted')))
     .returning()
     .get();
-}
-
-/** Posted drafts are kept as a record of what was said; only unposted ones can be deleted. */
-export function deleteDraft(db: Db, id: number): Draft {
-  const d = getDraft(db, id);
-  if (d.status === 'posted')
-    throw new ConflictError(`Draft ${id} was posted to GitHub; it is kept as a record`);
-  return must(db.delete(drafts).where(eq(drafts.id, id)).returning().get(), 'draft', id);
+  if (row) return row;
+  getDraft(db, id); // NotFoundError if missing
+  throw new ConflictError(`Draft ${id} was posted to GitHub; it is kept as a record`);
 }

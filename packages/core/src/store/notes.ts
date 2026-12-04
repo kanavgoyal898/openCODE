@@ -2,18 +2,28 @@ import { and, asc, eq, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { notes } from '../db/schema.js';
-import { must } from './errors.js';
+import { ConflictError, must } from './errors.js';
+import { getItem } from './items.js';
+import { getRepo } from './repos.js';
 
 export type Note = typeof notes.$inferSelect;
 
 const Body = z.string().trim().min(1).max(20_000);
 
 export function addNote(db: Db, input: { repoId: number; itemId?: number | null; body: string }): Note {
-  return db
-    .insert(notes)
-    .values({ repoId: input.repoId, itemId: input.itemId ?? null, body: Body.parse(input.body) })
-    .returning()
-    .get();
+  const body = Body.parse(input.body);
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    getRepo(t, input.repoId);
+    if (input.itemId != null && getItem(t, input.itemId).repoId !== input.repoId) {
+      throw new ConflictError(`Item ${input.itemId} does not belong to repo ${input.repoId}`);
+    }
+    return tx
+      .insert(notes)
+      .values({ repoId: input.repoId, itemId: input.itemId ?? null, body })
+      .returning()
+      .get();
+  });
 }
 
 /**

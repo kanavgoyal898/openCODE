@@ -5,6 +5,7 @@ import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
 import type { NormalizedItem } from '../github/types.js';
 import { sha256 } from '../util/hash.js';
 import { must } from './errors.js';
+import { getRepo } from './repos.js';
 
 export type Item = typeof items.$inferSelect;
 
@@ -26,7 +27,10 @@ export interface UpsertResult {
   changed: boolean;
 }
 
-/** Insert or update an item from the poller. Never touches user fields (status/starred/seen). */
+/**
+ * Insert or update an item from the poller. Never touches user fields (status/starred/seen),
+ * and ignores data older than what is stored (out-of-order or overlapping polls).
+ */
 export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertResult {
   const values = {
     kind: n.kind,
@@ -43,6 +47,7 @@ export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertRes
     ghUpdatedAt: n.ghUpdatedAt,
   };
   return db.transaction((tx) => {
+    getRepo(tx as unknown as Db, repoId); // NotFoundError instead of a raw FK failure
     const existing = tx
       .select()
       .from(items)
@@ -55,6 +60,9 @@ export function upsertItem(db: Db, repoId: number, n: NormalizedItem): UpsertRes
         .returning()
         .get();
       return { item, created: true, changed: true };
+    }
+    if (existing.ghUpdatedAt && n.ghUpdatedAt.getTime() < existing.ghUpdatedAt.getTime()) {
+      return { item: existing, created: false, changed: false };
     }
     // PR head SHA comes from a separate call; don't let an un-enriched poll erase it.
     const next = { ...values, headSha: values.headSha ?? existing.headSha };

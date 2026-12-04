@@ -17,3 +17,12 @@ export function must<T>(row: T | undefined, entity: string, key: string | number
   if (row === undefined) throw new NotFoundError(entity, key);
   return row;
 }
+
+/** True for a better-sqlite3 constraint error of the given kind, e.g. `UNIQUE` or `FOREIGNKEY`. */
+export function isConstraintError(err: unknown, kind: 'UNIQUE' | 'FOREIGNKEY'): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === `SQLITE_CONSTRAINT_${kind}`
+  );
+}
