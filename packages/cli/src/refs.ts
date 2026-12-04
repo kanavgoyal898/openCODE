@@ -21,12 +21,18 @@ function repoFrom(owner: string | undefined, name: string | undefined, input: st
   return { owner, name: name.replace(/\.git$/, '') };
 }
 
+/** Linear-time (a `/\/+$/` regex is polynomial on long runs of slashes). */
+function trimTrailingSlashes(s: string): string {
+  let end = s.trimEnd().length;
+  while (end > 0 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
+}
+
 /** Strip an optional `https://github.com/` prefix and trailing slash. */
 function stripUrl(input: string): string {
-  return input
+  return trimTrailingSlashes(input)
     .trim()
-    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
-    .replace(/\/+$/, '');
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '');
 }
 
 /** `owner/name` or a GitHub repo URL. */

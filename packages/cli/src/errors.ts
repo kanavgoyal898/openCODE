@@ -6,6 +6,7 @@ import {
   RpcTimeoutError,
 } from '@opencode/core/rpc';
 import { CommanderError } from 'commander';
+import { DaemonControlError } from './daemon.js';
 import { UsageError } from './refs.js';
 
 /**
@@ -15,6 +16,7 @@ import { UsageError } from './refs.js';
 export function describeError(err: unknown, debug = false): string {
   if (
     err instanceof UsageError ||
+    err instanceof DaemonControlError ||
     err instanceof DaemonUnavailableError ||
     err instanceof ConnectionClosedError
   ) {

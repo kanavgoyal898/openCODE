@@ -2,7 +2,29 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DaemonUnavailableError, RpcClient, opencodePaths, type OpencodePaths } from '@opencode/core/rpc';
+import {
+  ConnectionClosedError,
+  DaemonUnavailableError,
+  RpcClient,
+  RpcError,
+  RpcErrorCode,
+  opencodePaths,
+  type OpencodePaths,
+} from '@opencode/core/rpc';
+
+/** Starting or stopping the daemon failed (shown to the user as-is). */
+export class DaemonControlError extends Error {
+  override name = 'DaemonControlError';
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
 
 export interface DaemonControlOptions {
   paths?: OpencodePaths;
@@ -48,13 +70,16 @@ export class DaemonControl {
   }
 
   /** Is a daemon answering on the socket? Returns its pid/version if so. */
-  async probe(): Promise<{ pid: number; version: string } | null> {
+  async probe(): Promise<{ pid: number; version: string; compatible: boolean } | null> {
     try {
       const c = await RpcClient.connect(this.paths.socket, { client: this.o.client, timeoutMs: 2000 });
       c.close();
-      return { pid: c.server.pid, version: c.server.daemonVersion };
+      return { pid: c.server.pid, version: c.server.daemonVersion, compatible: true };
     } catch (err) {
-      if (err instanceof DaemonUnavailableError) return null;
+      if (err instanceof DaemonUnavailableError || err instanceof ConnectionClosedError) return null;
+      // An older/newer daemon (protocol mismatch) is running: report it so stop/restart work.
+      const pid = err instanceof RpcError && err.code === RpcErrorCode.Protocol ? err.data?.pid : undefined;
+      if (typeof pid === 'number') return { pid, version: 'incompatible', compatible: false };
       throw err;
     }
   }
@@ -79,11 +104,15 @@ export class DaemonControl {
 
     const deadline = Date.now() + (this.o.startTimeoutMs ?? 15_000);
     while (Date.now() < deadline) {
-      if (exited !== null) {
-        throw new Error(`The daemon exited during startup (code ${exited}):\n${this.tail(this.outFile, 5)}`);
-      }
       const up = await this.probe();
-      if (up) return { pid: up.pid, alreadyRunning: false };
+      if (up) return { pid: up.pid, alreadyRunning: exited !== null };
+      // Our child exited and nobody answers. (If another client won the startup race, our child
+      // exits "already running" but the probe above succeeds.)
+      if (exited !== null) {
+        throw new DaemonControlError(
+          `The daemon exited during startup (code ${exited}):\n${this.tail(this.outFile, 5)}`,
+        );
+      }
       await sleep(150);
     }
     throw new Error(
@@ -101,10 +130,11 @@ export class DaemonControl {
     process.kill(running.pid, 'SIGTERM');
     const deadline = Date.now() + (opts.timeoutMs ?? 120_000);
     while (Date.now() < deadline) {
+      if (!pidAlive(running.pid)) return true; // gone (even if it left a stale socket behind)
       if (!existsSync(this.paths.socket) && !(await this.probe())) return true;
       await sleep(200);
     }
-    throw new Error(
+    throw new DaemonControlError(
       `The daemon (pid ${running.pid}) is still finishing a job; it will stop when done. ` +
         `Use \`kill -9 ${running.pid}\` to force it.`,
     );

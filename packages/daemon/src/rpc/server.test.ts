@@ -130,6 +130,7 @@ describe('RpcServer + RpcClient', () => {
     expect(badVersion!.error).toMatchObject({
       code: RpcErrorCode.Protocol,
       message: expect.stringMatching(/mismatch/),
+      data: { pid: process.pid }, // lets an incompatible CLI still stop/restart this daemon
     });
   });
 

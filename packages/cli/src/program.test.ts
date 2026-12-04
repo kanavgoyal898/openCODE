@@ -231,6 +231,13 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('db import ' + file)).out).toMatch(/Imported: 1 repos, 0 profiles, 2 items/);
   });
 
+  it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {
+    await cli('add octo/repo');
+    await settle();
+    await cli('set octo/repo#1 --status new');
+    expect((await cli('inbox --limit 1')).out).toMatch(/octo\/repo#1\s+issue\s+new/);
+  });
+
   it('gives actionable errors', async () => {
     expect((await cli('show nope')).err).toMatch(/owner\/name#12/);
     expect((await cli('show octo/repo#1')).err).toMatch(/not watched.*opencode add octo\/repo/);
@@ -239,6 +246,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('show octo/repo#99')).err).toMatch(/opencode track octo\/repo#99/);
     expect((await cli('draft show 999')).err).toMatch(/draft 999 not found/);
     expect((await cli('bogus')).code).toBe(1);
+    const badId = await cli('draft show abc');
+    expect(badId.code).toBe(1);
+    expect(badId.err).toMatch(/positive integer/);
+    await cli('plan octo/repo#1');
+    expect((await cli('draft edit 1 --body ""')).err).toMatch(/cannot be empty/);
   });
 });
 
@@ -260,5 +272,9 @@ describe('daemon control (real process)', () => {
     }
     expect(await real.probe()).toBeNull();
     expect(await real.stop()).toBe(false);
+    // Two concurrent autostarts both succeed (the loser of the daemon's lock race is fine).
+    const [a, b] = await Promise.all([real.start(), real.start()]);
+    expect(a.pid).toBe(b.pid);
+    await real.stop();
   }, 30_000);
 });

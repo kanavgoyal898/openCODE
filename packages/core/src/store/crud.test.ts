@@ -106,6 +106,10 @@ describe('items', () => {
     expect(listItems(h.db, { starred: true }).map((i) => i.number)).toEqual([2]);
     expect(listItems(h.db, { unseen: true }).map((i) => i.number)).toEqual([3, 1]);
     expect(listItems(h.db, { limit: 1, offset: 1 }).map((i) => i.number)).toEqual([2]);
+    updateItem(h.db, findItem(h.db, repo.id, 1)!.id, { status: 'backlog' });
+    expect(listItems(h.db, { status: ['new', 'triaged'] }).map((i) => i.number)).toEqual([3, 2]);
+    expect(listItems(h.db, { status: 'backlog' }).map((i) => i.number)).toEqual([1]);
+    expect(() => listItems(h.db, { status: [] })).toThrow();
     expect(() => listItems(h.db, { status: 'bogus' as never })).toThrow();
   });
 

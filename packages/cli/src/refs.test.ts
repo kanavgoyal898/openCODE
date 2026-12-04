@@ -23,6 +23,12 @@ describe('refs', () => {
       expect(() => (s.includes('#') ? parseItemRef(s) : parseRepoRef(s))).toThrow(UsageError);
     }
   });
+  it('handles pathological slash runs quickly (no ReDoS)', () => {
+    const t = Date.now();
+    expect(() => parseRepoRef(`a${'/'.repeat(100_000)}x`)).toThrow(UsageError);
+    expect(parseRepoRef(`octo/repo${'/'.repeat(100_000)}`)).toEqual({ owner: 'octo', name: 'repo' });
+    expect(Date.now() - t).toBeLessThan(500);
+  });
   it('parseRef picks the right kind', () => {
     expect(formatRef(parseRef('o/r#3'))).toBe('o/r#3');
     expect(formatRef(parseRef('o/r'))).toBe('o/r');

@@ -108,7 +108,8 @@ export function findItem(db: Db, repoId: number, number: number): Item | undefin
 export const ListItemsSchema = z
   .object({
     repoId: z.number().int().positive(),
-    status: z.enum(ITEM_STATUSES),
+    /** One status, or any of several. */
+    status: z.union([z.enum(ITEM_STATUSES), z.array(z.enum(ITEM_STATUSES)).min(1)]),
     kind: z.enum(ITEM_KINDS),
     starred: z.boolean(),
     unseen: z.boolean(),
@@ -123,7 +124,8 @@ export function listItems(db: Db, query: z.input<typeof ListItemsSchema> = {}): 
   const q = ListItemsSchema.parse(query);
   const where: SQL[] = [];
   if (q.repoId !== undefined) where.push(eq(items.repoId, q.repoId));
-  if (q.status) where.push(eq(items.status, q.status));
+  if (q.status)
+    where.push(Array.isArray(q.status) ? inArray(items.status, q.status) : eq(items.status, q.status));
   if (q.kind) where.push(eq(items.kind, q.kind));
   if (q.starred !== undefined) where.push(eq(items.starred, q.starred));
   if (q.unseen) where.push(eq(items.seen, false));

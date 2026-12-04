@@ -343,17 +343,16 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         ) => {
           const repos = new Map((await rpc<WRepo[]>('repos.list')).map((r) => [r.id, r]));
           const repoId = ref ? (await repoByRef(ref)).id : undefined;
-          const status = o.status ?? (defaultStatuses?.size === 1 ? [...defaultStatuses][0] : undefined);
-          let items = await rpc<WItem[]>('items.list', {
+          // Filter by status on the server so newer items of other statuses can't crowd these out.
+          const status = o.status ?? (defaultStatuses ? [...defaultStatuses] : undefined);
+          const items = await rpc<WItem[]>('items.list', {
             ...(repoId ? { repoId } : {}),
             ...(status ? { status } : {}),
             ...(o.kind ? { kind: o.kind } : {}),
             ...(o.starred ? { starred: true } : {}),
             ...(o.unseen ? { unseen: true } : {}),
-            limit: 500,
+            limit: o.limit,
           });
-          if (!o.status && defaultStatuses) items = items.filter((i) => defaultStatuses.has(i.status));
-          items = items.slice(0, o.limit);
           if (o.json) return json(items);
           if (!items.length) return out(s.dim('Nothing here.'));
           out(table(itemRows(items, repos)));
@@ -570,32 +569,42 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       out(table(list.map((d) => [`#${d.id}`, d.type, d.userEdited ? 'edited' : '', truncate(d.body, 80)])));
     });
   const draft = program.command('draft').description('view or change one draft');
-  draft.command('show <id>').action(async (id: string) => {
-    const d = await rpc<WDraft>('drafts.get', { id: int(id) });
-    out(s.dim(`Draft #${d.id} · ${d.type} · ${d.status}${d.userEdited ? ' · edited' : ''}`));
-    out(d.body);
-  });
   draft
-    .command('edit <id>')
+    .command('show')
+    .argument('<id>', 'draft id', int)
+    .action(async (id: number) => {
+      const d = await rpc<WDraft>('drafts.get', { id });
+      out(s.dim(`Draft #${d.id} · ${d.type} · ${d.status}${d.userEdited ? ' · edited' : ''}`));
+      out(d.body);
+    });
+  draft
+    .command('edit')
+    .argument('<id>', 'draft id', int)
     .description('edit in $EDITOR (or pass --body); your text is what will be posted')
     .option('--body <text>')
-    .action(async (id: string, o: { body?: string }) => {
-      const d = await rpc<WDraft>('drafts.get', { id: int(id) });
+    .action(async (id: number, o: { body?: string }) => {
+      const d = await rpc<WDraft>('drafts.get', { id });
       const body = o.body ?? (await io.edit(d.body, `draft-${d.id}.md`));
+      if (!body.trim())
+        throw new UsageError('A draft cannot be empty; use `opencode draft discard` to drop it.');
       if (body === d.body) return out('No changes.');
       await rpc('drafts.update', { id: d.id, body });
       out('Saved. Re-plans will not replace your edited draft.');
     });
-  draft.command('discard <id>').action(async (id: string) => {
-    await rpc('drafts.discard', { id: int(id) });
-    out('Discarded.');
-  });
   draft
-    .command('rm <id>')
+    .command('discard')
+    .argument('<id>', 'draft id', int)
+    .action(async (id: number) => {
+      await rpc('drafts.discard', { id });
+      out('Discarded.');
+    });
+  draft
+    .command('rm')
+    .argument('<id>', 'draft id', int)
     .option('-y, --yes')
-    .action(async (id: string, o: { yes?: boolean }) => {
+    .action(async (id: number, o: { yes?: boolean }) => {
       await confirm(`Delete draft #${id}?`, o.yes);
-      await rpc('drafts.delete', { id: int(id) });
+      await rpc('drafts.delete', { id });
       out('Deleted.');
     });
 
@@ -622,14 +631,21 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     });
     out(`Added note #${n.id}.`);
   });
-  note.command('edit <id> <text...>').action(async (id: string, text: string[]) => {
-    await rpc('notes.update', { id: int(id), body: text.join(' ') });
-    out('Updated.');
-  });
-  note.command('rm <id>').action(async (id: string) => {
-    await rpc('notes.delete', { id: int(id) });
-    out('Deleted.');
-  });
+  note
+    .command('edit')
+    .argument('<id>', 'note id', int)
+    .argument('<text...>')
+    .action(async (id: number, text: string[]) => {
+      await rpc('notes.update', { id, body: text.join(' ') });
+      out('Updated.');
+    });
+  note
+    .command('rm')
+    .argument('<id>', 'note id', int)
+    .action(async (id: number) => {
+      await rpc('notes.delete', { id });
+      out('Deleted.');
+    });
 
   // profile
   const profile = program.command('profile').description('the cached repo profile Claude starts from');
