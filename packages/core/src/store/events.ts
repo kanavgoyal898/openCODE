@@ -63,3 +63,13 @@ export function lastPostEvent(db: Db, itemId: number, kind: string) {
     .limit(1)
     .get();
 }
+
+/** All events of a type for an item, oldest first. */
+export function itemEvents(db: Db, itemId: number, type: EventType) {
+  return db
+    .select()
+    .from(events)
+    .where(and(eq(events.itemId, itemId), eq(events.type, type)))
+    .orderBy(events.id)
+    .all();
+}

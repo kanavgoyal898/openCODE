@@ -27,6 +27,15 @@ const issues = [
 ];
 const posted: Record<string, unknown>[] = [];
 const request: RequestFn = async (route, params) => {
+  if (route === 'GET /user') return { status: 200, headers: {}, data: { login: 'me' } };
+  if (route === 'POST /repos/{owner}/{repo}/forks') {
+    return { status: 202, headers: {}, data: { name: 'repo', owner: { login: 'me' } } };
+  }
+  if (route === 'GET /repos/{owner}/{repo}/pulls') return { status: 200, headers: {}, data: [] };
+  if (route === 'POST /repos/{owner}/{repo}/pulls') {
+    posted.push(params);
+    return { status: 201, headers: {}, data: { number: 5, html_url: 'https://github.com/octo/repo/pull/5' } };
+  }
   if (route.startsWith('POST ')) {
     posted.push(params);
     return {
@@ -100,6 +109,7 @@ const outputs = {
 };
 
 let base: string;
+let remote: string;
 let h: DbHandle;
 let server: RpcServer;
 let svc: DaemonService;
@@ -118,6 +128,8 @@ beforeEach(async () => {
   git('add', '.');
   git('commit', '-qm', 'i');
 
+  remote = join(base, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
   const paths = opencodePaths(join(base, 'home'));
   h = openDb(':memory:');
   runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
@@ -148,6 +160,7 @@ beforeEach(async () => {
     reposDir: paths.repos,
     version: '9.9.9',
     cloneUrl: () => `file://${src}`,
+    pushUrl: () => remote,
     runner,
   });
   server = new RpcServer(svc.handlers(), { daemonVersion: '9.9.9', mapError });
@@ -288,6 +301,12 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('implement octo/repo#1 --yes')).err).toMatch(/already implemented/);
     expect((await cli('changes octo/repo#1 --diff')).out).toContain('+Fixed.');
     expect((await cli('changes octo/repo#1')).out).toContain('Worktree:');
+    // Open the PR: needs confirmation, then forks, pushes and opens it.
+    expect((await cli('pr octo/repo#1')).err).toContain('--yes');
+    const pr = await cli('pr octo/repo#1', { isTTY: true, confirm: async () => true });
+    expect(pr.out).toContain('docs: note the fix');
+    expect(pr.out).toContain('Opened from your fork: https://github.com/octo/repo/pull/5');
+    expect(posted.at(-1)).toMatchObject({ title: 'docs: note the fix', head: 'me:opencode/issue-1' });
     expect((await cli('changes octo/repo#1 --discard --yes')).out).toBe('Discarded.');
     expect((await cli('changes octo/repo#1')).err).toMatch(/No implementation/);
   });

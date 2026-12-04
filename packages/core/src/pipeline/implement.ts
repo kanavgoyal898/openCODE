@@ -193,9 +193,11 @@ export async function implementItem(
       itemId: item.id,
       detail: { analysisId: analysis.id, costEventId: costEvent.id, branch, baseSha, commitSha },
     });
-    const prDraft = commitSha
-      ? syncPrDraft(deps, item.id, analysis.id, out)
-      : (dropPrDrafts(deps, item.id), null);
+    // Only issues get a PR of their own; a PR item's implementation builds on the author's branch.
+    const prDraft =
+      commitSha && item.kind === 'issue'
+        ? syncPrDraft(deps, item.id, analysis.id, out)
+        : (dropPrDrafts(deps, item.id), null);
     ok = true;
     return { analysis, output: record, diffStat, costUsd: result.costUsd, prDraft };
   } finally {

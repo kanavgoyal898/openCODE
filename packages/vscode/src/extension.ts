@@ -338,6 +338,7 @@ export function activate(context: vscode.ExtensionContext): void {
         name: n.repo.name,
         number: n.item.number,
         draftId: pick.id,
+        ...(pick.type === 'pr' ? { draftKind: 'pr' as const } : {}),
       });
     }
   });
@@ -475,6 +476,52 @@ export function activate(context: vscode.ExtensionContext): void {
     if (ok !== 'Discard') return;
     await rpc('implement.discard', { itemId: n.item.id });
     refreshAll();
+  });
+  // Last approval action: push the implementation (forking if needed) and open the PR.
+  run('opencode.openPr', async (node?: Node | string, uriText?: string) => {
+    const n = await itemFrom(node);
+    if (!n) return;
+    const cur = await rpc<Impl | null>('implement.get', { itemId: n.item.id });
+    if (!cur?.record.commitSha) throw new Error(`#${n.item.number} has no implementation to open yet`);
+    const doc = uriText
+      ? vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriText)
+      : undefined;
+    if (doc?.isDirty) {
+      const save = await vscode.window.showWarningMessage(
+        'The PR description has unsaved changes. Save them and continue?',
+        { modal: true },
+        'Save',
+      );
+      if (save !== 'Save' || !(await doc.save())) return;
+    }
+    const [d] = await rpc<Draft[]>('drafts.list', { itemId: n.item.id, type: 'pr', status: 'draft' });
+    if (!d) throw new Error('No PR description draft; re-run the implementation');
+    const ref = `${n.repo.owner}/${n.repo.name}`;
+    const ok = await vscode.window.showWarningMessage(
+      `Push ${cur.record.branch} (to your fork, created if needed) and open this pull request on ${ref}?`,
+      { modal: true, detail: showDeceptiveChars(d.body) },
+      'Open Pull Request',
+      'Open as Draft PR',
+    );
+    if (!ok) return;
+    const r = await progress(`openCODE: opening a pull request on ${ref}…`, () =>
+      rpc<{ url: string; reused: boolean; warning?: string }>('pr.open', {
+        itemId: n.item.id,
+        bodyHash: draftBodyHash(d.body),
+        draft: ok === 'Open as Draft PR',
+      }),
+    );
+    if (doc) {
+      await vscode.window.showTextDocument(doc);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    }
+    refreshAll();
+    if (r.warning) void vscode.window.showWarningMessage(`openCODE: ${r.warning}`);
+    const open = await vscode.window.showInformationMessage(
+      r.reused ? `Updated the open pull request on ${ref}.` : `Pull request opened on ${ref}.`,
+      'Open on GitHub',
+    );
+    if (open) await vscode.env.openExternal(vscode.Uri.parse(r.url));
   });
   run('opencode.discardDraft', async (draftId?: number, uriText?: string) => {
     if (typeof draftId !== 'number') return;
@@ -717,11 +764,17 @@ class DraftLenses implements vscode.CodeLensProvider {
     if (t?.kind !== 'draft') return [];
     const top = new vscode.Range(0, 0, 0, 0);
     return [
-      new vscode.CodeLens(top, {
-        title: '$(cloud-upload) Approve & Post…',
-        command: 'opencode.postDraft',
-        arguments: [t.draftId, doc.uri.toString()],
-      }),
+      t.draftKind === 'pr'
+        ? new vscode.CodeLens(top, {
+            title: '$(git-pull-request) Open Pull Request…',
+            command: 'opencode.openPr',
+            arguments: [`${t.owner}/${t.name}#${t.number}`, doc.uri.toString()],
+          })
+        : new vscode.CodeLens(top, {
+            title: '$(cloud-upload) Approve & Post…',
+            command: 'opencode.postDraft',
+            arguments: [t.draftId, doc.uri.toString()],
+          }),
       new vscode.CodeLens(top, {
         title: '$(trash) Discard draft',
         command: 'opencode.discardDraft',

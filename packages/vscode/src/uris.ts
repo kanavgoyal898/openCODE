@@ -2,7 +2,8 @@
 export type DocTarget =
   | { kind: 'profile'; owner: string; name: string }
   | { kind: 'plan'; owner: string; name: string; number: number }
-  | { kind: 'draft'; owner: string; name: string; number: number; draftId: number };
+  /** `draftKind: 'pr'` marks a PR description (it gets the Open Pull Request action). */
+  | { kind: 'draft'; owner: string; name: string; number: number; draftId: number; draftKind?: 'pr' };
 
 export const SCHEME = 'opencode';
 const SEG = /^[A-Za-z0-9._-]+$/;
@@ -17,7 +18,7 @@ export function docPath(t: DocTarget): string {
     case 'plan':
       return `${base}/${t.number}/plan.md`;
     case 'draft':
-      return `${base}/${t.number}/draft-${t.draftId}.md`;
+      return `${base}/${t.number}/draft-${t.draftId}${t.draftKind === 'pr' ? '.pr' : ''}.md`;
   }
 }
 
@@ -29,6 +30,14 @@ export function parseDocPath(path: string): DocTarget | null {
   if (parts.length !== 4 || !/^[1-9]\d*$/.test(parts[2]!)) return null;
   const number = Number(parts[2]);
   if (parts[3] === 'plan.md') return { kind: 'plan', owner, name, number };
-  const d = /^draft-([1-9]\d*)\.md$/.exec(parts[3]!);
-  return d ? { kind: 'draft', owner, name, number, draftId: Number(d[1]) } : null;
+  const d = /^draft-([1-9]\d*)(\.pr)?\.md$/.exec(parts[3]!);
+  if (!d) return null;
+  return {
+    kind: 'draft',
+    owner,
+    name,
+    number,
+    draftId: Number(d[1]),
+    ...(d[2] ? { draftKind: 'pr' as const } : {}),
+  };
 }

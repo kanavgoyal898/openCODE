@@ -56,6 +56,7 @@ import {
   currentImplementation,
   implementationDiff,
   discardImplementation,
+  openPullRequest,
   updateItem,
   UpdateItemSchema,
   updateNote,
@@ -87,6 +88,8 @@ export interface DaemonServiceOptions {
   version: string;
   /** Clone URL override (tests use `file://` repos). */
   cloneUrl?: (owner: string, name: string) => string;
+  /** Tests only: where approved PR branches are pushed (default: github.com). */
+  pushUrl?: (owner: string, name: string) => string;
   runner?: typeof runClaude;
   notifier?: Notifier;
   log?: (line: string) => void;
@@ -206,7 +209,11 @@ export class DaemonService {
   mirrorFor(repo: Repo): RepoMirror {
     return new RepoMirror(
       { owner: repo.owner, name: repo.name },
-      { reposDir: this.o.reposDir, url: this.o.cloneUrl?.(repo.owner, repo.name) },
+      {
+        reposDir: this.o.reposDir,
+        url: this.o.cloneUrl?.(repo.owner, repo.name),
+        pushUrl: this.o.pushUrl?.(repo.owner, repo.name),
+      },
     );
   }
 
@@ -492,10 +499,11 @@ export class DaemonService {
           .strict(),
         ({ itemId, tier, restart }) =>
           this.analysisJob('implement', itemId, 'user', async () => {
+            const { repoId } = getItem(db, itemId);
             try {
               return await implementItem(this.analysisDeps, itemId, { tier, restart });
             } finally {
-              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+              this.emitter.notify('item.changed', { itemId, repoId });
             }
           }),
       ),
@@ -512,6 +520,27 @@ export class DaemonService {
           this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
           return { discarded: true };
         }),
+      ),
+
+      // The last approval action: fork if needed, push the implementation, open the PR.
+      'pr.open': h(
+        z
+          .object({
+            itemId: Id,
+            bodyHash: z.string().regex(/^[0-9a-f]{64}$/),
+            draft: z.boolean().default(false),
+          })
+          .strict(),
+        ({ itemId, bodyHash, draft }) => {
+          const { repoId } = getItem(db, itemId);
+          return this.analysisJob('open-pr', itemId, 'user', async () => {
+            try {
+              return await openPullRequest(this.analysisDeps, { itemId, bodyHash, draftPr: draft });
+            } finally {
+              this.emitter.notify('item.changed', { itemId, repoId });
+            }
+          });
+        },
       ),
 
       // ------------------------------------------------------------ analyses / cache
@@ -534,7 +563,11 @@ export class DaemonService {
       // ------------------------------------------------------------ drafts
       'drafts.list': h(
         z
-          .object({ itemId: Id, status: z.enum(['draft', 'posted', 'discarded']) })
+          .object({
+            itemId: Id,
+            type: z.enum(['comment', 'review', 'pr']),
+            status: z.enum(['draft', 'posted', 'discarded']),
+          })
           .partial()
           .strict(),
         (q) => listDrafts(db, q),
