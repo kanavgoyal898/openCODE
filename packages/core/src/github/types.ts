@@ -1,6 +1,19 @@
 import { z } from 'zod';
 import type { ITEM_KINDS, ITEM_STATES } from '../db/schema.js';
 
+/** GitHub returned data we can't use (unexpected shape). Typed so UIs can show a clean message. */
+export class GitHubDataError extends Error {
+  override name = 'GitHubDataError';
+}
+
+/** Validate a GitHub payload, raising GitHubDataError (never a raw ZodError). */
+export function parseGitHub<T>(schema: z.ZodType<T>, data: unknown, what: string): T {
+  const r = schema.safeParse(data);
+  if (!r.success)
+    throw new GitHubDataError(`Unexpected GitHub response for ${what}: ${z.prettifyError(r.error)}`);
+  return r.data;
+}
+
 /** The subset of GitHub's issue payload we rely on (validated; extra fields ignored). */
 export const GhIssueSchema = z.object({
   number: z.number().int().positive(),
