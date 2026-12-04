@@ -125,7 +125,25 @@ Every analysis run is `claude -p --output-format json --model <m> --restricted -
 - `GITHUB_TOKEN` and `GH_TOKEN` are removed from the child's environment. Runs have a timeout. `checkClaudeCli()` requires CLI version 2.1.0 or later.
 - **Verified live** (Claude Code 2.1.336): when prompted to write a file and to read a file outside the worktree, both attempts were denied (2 permission denials). Cost: about $0.003 with Haiku.
 
-## Item flow
+## Repo profiles (`packages/core/src/pipeline/profile.ts`)
+
+`ensureProfile()` is the main credit-saver. Each repo gets one cached, Markdown, user-editable profile: summary, architecture, key modules, commands, conventions, contributing rules and gotchas. It is generated from `ProfileOutputSchema` and injected into every later analysis prompt.
+
+`decideProfileAction()` is a pure function that decides whether to spend credits:
+
+| Situation                                                                                                                                                                         | Action                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| No profile                                                                                                                                                                        | **build** (full exploration of the worktree)                                                          |
+| Same commit                                                                                                                                                                       | **skip** ($0)                                                                                         |
+| Only ordinary source or doc changes                                                                                                                                               | **skip**; drift accumulates                                                                           |
+| A key file changed (manifests, build files, README/CONTRIBUTING/AGENTS/CLAUDE, `.github/workflows`, CODEOWNERS), the top-level structure changed, or more than 200 commits behind | **refresh**: an incremental prompt with the previous profile, `git diff --stat` and the changed paths |
+| The old commit is gone (history rewritten)                                                                                                                                        | **build**                                                                                             |
+| A refresh is needed but the user edited the profile                                                                                                                               | **conflict**: no Claude call and nothing overwritten. The user chooses to force a rebuild.            |
+| `force`                                                                                                                                                                           | **build**                                                                                             |
+
+Every run, successful or failed, is recorded in `events` with its cost. Profile rows keep their lifetime cost and a `revision` counter, which analysis cache hashes will include.
+
+**Measured on this repo (Sonnet):** a first build cost **$0.096** (10 turns, 26 s), and a second call skipped at **$0**.
 
 1. The daemon polls, then upserts items. The rule filter and the hash check run next, then Haiku triage.
 2. When an item is relevant, the daemon emits an RPC event. VS Code then refreshes the tree and shows a notification with **Open Plan** and **Ignore** buttons. If VS Code is closed, an OS notification appears instead.

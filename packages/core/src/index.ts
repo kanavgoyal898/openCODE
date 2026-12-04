@@ -14,6 +14,10 @@ export * from './github/poller.js';
 export * from './util/exec.js';
 export * from './repos/mirror.js';
 export * from './claude/runner.js';
+export * from './claude/profile-prompt.js';
+export * from './store/events.js';
+export * from './store/profiles.js';
+export * from './pipeline/profile.js';
 export { openDb, MIGRATIONS_DIR, type Db, type DbHandle } from './db/client.js';
 
 /** Parse an `owner/repo#123` reference. Returns null when the input is malformed. */
