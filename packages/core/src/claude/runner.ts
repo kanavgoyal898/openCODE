@@ -22,6 +22,29 @@ export const ANALYSIS_ALLOWED = [
 ] as const;
 export const ANALYSIS_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] as const;
 
+/**
+ * Tools for APPROVED implementation runs only (AGENTS.md §6.2): edits and broad Bash inside a
+ * dedicated worktree. Publishing and network tools stay denied (defence in depth; the run also
+ * gets no GitHub credentials). openCODE commits the result itself; pushing is a separate approval.
+ */
+export const IMPLEMENT_TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'] as const;
+export const IMPLEMENT_ALLOWED = IMPLEMENT_TOOLS;
+export const IMPLEMENT_DISALLOWED = [
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
+  'Bash(git push:*)',
+  'Bash(git remote:*)',
+  'Bash(git config:*)',
+  'Bash(gh:*)',
+  'Bash(curl:*)',
+  'Bash(wget:*)',
+  'Bash(ssh:*)',
+  'Bash(scp:*)',
+] as const;
+
+export type RunMode = 'analysis' | 'implement';
+
 /** Env vars never passed to Claude runs (it has no need for GitHub credentials). */
 const SCRUBBED_ENV = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
 
@@ -36,6 +59,8 @@ export interface ClaudeRunOptions<T> {
   resumeSessionId?: string;
   /** Hard cap for this run (`--max-budget-usd`). */
   maxBudgetUsd?: number;
+  /** Tool set: read-only analysis (default), or an approved implementation run. */
+  mode?: RunMode;
   timeoutMs?: number;
   claudeBin?: string;
   env?: NodeJS.ProcessEnv;
@@ -108,6 +133,7 @@ export function buildClaudeArgs(opts: {
   appendSystemPrompt?: string;
   resumeSessionId?: string;
   maxBudgetUsd?: number;
+  mode?: RunMode;
 }): string[] {
   const args = [
     '-p',
@@ -123,9 +149,10 @@ export function buildClaudeArgs(opts: {
   if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
   if (opts.maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(opts.maxBudgetUsd));
   // Variadic flags last so they can't swallow other options.
-  args.push('--tools', ANALYSIS_TOOLS.join(','));
-  args.push('--allowedTools', ANALYSIS_ALLOWED.join(','));
-  args.push('--disallowedTools', ANALYSIS_DISALLOWED.join(','));
+  const implement = opts.mode === 'implement';
+  args.push('--tools', (implement ? IMPLEMENT_TOOLS : ANALYSIS_TOOLS).join(','));
+  args.push('--allowedTools', (implement ? IMPLEMENT_ALLOWED : ANALYSIS_ALLOWED).join(','));
+  args.push('--disallowedTools', (implement ? IMPLEMENT_DISALLOWED : ANALYSIS_DISALLOWED).join(','));
   return args;
 }
 
@@ -238,6 +265,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       appendSystemPrompt: opts.appendSystemPrompt,
       resumeSessionId: resume,
       maxBudgetUsd: opts.maxBudgetUsd,
+      mode: opts.mode,
     });
     const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
     let res: Envelope;

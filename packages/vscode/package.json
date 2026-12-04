@@ -112,6 +112,22 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "opencode.implement",
+        "title": "Implement (edits code in a worktree)\u2026",
+        "category": "openCODE",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "opencode.showImplementation",
+        "title": "Show Implementation",
+        "category": "openCODE"
+      },
+      {
+        "command": "opencode.discardImplementation",
+        "title": "Discard Implementation\u2026",
+        "category": "openCODE"
+      },
+      {
         "command": "opencode.openDraft",
         "title": "Open Draft",
         "category": "openCODE",
@@ -224,32 +240,32 @@
         {
           "command": "opencode.openDraft",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "2_draft@1"
+          "group": "3_draft@1"
         },
         {
           "command": "opencode.openOnGitHub",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "3_nav@1"
+          "group": "4_nav@1"
         },
         {
           "command": "opencode.star",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "4_state@1"
+          "group": "5_state@1"
         },
         {
           "command": "opencode.ignore",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "4_state@2"
+          "group": "5_state@2"
         },
         {
           "command": "opencode.done",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "4_state@3"
+          "group": "5_state@3"
         },
         {
           "command": "opencode.unstar",
           "when": "view == opencode.items && viewItem =~ /^item\\..*\\.starred$/",
-          "group": "4_state@1"
+          "group": "5_state@1"
         },
         {
           "command": "opencode.plan",
@@ -290,6 +306,21 @@
           "command": "opencode.removeRepo",
           "when": "view == opencode.items && viewItem =~ /^repo/",
           "group": "9_danger@1"
+        },
+        {
+          "command": "opencode.implement",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "2_implement@1"
+        },
+        {
+          "command": "opencode.showImplementation",
+          "when": "view == opencode.items && viewItem =~ /^item\\.[a-z]+\\.implementing/",
+          "group": "2_implement@2"
+        },
+        {
+          "command": "opencode.discardImplementation",
+          "when": "view == opencode.items && viewItem =~ /^item\\.[a-z]+\\.implementing/",
+          "group": "2_implement@3"
         }
       ],
       "commandPalette": [

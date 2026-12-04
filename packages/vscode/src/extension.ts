@@ -398,6 +398,84 @@ export function activate(context: vscode.ExtensionContext): void {
     const open = await vscode.window.showInformationMessage(`Posted to ${ref}.`, 'Open on GitHub');
     if (open) await vscode.env.openExternal(vscode.Uri.parse(r.url));
   });
+  // Approved implementation runs (AGENTS.md §6.2): edits code in a worktree, never pushes.
+  interface Impl {
+    record: { branch: string; worktree: string; commitSha: string | null; summary: string };
+  }
+  const showDiff = async (n: ItemNode) => {
+    const { diff } = await rpc<{ diff: string }>('implement.diff', { itemId: n.item.id });
+    const doc = await vscode.workspace.openTextDocument({
+      content: diff || '(no changes)',
+      language: 'diff',
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
+  };
+  const openWorktree = (path: string) =>
+    vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(path), { forceNewWindow: true });
+  const offerImplementation = async (n: ItemNode, impl: Impl['record'], prefix: string) => {
+    const choice = await vscode.window.showInformationMessage(
+      `${prefix}${impl.commitSha ? ` on ${impl.branch}` : ' (no changes)'}: ${impl.summary}`,
+      ...(impl.commitSha ? ['Show Diff', 'Open Worktree'] : []),
+    );
+    if (choice === 'Show Diff') await showDiff(n);
+    if (choice === 'Open Worktree') await openWorktree(impl.worktree);
+  };
+  run('opencode.implement', async (node?: Node) => {
+    const n = await itemFrom(node);
+    if (!n) return;
+    const existing = await rpc<Impl | null>('implement.get', { itemId: n.item.id });
+    let restart = false;
+    if (existing) {
+      const again = await vscode.window.showWarningMessage(
+        `#${n.item.number} is already implemented on ${existing.record.branch}.`,
+        { modal: true },
+        'Show It',
+        'Start Over',
+      );
+      if (again === 'Show It') return offerImplementation(n, existing.record, 'Implementation');
+      if (again !== 'Start Over') return;
+      restart = true;
+    }
+    const ok = await vscode.window.showWarningMessage(
+      `Implement the approved plan for #${n.item.number}?`,
+      {
+        modal: true,
+        detail:
+          `Claude will edit files and run commands (including ${n.repo.owner}/${n.repo.name}'s own build and test ` +
+          `scripts) in a separate git worktree on your machine, then commit the result locally on ` +
+          `opencode/${n.item.kind}-${n.item.number}. Nothing is pushed or posted.`,
+      },
+      'Implement',
+    );
+    if (ok !== 'Implement') return;
+    const r = await progress(`openCODE: implementing #${n.item.number} (this can take a while)…`, () =>
+      rpc<{ output: Impl['record']; costUsd: number }>('implement.run', { itemId: n.item.id, restart }),
+    );
+    refreshAll();
+    await offerImplementation(n, r.output, `Implemented #${n.item.number} ($${r.costUsd.toFixed(2)})`);
+  });
+  run('opencode.showImplementation', async (node?: Node) => {
+    const n = await itemFrom(node);
+    if (!n) return;
+    const cur = await rpc<Impl | null>('implement.get', { itemId: n.item.id });
+    if (!cur)
+      return void vscode.window.showInformationMessage(`#${n.item.number} has no implementation yet.`);
+    await offerImplementation(n, cur.record, 'Implementation');
+  });
+  run('opencode.discardImplementation', async (node?: Node) => {
+    const n = await itemFrom(node);
+    if (!n) return;
+    const cur = await rpc<Impl | null>('implement.get', { itemId: n.item.id });
+    if (!cur) return;
+    const ok = await vscode.window.showWarningMessage(
+      `Delete the worktree and local branch ${cur.record.branch}?`,
+      { modal: true },
+      'Discard',
+    );
+    if (ok !== 'Discard') return;
+    await rpc('implement.discard', { itemId: n.item.id });
+    refreshAll();
+  });
   run('opencode.discardDraft', async (draftId?: number, uriText?: string) => {
     if (typeof draftId !== 'number') return;
     const ok = await vscode.window.showWarningMessage(

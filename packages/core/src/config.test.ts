@@ -30,7 +30,7 @@ describe('config', () => {
     const p = join(tmp(), 'config.json');
     writeFileSync(p, JSON.stringify({ budget: { dailyUsd: 2 }, models: { plan: 'opus' } }));
     const c = loadConfig(p);
-    expect(c.budget).toEqual({ dailyUsd: 2, perRunUsd: 1 });
+    expect(c.budget).toEqual({ dailyUsd: 2, perRunUsd: 1, implementRunUsd: 3 });
     expect(c.models).toEqual({ triage: 'haiku', plan: 'opus', deep: 'opus' });
   });
 

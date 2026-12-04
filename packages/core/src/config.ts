@@ -51,6 +51,8 @@ export const ConfigSchema = z.object({
       dailyUsd: z.number().positive().default(5),
       /** Passed to `claude --max-budget-usd` for every run. */
       perRunUsd: z.number().min(0.01, 'perRunUsd must be at least $0.01').default(1),
+      /** Cap for one approved implementation run (they edit code and run tests, so cost more). */
+      implementRunUsd: z.number().min(0.01, 'implementRunUsd must be at least $0.01').default(3),
     })
     .prefault({}),
   analysis: z
