@@ -11,6 +11,8 @@ const timestamps = {
 export const ITEM_KINDS = ['issue', 'pr'] as const;
 export const ITEM_STATES = ['open', 'closed', 'merged'] as const;
 export const ITEM_STATUSES = [
+  /** Already open when the repo was added: never auto-analysed (saves credits); analyse on demand. */
+  'backlog',
   'new',
   'triaged',
   'analyzed',

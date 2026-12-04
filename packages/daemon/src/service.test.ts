@@ -1,0 +1,315 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  defaultConfig,
+  getItem,
+  listItems,
+  openDb,
+  PlanOutputSchema,
+  ProfileOutputSchema,
+  TriageOutputSchema,
+  type DbHandle,
+  type RequestFn,
+  type runClaude,
+} from '@opencode/core';
+import { RpcClient, RpcErrorCode } from '@opencode/core/rpc';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mapError } from './rpc/errors.js';
+import { RpcServer } from './rpc/server.js';
+import { DaemonService } from './service.js';
+
+// ---------------------------------------------------------------- fakes
+
+interface GhIssue {
+  number: number;
+  title: string;
+  state: 'open' | 'closed';
+  updated_at: string;
+  user: { login: string; type: string };
+}
+
+let h: DbHandle;
+let base: string;
+let src: string;
+let ghIssues: GhIssue[];
+let etag: number;
+let ghFail: Error | null;
+let svc: DaemonService;
+let events: [string, unknown][];
+let subscribers: number;
+let notifier: ReturnType<typeof vi.fn>;
+let runner: ReturnType<typeof vi.fn<typeof runClaude>>;
+
+const issue = (number: number, updated: string, over: Partial<GhIssue> = {}): GhIssue => ({
+  number,
+  title: `Issue ${number}`,
+  state: 'open',
+  updated_at: updated,
+  user: { login: 'alice', type: 'User' },
+  ...over,
+});
+
+const request: RequestFn = async (route, params) => {
+  if (ghFail) throw ghFail;
+  if (route === 'GET /repos/{owner}/{repo}') {
+    return {
+      status: 200,
+      headers: {},
+      data: { name: 'Repo', owner: { login: 'Octo' }, default_branch: 'main' },
+    };
+  }
+  if (route === 'GET /repos/{owner}/{repo}/issues') {
+    const headers = params.headers as Record<string, string> | undefined;
+    if (headers?.['if-none-match'] === `"e${etag}"`)
+      throw Object.assign(new Error('Not modified'), { status: 304 });
+    const data = ghIssues
+      .filter((i) => params.state === 'all' || i.state === 'open')
+      .map((i) => ({
+        ...i,
+        html_url: `https://github.com/Octo/Repo/issues/${i.number}`,
+        labels: [],
+        comments: 0,
+      }));
+    return { status: 200, headers: { etag: `"e${etag}"` }, data };
+  }
+  if (route.endsWith('/comments') || route.endsWith('/reviews'))
+    return { status: 200, headers: {}, data: [] };
+  throw new Error(`unexpected route ${route}`);
+};
+
+const triage = {
+  relevant: true,
+  category: 'bug',
+  difficulty: 'easy',
+  summary: 'Crash on start',
+  needsComment: false,
+  reason: 'x',
+};
+const plan = {
+  summary: 'Fix',
+  rootCause: null,
+  affectedFiles: [],
+  steps: ['a'],
+  risks: [],
+  testPlan: [],
+  effort: 'S',
+  openQuestions: [],
+  commentDraft: 'On it',
+  reviewDraft: null,
+};
+const profile = {
+  summary: 'p',
+  languages: [],
+  architecture: 'a',
+  modules: [],
+  commands: { install: null, build: null, test: null, lint: null },
+  conventions: [],
+  contributing: [],
+  gotchas: [],
+};
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { cwd, encoding: 'utf8' });
+
+function makeService(over: Partial<ConstructorParameters<typeof DaemonService>[0]> = {}) {
+  const s = new DaemonService({
+    db: h.db,
+    config: { ...defaultConfig(), budget: { dailyUsd: 5, perRunUsd: 0.5 } },
+    request,
+    reposDir: join(base, 'repos'),
+    version: '1.2.3',
+    cloneUrl: () => `file://${src}`,
+    runner,
+    notifier,
+    ...over,
+  });
+  s.setEmitter({ notify: (m, p) => events.push([m, p]), subscriberCount: () => subscribers });
+  return s;
+}
+const call = (method: string, params?: unknown) =>
+  svc.handlers()[method]!(params, { connectionId: 1, client: 't' });
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'oc-svc-'));
+  src = join(base, 'src');
+  mkdirSync(src);
+  git(src, 'init', '-q', '-b', 'main');
+  git(src, 'config', 'uploadpack.allowFilter', 'true');
+  writeFileSync(join(src, 'README.md'), '# demo');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'init');
+  h = openDb(':memory:');
+  ghIssues = [issue(1, '2026-01-01T00:00:00Z'), issue(2, '2026-01-02T00:00:00Z')];
+  etag = 1;
+  ghFail = null;
+  events = [];
+  subscribers = 0;
+  notifier = vi.fn(async () => {});
+  runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => ({
+    sessionId: 's',
+    text: '',
+    data: (o.schema === TriageOutputSchema
+      ? triage
+      : o.schema === ProfileOutputSchema
+        ? profile
+        : plan) as never,
+    costUsd: 0.01,
+    usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
+    numTurns: 1,
+    durationMs: 1,
+    permissionDenials: 0,
+    attempts: 1,
+  }));
+  svc = makeService();
+});
+afterEach(async () => {
+  await svc.stop();
+  h.close();
+});
+
+/** Wait until the queue is idle. */
+async function settle() {
+  for (let i = 0; i < 500 && (svc.queue.stats.running || svc.queue.stats.pending); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+// ---------------------------------------------------------------- tests
+
+describe('repos.add + polling', () => {
+  it('adds with canonical casing; the first poll imports the backlog without spending anything', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number; owner: string };
+    expect(repo).toMatchObject({ owner: 'Octo', name: 'Repo', defaultBranch: 'main' });
+    await settle();
+    expect(listItems(h.db).map((i) => [i.number, i.status])).toEqual([
+      [2, 'backlog'],
+      [1, 'backlog'],
+    ]);
+    expect(runner).not.toHaveBeenCalled();
+    expect(events.map((e) => e[0])).toContain('repo.polled');
+  });
+
+  it('processes only activity after the first poll: triage, plan, drafts, notification', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    // Nothing changed: ETag hit, no work.
+    expect(await svc.pollOnce(repo.id)).toEqual({ status: 'not-modified', imported: 0, queued: 0 });
+
+    etag++;
+    ghIssues.push(issue(3, new Date().toISOString(), { title: 'New crash' }));
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ status: 'ok', queued: 1 });
+    await settle();
+    const item = listItems(h.db).find((i) => i.number === 3)!;
+    expect(item.status).toBe('analyzed');
+    expect(runner.mock.calls.map((c) => c[0].schema)).toEqual([
+      ProfileOutputSchema,
+      TriageOutputSchema,
+      PlanOutputSchema,
+    ]);
+    expect(events).toContainEqual([
+      'item.analyzed',
+      expect.objectContaining({ ref: 'Octo/Repo#3', action: 'planned' }),
+    ]);
+    expect(notifier).toHaveBeenCalledWith(
+      'openCODE · Octo/Repo#3',
+      expect.stringContaining('Crash on start'),
+    );
+    const details = (await call('items.get', { id: item.id })) as { drafts: { body: string }[] };
+    expect(details.drafts.map((d) => d.body)).toEqual(['On it']);
+  });
+
+  it('leaves OS notifications to VS Code when a client is subscribed', async () => {
+    subscribers = 1;
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    etag++;
+    ghIssues.push(issue(3, new Date().toISOString()));
+    await svc.pollOnce(repo.id);
+    await settle();
+    expect(notifier).not.toHaveBeenCalled();
+  });
+
+  it('records poll failures as events and surfaces them', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    ghFail = new Error('API down');
+    await expect(svc.pollOnce(repo.id)).rejects.toThrow('API down');
+    expect(events).toContainEqual(['repo.polled', { repoId: repo.id, error: 'API down' }]);
+  });
+
+  it('start() resumes items left in `new` by a previous run', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const [item] = listItems(h.db, { repoId: repo.id });
+    await call('items.update', { id: item!.id, patch: { status: 'new' } });
+    const fresh = makeService({ tickMs: 60_000 });
+    fresh.start();
+    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 500 && (fresh.queue.stats.running || fresh.queue.stats.pending); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(getItem(h.db, item!.id).status).toBe('analyzed');
+    await fresh.stop();
+  });
+});
+
+describe('handlers', () => {
+  it('runs user analyses through the queue and exposes CRUD + cost', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const [item] = listItems(h.db);
+    const res = (await call('analyze.plan', { itemId: item!.id })) as { cached: boolean };
+    expect(res.cached).toBe(false);
+    expect(((await call('analyze.plan', { itemId: item!.id })) as { cached: boolean }).cached).toBe(true);
+    expect(await call('cache.clear', { itemId: item!.id })).toEqual({ deleted: 1 });
+    const note = (await call('notes.add', { repoId: repo.id, body: 'be nice' })) as { id: number };
+    expect(await call('notes.list', { repoId: repo.id })).toEqual([expect.objectContaining({ id: note.id })]);
+    expect(await call('profile.get', { repoId: repo.id })).toMatchObject({ repoId: repo.id });
+    const cost = (await call('cost.summary')) as { today: number };
+    expect(cost.today).toBeCloseTo(0.02); // profile + plan
+    const exported = (await call('db.export', {})) as { repos: unknown[] };
+    expect(exported.repos).toHaveLength(1);
+    expect(await call('status')).toMatchObject({
+      version: '1.2.3',
+      repos: 1,
+      queue: { running: 0, pending: 0 },
+    });
+  });
+
+  it('validates and persists config updates (ignoring prototype keys)', async () => {
+    const configPath = join(base, 'config.json');
+    svc = makeService({ configPath });
+    const next = (await call('config.update', {
+      patch: JSON.parse('{"budget":{"dailyUsd":2},"__proto__":{"polluted":true}}'),
+    })) as { budget: { dailyUsd: number; perRunUsd: number } };
+    expect(next.budget).toEqual({ dailyUsd: 2, perRunUsd: 0.5 });
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).budget.dailyUsd).toBe(2);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(() => call('config.update', { patch: { pollIntervalSec: 5 } })).toThrow();
+  });
+
+  it('maps errors over real RPC: invalid params, not found', async () => {
+    const sock = join(mkdtempSync(join(tmpdir(), 'oc-s-')), 'd.sock');
+    const server = new RpcServer(svc.handlers(), { daemonVersion: '1.2.3', mapError });
+    await server.listen(sock);
+    const c = await RpcClient.connect(sock, { client: 'test' });
+    try {
+      await expect(c.call('items.get', { id: 'x' })).rejects.toMatchObject({
+        code: RpcErrorCode.InvalidParams,
+      });
+      await expect(c.call('items.get', { id: 999 })).rejects.toMatchObject({
+        code: RpcErrorCode.NotFound,
+        type: 'NotFoundError',
+      });
+      await expect(c.call('repos.list', { extra: 1 })).rejects.toMatchObject({
+        code: RpcErrorCode.InvalidParams,
+      });
+      expect(await c.call('repos.list')).toEqual([]);
+    } finally {
+      c.close();
+      await server.close();
+    }
+  });
+});
