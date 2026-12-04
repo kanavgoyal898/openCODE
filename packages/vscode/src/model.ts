@@ -29,7 +29,8 @@ export type Node =
   | { type: 'repo'; repo: WireRepo }
   | { type: 'group'; repo: WireRepo; group: GroupKey }
   | { type: 'item'; repo: WireRepo; item: WireItem }
-  | { type: 'message'; text: string; command?: string };
+  /** `key` must be unique in the tree (VS Code rejects duplicate ids). */
+  | { type: 'message'; key: string; text: string; command?: string };
 
 export type GroupKey = 'backlog' | 'closed';
 
@@ -115,7 +116,7 @@ export function view(node: Node): NodeView {
     }
     case 'message':
       return {
-        id: `message:${node.text}`,
+        id: `message:${node.key}`,
         label: node.text,
         icon: 'info',
         collapsible: 'none',
@@ -138,4 +139,16 @@ export function statusText(counts: { unseen: number }, spentUsd: number | null):
   const parts = [counts.unseen ? `${counts.unseen} new` : 'up to date'];
   if (spentUsd !== null) parts.push(`$${spentUsd.toFixed(2)}`);
   return parts.join(' · ');
+}
+
+/** The sidebar's only node while the daemon is not connected (rendered without calling it). */
+export function offlineNode(state: 'connecting' | 'disconnected'): Node {
+  return state === 'connecting'
+    ? { type: 'message', key: 'connecting', text: 'Connecting to the openCODE daemon…' }
+    : {
+        type: 'message',
+        key: 'offline',
+        text: 'openCODE daemon offline. Click to connect.',
+        command: 'opencode.refresh',
+      };
 }

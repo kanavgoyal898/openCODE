@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { repoChildren, statusText, view, type WireItem, type WireRepo } from './model.js';
+import { offlineNode, repoChildren, statusText, view, type WireItem, type WireRepo } from './model.js';
 
 const repo: WireRepo = { id: 1, owner: 'octo', name: 'repo', settings: {}, lastPolledAt: null };
 const item: WireItem = {
@@ -43,6 +43,14 @@ describe('tree model', () => {
     expect(repoChildren(repo, [item]).map((n) => n.type + (n.type === 'group' ? `:${n.group}` : ''))).toEqual(
       ['item', 'group:backlog', 'group:closed'],
     );
+  });
+
+  it('gives message nodes unique ids and an offline node that retries', () => {
+    expect(view({ type: 'message', key: '1:backlog:empty', text: 'Empty' }).id).not.toBe(
+      view({ type: 'message', key: '1:closed:empty', text: 'Empty' }).id,
+    );
+    expect(view(offlineNode('disconnected'))).toMatchObject({ command: { id: 'opencode.refresh' } });
+    expect(view(offlineNode('connecting')).command).toBeUndefined();
   });
 
   it('formats the status bar', () => {

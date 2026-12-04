@@ -76,7 +76,7 @@ export class Connection {
   private async connect(): Promise<RpcClient> {
     if (this.disposed) throw new Error('openCODE connection is disposed');
     this.setState('connecting');
-    let client: RpcClient;
+    let client: RpcClient | undefined;
     try {
       try {
         client = await RpcClient.connect(this.o.socketPath, { client: this.o.client });
@@ -90,7 +90,9 @@ export class Connection {
         for (const fn of this.eventListeners) fn(m, p);
       });
       await client.call('subscribe');
+      if (this.disposed) throw new Error('openCODE connection is disposed');
     } catch (err) {
+      client?.close(); // never leak a half-set-up socket
       this.setState('disconnected');
       this.scheduleReconnect();
       throw err;

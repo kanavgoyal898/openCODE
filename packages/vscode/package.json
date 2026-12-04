@@ -326,7 +326,6 @@
     "@opencode/core": "0.0.0"
   },
   "devDependencies": {
-    "@opencode/daemon": "0.0.0",
     "@types/vscode": "~1.95.0",
     "esbuild": "^0.28.2"
   }

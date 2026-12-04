@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { opencodePaths, RpcError, VERSION } from '@opencode/core/rpc';
 import * as vscode from 'vscode';
-import { Connection } from './connection.js';
+import { Connection, type ConnectionState } from './connection.js';
 import { DocNotFoundError, readDoc, writeDoc, type Rpc } from './docs.js';
+import { DocVersions, expandHome } from './docstate.js';
 import {
   ACTIVE_STATUSES,
+  offlineNode,
   GROUPS,
   repoChildren,
   statusText,
@@ -32,8 +34,7 @@ interface Draft {
 
 export function activate(context: vscode.ExtensionContext): void {
   const cfg = () => vscode.workspace.getConfiguration('opencode');
-  const home = cfg().get<string>('home')?.trim() || undefined;
-  const paths = opencodePaths(home);
+  const paths = opencodePaths(expandHome(cfg().get<string>('home')));
   const output = vscode.window.createOutputChannel('openCODE');
   const log = (l: string) => output.appendLine(`${new Date().toISOString()} ${l}`);
 
@@ -44,10 +45,21 @@ export function activate(context: vscode.ExtensionContext): void {
     startDaemon: () => startDaemon(cfg().get<string>('cliPath') || 'opencode', paths.home, log),
   });
   const rpc: Rpc = (method, params) => conn.call(method, params);
-  context.subscriptions.push({ dispose: () => conn.dispose() }, output);
+  context.subscriptions.push(
+    { dispose: () => conn.dispose() },
+    output,
+    vscode.workspace.onDidChangeConfiguration(async (e) => {
+      if (!e.affectsConfiguration('opencode.home')) return;
+      const choice = await vscode.window.showInformationMessage(
+        'openCODE: reload the window to use the new data directory.',
+        'Reload Window',
+      );
+      if (choice) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    }),
+  );
 
   // ------------------------------------------------------------ tree
-  const tree = new ItemsTree(rpc);
+  const tree = new ItemsTree(rpc, () => conn.state);
   const treeView = vscode.window.createTreeView('opencode.items', {
     treeDataProvider: tree,
     showCollapseAll: true,
@@ -111,15 +123,27 @@ export function activate(context: vscode.ExtensionContext): void {
     dispose: conn.onEvent((method, params) => {
       if (['item.changed', 'repo.changed', 'repo.polled'].includes(method)) refreshAll();
       if (method === 'item.analyzed' && cfg().get<boolean>('notifications', true)) {
-        const p = params as { itemId: number; ref: string; title: string; summary: string };
-        void vscode.window
-          .showInformationMessage(`openCODE · ${p.ref}: ${p.summary}`, 'Open Plan', 'Ignore')
-          .then(async (choice) => {
+        const p = params as { itemId: number; ref: string; action: string; summary: string };
+        // Only a planned item has a plan to open; a triaged one (lazy repo, held plan) offers Plan.
+        const primary = p.action === 'planned' ? 'Open Plan' : 'Plan';
+        void (async () => {
+          try {
+            const choice = await vscode.window.showInformationMessage(
+              `openCODE · ${p.ref}: ${p.summary}`,
+              primary,
+              'Ignore',
+            );
             const target = parseRefToPlan(p.ref);
             if (choice === 'Open Plan' && target) await openDoc(target);
-            if (choice === 'Ignore')
+            if (choice === 'Plan') await vscode.commands.executeCommand('opencode.plan', p.ref);
+            if (choice === 'Ignore') {
               await rpc('items.update', { id: p.itemId, patch: { status: 'ignored' } });
-          });
+            }
+          } catch (err) {
+            log(`notification: ${errorText(err)}`);
+            void vscode.window.showErrorMessage(`openCODE: ${errorText(err)}`);
+          }
+        })();
       }
     }),
   });
@@ -138,12 +162,16 @@ export function activate(context: vscode.ExtensionContext): void {
     );
 
   /** The item a command applies to: the tree node, or ask for `owner/name#12`. */
-  const itemFrom = async (node?: Node): Promise<ItemNode | undefined> => {
-    if (node?.type === 'item') return node;
-    const ref = await vscode.window.showInputBox({
-      prompt: 'Issue or PR (owner/name#12)',
-      placeHolder: 'owner/name#12',
-    });
+  /** Also accepts an `owner/name#12` string (used by notifications). */
+  const itemFrom = async (node?: Node | string): Promise<ItemNode | undefined> => {
+    if (typeof node === 'object' && node.type === 'item') return node;
+    const ref =
+      typeof node === 'string'
+        ? node
+        : await vscode.window.showInputBox({
+            prompt: 'Issue or PR (owner/name#12)',
+            placeHolder: 'owner/name#12',
+          });
     const m = ref && /^\s*([\w.-]+)\/([\w.-]+)#(\d+)\s*$/.exec(ref);
     if (!m) return undefined;
     const repo = await rpc<WireRepo | null>('repos.find', { owner: m[1], name: m[2] });
@@ -313,7 +341,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
     }
   });
-  run('opencode.discardDraft', async (draftId?: number) => {
+  run('opencode.discardDraft', async (draftId?: number, uriText?: string) => {
     if (typeof draftId !== 'number') return;
     const ok = await vscode.window.showWarningMessage(
       `Discard draft #${draftId}?`,
@@ -322,7 +350,12 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     if (ok !== 'Discard') return;
     await rpc('drafts.discard', { id: draftId });
-    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    // Drop unsaved edits too (a discarded draft can't be saved), then close its editor.
+    const doc = uriText && vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriText);
+    if (doc) {
+      await vscode.window.showTextDocument(doc);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    }
   });
   for (const [id, patch] of [
     ['opencode.ignore', { status: 'ignored' }],
@@ -347,10 +380,26 @@ export function activate(context: vscode.ExtensionContext): void {
   run('opencode.rebuildProfile', async (node?: Node) => {
     const repo = await repoFrom(node);
     if (!repo) return;
-    const r = await progress(`openCODE: building the ${repo.owner}/${repo.name} profile…`, () =>
-      rpc<{ decision: { action: string }; costUsd: number }>('profile.rebuild', { repoId: repo.id }),
+    type Rebuild = { decision: { action: string; reason: string }; costUsd: number };
+    const rebuild = (force: boolean) =>
+      progress(`openCODE: building the ${repo.owner}/${repo.name} profile…`, () =>
+        rpc<Rebuild>('profile.rebuild', { repoId: repo.id, force }),
+      );
+    let r = await rebuild(false);
+    if (r.decision.action === 'skip' || r.decision.action === 'conflict') {
+      const edited = r.decision.action === 'conflict';
+      const force = await vscode.window.showWarningMessage(
+        `The profile was not rebuilt: ${r.decision.reason}. Rebuild it from scratch anyway?` +
+          (edited ? ' This replaces your edits.' : ' This calls Claude.'),
+        { modal: true },
+        'Rebuild',
+      );
+      if (force !== 'Rebuild') return;
+      r = await rebuild(true);
+    }
+    void vscode.window.showInformationMessage(
+      `Profile ${r.decision.action === 'refresh' ? 'refreshed' : 'rebuilt'} ($${r.costUsd.toFixed(3)}).`,
     );
-    void vscode.window.showInformationMessage(`Profile: ${r.decision.action} ($${r.costUsd.toFixed(3)}).`);
   });
   run('opencode.showCost', async () => {
     const c = await rpc<{
@@ -376,7 +425,10 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
   private readonly changed = new vscode.EventEmitter<Node | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
 
-  constructor(private readonly rpc: Rpc) {}
+  constructor(
+    private readonly rpc: Rpc,
+    private readonly state: () => ConnectionState,
+  ) {}
 
   refresh(): void {
     this.changed.fire(undefined);
@@ -402,12 +454,23 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
   }
 
   async getChildren(node?: Node): Promise<Node[]> {
+    // Never call the daemon from here while offline: that would (re)start it on every refresh.
+    // Reconnecting is left to the backoff timer and explicit user actions.
+    const state = this.state();
+    if (state !== 'connected') return node ? [] : [offlineNode(state)];
     try {
       if (!node) {
         const repos = await this.rpc<WireRepo[]>('repos.list');
         return repos.length
           ? repos.map((repo) => ({ type: 'repo', repo }))
-          : [{ type: 'message', text: 'Add a repository to watch…', command: 'opencode.addRepo' }];
+          : [
+              {
+                type: 'message',
+                key: 'add',
+                text: 'Add a repository to watch…',
+                command: 'opencode.addRepo',
+              },
+            ];
       }
       if (node.type === 'repo') {
         const items = await this.rpc<WireItem[]>('items.list', {
@@ -425,13 +488,14 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
         });
         return items.length
           ? items.map((item) => ({ type: 'item', repo: node.repo, item }))
-          : [{ type: 'message', text: 'Empty' }];
+          : [{ type: 'message', key: `${node.repo.id}:${node.group}:empty`, text: 'Empty' }];
       }
       return [];
     } catch (err) {
       return [
         {
           type: 'message',
+          key: `error:${node ? view(node).id : 'root'}`,
           text: `openCODE daemon unavailable (${errorText(err)}). Click to retry.`,
           command: 'opencode.refresh',
         },
@@ -444,7 +508,8 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
 class DocsFs implements vscode.FileSystemProvider {
   private readonly changed = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
   readonly onDidChangeFile = this.changed.event;
-  private readonly mtimes = new Map<string, number>();
+  /** Stable mtime per document, bumped only when its content changes (VS Code's save check). */
+  private readonly versions = new DocVersions();
 
   constructor(private readonly rpc: Rpc) {}
 
@@ -463,13 +528,19 @@ class DocsFs implements vscode.FileSystemProvider {
     return {
       type: vscode.FileType.File,
       ctime: 0,
-      mtime: this.mtimes.get(uri.path) ?? Date.now(),
+      mtime: this.track(uri, text),
       size: Buffer.byteLength(text),
     };
   }
 
   async readFile(uri: vscode.Uri): Promise<Uint8Array> {
-    return Buffer.from(await this.readText(uri), 'utf8');
+    const text = await this.readText(uri);
+    this.track(uri, text);
+    return Buffer.from(text, 'utf8');
+  }
+
+  private track(uri: vscode.Uri, text: string): number {
+    return this.versions.track(uri.path, text);
   }
 
   private async readText(uri: vscode.Uri): Promise<string> {
@@ -484,8 +555,9 @@ class DocsFs implements vscode.FileSystemProvider {
   }
 
   async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
-    await writeDoc(this.rpc, this.target(uri), Buffer.from(content).toString('utf8'));
-    this.mtimes.set(uri.path, Date.now());
+    const text = Buffer.from(content).toString('utf8');
+    await writeDoc(this.rpc, this.target(uri), text);
+    this.track(uri, text);
     this.changed.fire([{ type: vscode.FileChangeType.Changed, uri }]);
   }
 
@@ -517,7 +589,7 @@ class DraftLenses implements vscode.CodeLensProvider {
       new vscode.CodeLens(top, {
         title: '$(trash) Discard draft',
         command: 'opencode.discardDraft',
-        arguments: [t.draftId],
+        arguments: [t.draftId, doc.uri.toString()],
       }),
     ];
   }
