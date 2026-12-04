@@ -106,12 +106,16 @@ const escapeAttr = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
- * Zero-width and other invisible format characters (ZWSP, ZWNJ, ZWJ, word joiner, BOM, soft
- * hyphen, bidi controls) are removed from untrusted text so they can't hide a tag from `fence`
- * (e.g. `</it\u200bem>`) or smuggle invisible instructions.
+ * Invisible characters removed from untrusted text: every Unicode format character (`\p{Cf}`:
+ * bidi controls, BOM, soft hyphen, word joiners, the U+E0000 "tag" block used for ASCII
+ * smuggling, …) plus the combining grapheme joiner and the variation-selector supplement
+ * (U+E0100–E01EF, another smuggling vector). ZWJ/ZWNJ are KEPT because emoji sequences and
+ * scripts like Persian or Hindi need them; `fence` tolerates them inside tag lookalikes instead.
  */
 export function stripInvisible(text: string): string {
-  return text.replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '');
+  return text.replace(/\p{Cf}|\u034F|[\u{E0100}-\u{E01EF}]/gu, (ch) =>
+    ch === '\u200C' || ch === '\u200D' ? ch : '',
+  );
 }
 
 /**
@@ -124,8 +128,10 @@ export function fence(
   text: string,
   attrs: Record<string, string | number | boolean | null | undefined> = {},
 ): string {
+  // Letters of the tag may be separated by the joiners we keep (ZWJ/ZWNJ): `</it\u200Dem>` counts.
+  const name = [...tag].map(escapeRe).join('[\\u200C\\u200D]*');
   const safe = stripInvisible(text).replace(
-    new RegExp(`<[\\s/\\\\]*${escapeRe(tag)}`, 'gi'),
+    new RegExp(`<[\\s/\\\\\\u200C\\u200D]*${name}`, 'giu'),
     (m) => `‹${m.slice(1)}`,
   );
   const attrText = Object.entries(attrs)
@@ -220,12 +226,20 @@ ${UNTRUSTED_NOTE}
 ${renderContext(ctx)}`;
 }
 
-export function buildRefinePrompt(message: string, newComments: ThreadComment[]): string {
+export function buildRefinePrompt(
+  message: string,
+  newComments: ThreadComment[],
+  /** The contributor's edited version of the plan, if they edited it; it supersedes yours. */
+  editedPlanMd: string | null = null,
+): string {
+  const edited = editedPlanMd
+    ? `\n\nThe contributor edited your plan. Their version below is now the plan of record; refine it, not your original:\n${fence('contributor_plan', editedPlanMd)}`
+    : '';
   const update = newComments.length
     ? `\n\nNew comments since your last analysis:\n${renderComments(newComments)}\n${UNTRUSTED_NOTE}`
     : '';
   return `Revise your plan based on this request from the contributor (who you work for):
-${fence('contributor_request', message)}${update}
+${fence('contributor_request', message)}${edited}${update}
 
 Return the complete revised plan.`;
 }

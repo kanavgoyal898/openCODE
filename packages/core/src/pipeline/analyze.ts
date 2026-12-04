@@ -1,4 +1,3 @@
-import { and, eq } from 'drizzle-orm';
 import type { z } from 'zod';
 import { reserveBudget, type BudgetLedger } from '../budget.js';
 import { computeInputHash, type CacheKeyInput } from '../cache.js';
@@ -21,7 +20,6 @@ import { fetchThread, type ThreadComment } from '../github/thread.js';
 import type { NormalizedItem } from '../github/types.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db/client.js';
-import { drafts } from '../db/schema.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import {
   findCachedAnalysis,
@@ -30,9 +28,9 @@ import {
   type Analysis,
   type AnalysisStage,
 } from '../store/analyses.js';
-import { createDraft, discardDraft, type Draft } from '../store/drafts.js';
+import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
 import { recordEvent } from '../store/events.js';
-import { getItem, updateItem, type Item } from '../store/items.js';
+import { advanceItemStatus, getItem, updateItem, type Item } from '../store/items.js';
 import { listNotes } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
@@ -88,7 +86,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
   const mirror = deps.mirrorFor(repo);
-  const defaultBranch = mirror.exists ? await mirror.defaultBranch() : await mirror.sync();
+  // Fetch (throttled) so analyses never run against a stale snapshot of the default branch.
+  const defaultBranch = await mirror.freshen();
 
   // The repo profile is the cached context every prompt builds on; build it once if missing.
   // Done before ANY stage so cache keys (which include the profile) are stable from the start.
@@ -236,8 +235,9 @@ function fromCache<T>(analysis: Analysis): AnalysisResult<T> {
 // ------------------------------------------------------------------ drafts
 
 /**
- * Store the plan's comment/review drafts. An open draft of the same type that the user edited is
- * kept as-is; an untouched one is superseded (discarded) by the new draft.
+ * Store the plan's comment/review drafts. A user-edited open draft of a type is kept as-is.
+ * Untouched open drafts are superseded (discarded): by the new draft, or with none when the new
+ * plan no longer wants one (e.g. "already fixed"), so a stale draft can't be posted by mistake.
  */
 function syncDrafts(deps: AnalysisDeps, itemId: number, analysisId: number, plan: PlanOutput): Draft[] {
   const wanted: { type: 'comment' | 'review'; body: string | null }[] = [
@@ -246,24 +246,20 @@ function syncDrafts(deps: AnalysisDeps, itemId: number, analysisId: number, plan
   ];
   const out: Draft[] = [];
   for (const w of wanted) {
-    if (!w.body?.trim()) continue;
-    const open = deps.db
-      .select()
-      .from(drafts)
-      .where(and(eq(drafts.itemId, itemId), eq(drafts.type, w.type), eq(drafts.status, 'draft')))
-      .all();
+    const open = listDrafts(deps.db, { itemId, type: w.type, status: 'draft' });
     if (open.some((d) => d.userEdited)) continue;
     for (const d of open) discardDraft(deps.db, d.id);
-    out.push(createDraft(deps.db, { itemId, analysisId, type: w.type, body: w.body }));
+    if (w.body?.trim()) out.push(createDraft(deps.db, { itemId, analysisId, type: w.type, body: w.body }));
   }
   return out;
 }
 
+/**
+ * Advance through the automatic states only (new → triaged → analyzed), checked against the
+ * status in the DB at write time, so a status the user set during a long run is never overwritten.
+ */
 function advanceStatus(deps: AnalysisDeps, item: Item, to: 'triaged' | 'analyzed'): void {
-  const order = ['new', 'triaged', 'analyzed'] as const;
-  const from = order.indexOf(item.status as (typeof order)[number]);
-  // Only move forward through the automatic states; never override user-set statuses.
-  if (from !== -1 && from < order.indexOf(to)) updateItem(deps.db, item.id, { status: to });
+  advanceItemStatus(deps.db, item.id, to === 'triaged' ? ['new'] : ['new', 'triaged'], to);
 }
 
 // ------------------------------------------------------------------ public API
@@ -351,8 +347,12 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     if (sameRequest) return { ...fromCache<PlanOutput>(base), drafts: [] };
   }
 
-  const since = base.createdAt.toISOString();
-  const newComments = p.comments.filter((c) => c.createdAt > since);
+  // Compare as instants (GitHub's "…:00Z" vs JS "…:00.000Z" don't order correctly as strings),
+  // and include comments EDITED since the plan, not only new ones.
+  const since = base.createdAt.getTime();
+  const newComments = p.comments.filter(
+    (c) => Date.parse(c.createdAt) > since || Date.parse(c.updatedAt) > since,
+  );
   const meta = {
     owner: p.repo.owner,
     name: p.repo.name,
@@ -364,7 +364,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
   const res = await runStage(deps, p, {
     stage: 'refine',
     model,
-    prompt: buildRefinePrompt(text, newComments),
+    // If the contributor edited the plan, their version is what we refine (AGENTS.md §6.4).
+    prompt: buildRefinePrompt(text, newComments, base.userEdited ? base.outputMd : null),
     schema: PlanOutputSchema,
     inputHash,
     resumeSessionId: base.claudeSessionId,
@@ -375,7 +376,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
 
 export type ProcessOutcome =
   | { action: 'filtered'; reason: string }
-  | { action: 'triaged'; triage: AnalysisResult<TriageOutput> }
+  | { action: 'triaged'; triage: AnalysisResult<TriageOutput>; planHeld?: string }
   | { action: 'planned'; triage: AnalysisResult<TriageOutput>; plan: PlanResult };
 
 /**
@@ -396,6 +397,14 @@ export async function processItem(deps: AnalysisDeps, itemId: number): Promise<P
   const triage = await triageItem(deps, itemId);
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy) return { action: 'triaged', triage };
+  // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
+  if (latestAnalysisOf(deps.db, itemId, ['refine', 'plan'])?.userEdited) {
+    return {
+      action: 'triaged',
+      triage,
+      planHeld: 'your edited plan is kept; re-plan or refine to update it',
+    };
+  }
   return { action: 'planned', triage, plan: await planItem(deps, itemId) };
 }
 
@@ -408,7 +417,7 @@ function toNormalized(i: Item): NormalizedItem {
     state: i.state,
     labels: i.labels,
     author: i.author,
-    authorIsBot: i.author?.endsWith('[bot]') ?? false,
+    authorIsBot: i.authorIsBot,
     htmlUrl: i.htmlUrl ?? '',
     isDraft: i.isDraft,
     headSha: i.headSha,

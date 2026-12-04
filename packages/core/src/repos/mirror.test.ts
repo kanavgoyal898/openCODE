@@ -87,4 +87,28 @@ describe('RepoMirror', () => {
     mirror.destroy();
     expect(existsSync(mirror.root)).toBe(false);
   });
+
+  it('serialises concurrent git operations on the same mirror', async () => {
+    await mirror.sync();
+    const other = new RepoMirror({ owner: 'octo', name: 'hello' }, { reposDir, url: `file://${src}` });
+    // Without the lock these race on git's ref/worktree locks.
+    await Promise.all([
+      mirror.sync(),
+      other.sync(),
+      mirror.worktree('a', 'main'),
+      other.worktree('b', 'main'),
+      mirror.sync(),
+    ]);
+    expect(existsSync(join(mirror.worktreePath('a'), 'README.md'))).toBe(true);
+    expect(existsSync(join(mirror.worktreePath('b'), 'README.md'))).toBe(true);
+  });
+
+  it('freshen() fetches at most once per window', async () => {
+    await mirror.sync();
+    const sha = commit('later.txt', 'x', 'later');
+    expect(await mirror.freshen()).toBe('main');
+    expect(await mirror.resolve('main')).not.toBe(sha); // fetched recently: no new fetch
+    await mirror.freshen(0);
+    expect(await mirror.resolve('main')).toBe(sha);
+  });
 });

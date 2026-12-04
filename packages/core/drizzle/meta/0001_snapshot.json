@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "9c93bdc4-44d8-4f4e-a70f-7cdc416de4b0",
+  "id": "291c4a6b-1310-43ad-bfe7-ec7cdbd2bcf3",
   "prevId": "72b3bccc-6aa8-4cc1-a3ae-9507948d9e0e",
   "tables": {
     "analyses": {
@@ -433,6 +433,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "author_is_bot": {
+          "name": "author_is_bot",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "html_url": {
           "name": "html_url",

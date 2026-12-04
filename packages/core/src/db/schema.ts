@@ -82,6 +82,8 @@ export const items = sqliteTable(
     state: text('state', { enum: ITEM_STATES }).notNull().default('open'),
     labels: text('labels', { mode: 'json' }).$type<string[]>().notNull().default([]),
     author: text('author'),
+    /** GitHub `user.type === 'Bot'` or a `[bot]` login, so the free bot filter works from the DB. */
+    authorIsBot: integer('author_is_bot', { mode: 'boolean' }).notNull().default(false),
     htmlUrl: text('html_url'),
     isDraft: integer('is_draft', { mode: 'boolean' }).notNull().default(false),
     headSha: text('head_sha'),

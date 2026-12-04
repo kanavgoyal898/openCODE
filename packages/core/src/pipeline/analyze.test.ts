@@ -21,6 +21,7 @@ import { normalizeIssue } from '../github/types.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
+import { latestAnalysisOf, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { getItem, updateItem, upsertItem } from '../store/items.js';
 import { addNote } from '../store/notes.js';
@@ -250,6 +251,39 @@ describe('planItem', () => {
     ]);
   });
 
+  it('discards an untouched draft when a re-plan no longer wants one', async () => {
+    const item = addIssue({ number: 1 });
+    await planItem(deps, item.id);
+    ghComments = [comment(1, 'already fixed in #40')];
+    planOut.commentDraft = null;
+    const res = await planItem(deps, item.id);
+    expect(res.drafts).toEqual([]);
+    expect(listDrafts(h.db, { itemId: item.id, status: 'draft' })).toEqual([]);
+  });
+
+  it('never overwrites a status the user set while Claude was running', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id); // profile + triage done
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (opts) => {
+      updateItem(h.db, item.id, { status: 'ignored' }); // user acts mid-run
+      return inner(opts);
+    });
+    await planItem(deps, item.id);
+    expect(getItem(h.db, item.id).status).toBe('ignored');
+  });
+
+  it('fetches the mirror so plans see upstream commits made after the first clone', async () => {
+    const item = addIssue({ number: 1 });
+    await planItem(deps, item.id);
+    const sha = commit('NEW.md', 'new');
+    ghComments = [comment(1, 'retry')];
+    await new RepoMirror({ owner: 'o', name: 'r' }, { reposDir, url: `file://${src}` }).freshen(0);
+    await planItem(deps, item.id);
+    const cwd = callsFor(PlanOutputSchema)[1]![0].cwd;
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
   it('analyses PRs at the PR head against the merge base and drafts a review', async () => {
     const base = git(src, 'rev-parse', 'HEAD');
     git(src, 'switch', '-qc', 'feature');
@@ -288,9 +322,40 @@ describe('refineItem', () => {
     expect((await refineItem(deps, item.id, 'make it smaller')).cached).toBe(true);
     await expect(refineItem(deps, item.id, '  ')).rejects.toThrow(/empty/);
   });
+  it('includes comments edited after the plan, and the contributor-edited plan', async () => {
+    const item = addIssue({ number: 1 });
+    ghComments = [comment(5, 'old text', '2000-01-01T00:00:00Z')];
+    const plan = await planItem(deps, item.id);
+    updateAnalysisByUser(h.db, plan.analysis.id, '# My plan\nUse option C');
+    ghComments = [
+      { ...comment(5, 'edited text', '2000-01-01T00:00:00Z'), updated_at: '2999-01-01T00:00:00Z' },
+    ];
+    await refineItem(deps, item.id, 'go');
+    const prompt = runner.mock.calls.at(-1)![0].prompt;
+    expect(prompt).toContain('edited text');
+    expect(prompt).toContain('Use option C');
+    expect(prompt).toContain('<contributor_plan>');
+  });
 });
 
 describe('processItem', () => {
+  it('filters GitHub Bot accounts without a [bot] suffix', async () => {
+    const item = addIssue({ number: 1, user: { login: 'dependabot-preview', type: 'Bot' } });
+    expect((await processItem(deps, item.id)).action).toBe('filtered');
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('does not auto re-plan over a plan the user edited', async () => {
+    const item = addIssue({ number: 1 });
+    const first = await processItem(deps, item.id);
+    if (first.action !== 'planned') throw new Error('expected plan');
+    updateAnalysisByUser(h.db, first.plan.analysis.id, '# mine');
+    ghComments = [comment(1, 'new')];
+    const again = await processItem(deps, item.id);
+    expect(again).toMatchObject({ action: 'triaged', planHeld: expect.any(String) });
+    expect(latestAnalysisOf(h.db, item.id, ['plan'])!.id).toBe(first.plan.analysis.id);
+  });
+
   it('skips closed and merged items without spending anything', async () => {
     const item = addIssue({ number: 1, state: 'closed' });
     expect(await processItem(deps, item.id)).toEqual({ action: 'filtered', reason: 'item is closed' });

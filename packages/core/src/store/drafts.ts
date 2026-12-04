@@ -34,10 +34,11 @@ export function getDraft(db: Db, id: number): Draft {
 
 export function listDrafts(
   db: Db,
-  q: { itemId?: number; status?: (typeof DRAFT_STATUSES)[number] } = {},
+  q: { itemId?: number; status?: (typeof DRAFT_STATUSES)[number]; type?: (typeof DRAFT_TYPES)[number] } = {},
 ): Draft[] {
   const where: SQL[] = [];
   if (q.itemId !== undefined) where.push(eq(drafts.itemId, q.itemId));
+  if (q.type) where.push(eq(drafts.type, q.type));
   if (q.status) where.push(eq(drafts.status, q.status));
   return db
     .select()
