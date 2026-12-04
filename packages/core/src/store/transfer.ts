@@ -81,6 +81,8 @@ const ItemRow = row({
   status: z.enum(ITEM_STATUSES),
   starred: z.boolean(),
   seen: z.boolean(),
+  /** Daemon work marker; never restored (an import must not trigger automatic spending). */
+  queuedAt: date.nullable().default(null),
   createdAt: date,
   updatedAt: date,
 });
@@ -284,7 +286,7 @@ export function importDb(
         oldId,
         tx
           .insert(items)
-          .values({ ...row, repoId: newRepo })
+          .values({ ...row, repoId: newRepo, queuedAt: null })
           .returning({ id: items.id })
           .get().id,
       );

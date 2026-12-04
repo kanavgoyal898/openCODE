@@ -3,8 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  normalizeIssue,
+  upsertItem,
   defaultConfig,
   getItem,
+  getRepo,
   listItems,
   openDb,
   PlanOutputSchema,
@@ -76,6 +79,10 @@ const request: RequestFn = async (route, params) => {
   }
   if (route.endsWith('/comments') || route.endsWith('/reviews'))
     return { status: 200, headers: {}, data: [] };
+  if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}') {
+    const i = ghIssues.find((x) => x.number === params.issue_number)!;
+    return { status: 200, headers: {}, data: { ...i, html_url: 'u', labels: [], comments: 0 } };
+  }
   throw new Error(`unexpected route ${route}`);
 };
 
@@ -128,6 +135,7 @@ function makeService(over: Partial<ConstructorParameters<typeof DaemonService>[0
   s.setEmitter({ notify: (m, p) => events.push([m, p]), subscriberCount: () => subscribers });
   return s;
 }
+const getRepoRow = (id: number) => getRepo(h.db, id);
 const call = (method: string, params?: unknown) =>
   svc.handlers()[method]!(params, { connectionId: 1, client: 't' });
 
@@ -239,19 +247,96 @@ describe('repos.add + polling', () => {
     expect(events).toContainEqual(['repo.polled', { repoId: repo.id, error: 'API down' }]);
   });
 
-  it('start() resumes items left in `new` by a previous run', async () => {
+  it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
-    const [item] = listItems(h.db, { repoId: repo.id });
-    await call('items.update', { id: item!.id, patch: { status: 'new' } });
-    const fresh = makeService({ tickMs: 60_000 });
-    fresh.start();
-    await new Promise((r) => setTimeout(r, 20));
-    for (let i = 0; i < 500 && (fresh.queue.stats.running || fresh.queue.stats.pending); i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    expect(getItem(h.db, item!.id).status).toBe('analyzed');
-    await fresh.stop();
+    // Tracked and backlog items are never resumed automatically.
+    ghIssues.push(issue(9, '2026-01-03T00:00:00Z'));
+    const tracked = (await call('items.track', { repoId: repo.id, number: 9 })) as {
+      id: number;
+      queuedAt: unknown;
+    };
+    expect(tracked.queuedAt).toBeNull();
+
+    // Activity arrives, but the daemon stops before processing it.
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    etag++;
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: new Date().toISOString(), title: 'Edited' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 1 });
+    const stopping = svc.stop();
+    release();
+    await stopping;
+    runner.mockImplementation(inner);
+    runner.mockClear();
+
+    // Restart: exactly the queued item is processed (the running one finished; mark cleared),
+    // so set up a fresh pending marker the way a crash would leave it.
+    const edited = listItems(h.db).find((i) => i.number === 1)!;
+    expect(edited.queuedAt).toBeNull(); // the running job completed during drain
+    // A crash right after a poll leaves the durable marker on the changed item.
+    const raw = { ...ghIssues[1]!, updated_at: new Date().toISOString(), title: 'Edited 2' };
+    upsertItem(h.db, repo.id, normalizeIssue({ ...raw, html_url: 'u', labels: [], comments: 0 }), {
+      queue: true,
+    });
+    const pending = listItems(h.db).find((i) => i.number === 2)!;
+    expect(pending.queuedAt).not.toBeNull();
+
+    svc = makeService({ tickMs: 3_600_000 });
+    svc.start();
+    await settle();
+    expect(getItem(h.db, pending.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
+    expect(getItem(h.db, tracked.id).status).toBe('new'); // tracked: untouched
+    expect(listItems(h.db).filter((i) => i.status === 'backlog')).toHaveLength(0);
+  });
+
+  it('backs off after poll failures instead of retrying every tick', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    ghFail = new Error('rate limited');
+    const r = () => getRepoRow(repo.id);
+    await svc.pollOnce(repo.id).catch(() => {});
+    const now = Date.now();
+    expect(svc.pollDue(r(), now)).toBe(false);
+    expect(svc.pollDue(r(), now + 299_000)).toBe(false);
+    expect(svc.pollDue(r(), now + 301_000)).toBe(true); // interval × 2^0
+    await svc.pollOnce(repo.id).catch(() => {});
+    expect(svc.pollDue(r(), Date.now() + 301_000)).toBe(false); // now interval × 2
+    ghFail = null;
+    await svc.pollOnce(repo.id);
+    expect(svc.pollDue(r(), Date.now() + 1000)).toBe(false); // success resets backoff
+  });
+
+  it("repos.remove waits for the repo's running job and cancels its queued work", async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const [a, b] = listItems(h.db);
+    let release!: () => void;
+    const blocked = new Promise<void>((res) => (release = res));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    const running = call('analyze.triage', { itemId: a!.id }) as Promise<unknown>;
+    const queued = call('analyze.triage', { itemId: b!.id }) as Promise<unknown>;
+    running.catch(() => {});
+    queued.catch(() => {});
+    const removed = call('repos.remove', { id: repo.id, purge: true }) as Promise<unknown>;
+    await expect(queued).rejects.toThrow(/removed/);
+    expect(() => call('analyze.triage', { itemId: a!.id })).toThrow(/being removed/);
+    let done = false;
+    void removed.then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(done).toBe(false); // still waiting for the running job
+    release();
+    await removed;
+    expect(listItems(h.db)).toEqual([]);
+  });
+
+  it('applies a new concurrency limit immediately', async () => {
+    const spy = vi.spyOn(svc.queue, 'setConcurrency');
+    await call('config.update', { patch: { analysis: { concurrency: 4 } } });
+    expect(spy).toHaveBeenCalledWith(4);
   });
 });
 

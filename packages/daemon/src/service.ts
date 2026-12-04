@@ -4,6 +4,8 @@ import {
   BudgetLedger,
   budgetStatus,
   clearAnalysisCache,
+  clearItemQueued,
+  ConflictError,
   ConfigSchema,
   createRepo,
   deleteAnalysis,
@@ -28,6 +30,7 @@ import {
   listDrafts,
   listItems,
   listNotes,
+  listQueuedItems,
   listRepos,
   modelFor,
   normalizeIssue,
@@ -113,6 +116,11 @@ export class DaemonService {
   private config: Config;
   private emitter: Emitter = { notify: () => {}, subscriberCount: () => 0 };
   private timer: NodeJS.Timeout | null = null;
+  private stopping = false;
+  /** Repos being removed: no new jobs may start for them. */
+  private readonly removing = new Set<number>();
+  /** Consecutive poll failures per repo, for backoff. */
+  private readonly pollFailures = new Map<number, { count: number; at: number }>();
   private readonly log: (line: string) => void;
 
   constructor(private readonly o: DaemonServiceOptions) {
@@ -131,9 +139,8 @@ export class DaemonService {
 
   /** Start the poll scheduler and resume items left in `new` by a previous run. */
   start(): void {
-    for (const item of listItems(this.o.db, { status: 'new', limit: 500 })) {
-      if (item.state === 'open') this.background(this.processJob(item.id, 'background'));
-    }
+    // Resume exactly the work the daemon had queued (never items merely tracked or imported).
+    for (const item of listQueuedItems(this.o.db)) this.background(this.processJob(item.id, 'background'));
     const tick = () => {
       for (const repo of listRepos(this.o.db)) {
         if (!repo.settings.paused && this.pollDue(repo)) this.background(this.pollJob(repo.id, 'background'));
@@ -145,15 +152,25 @@ export class DaemonService {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await this.queue.drain();
   }
 
-  private pollDue(repo: Repo, now = Date.now()): boolean {
-    if (!repo.lastPolledAt) return true;
+  /**
+   * Due when the repo's interval has elapsed since the last success. After failures, back off
+   * exponentially from the last attempt (interval × 2^(n-1), capped at 6 h) so a rate-limited
+   * or deleted repo isn't hammered every tick.
+   */
+  pollDue(repo: Repo, now = Date.now()): boolean {
     const interval = (repo.settings.pollIntervalSec ?? this.config.pollIntervalSec) * 1000;
-    return now - repo.lastPolledAt.getTime() >= interval;
+    const failed = this.pollFailures.get(repo.id);
+    if (failed) {
+      const backoff = Math.min(interval * 2 ** (failed.count - 1), 6 * 3600_000);
+      return now - failed.at >= backoff;
+    }
+    return !repo.lastPolledAt || now - repo.lastPolledAt.getTime() >= interval;
   }
 
   /** Background jobs report failures to the log, never as unhandled rejections. */
@@ -184,7 +201,12 @@ export class DaemonService {
     );
   }
 
+  private assertNotRemoving(repoId: number): void {
+    if (this.removing.has(repoId)) throw new ConflictError(`Repo ${repoId} is being removed`);
+  }
+
   pollJob(repoId: number, priority: Priority) {
+    this.assertNotRemoving(repoId);
     return this.queue.enqueue({
       key: `poll:${repoId}`,
       // Polls don't touch worktrees, so they don't wait behind a long analysis of the same repo.
@@ -196,12 +218,22 @@ export class DaemonService {
 
   private analysisJob<T>(kind: string, itemId: number, priority: Priority, run: () => Promise<T>) {
     const item = getItem(this.o.db, itemId);
+    this.assertNotRemoving(item.repoId);
     return this.queue.enqueue({ key: `${kind}:${itemId}`, group: `repo:${item.repoId}`, priority, run });
   }
 
   processJob(itemId: number, priority: Priority): Promise<ProcessOutcome> {
     return this.analysisJob('process', itemId, priority, async () => {
-      const outcome = await processItem(this.analysisDeps, itemId);
+      let outcome: ProcessOutcome;
+      try {
+        outcome = await processItem(this.analysisDeps, itemId);
+      } catch (err) {
+        // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
+        // Claude error, whose cost is already recorded) is not retried automatically.
+        if (!(err instanceof BudgetExceededError)) clearItemQueued(this.o.db, itemId);
+        throw err;
+      }
+      clearItemQueued(this.o.db, itemId);
       this.afterProcess(itemId, outcome);
       return outcome;
     });
@@ -225,6 +257,7 @@ export class DaemonService {
       });
       if (res.status === 'not-modified') {
         setRepoPollState(db, repoId, { lastPolledAt: res.polledAt });
+        this.pollFailures.delete(repoId);
         return { status: 'not-modified', imported: 0, queued: 0 };
       }
       let imported = 0;
@@ -232,22 +265,25 @@ export class DaemonService {
       for (const raw of res.items) {
         // On the first poll PR details are fetched lazily (when analysed) to save API calls.
         const n = first ? raw : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
-        const r = upsertItem(db, repoId, n);
+        // First poll: create as `backlog` atomically. Later: mark changed open items as queued in
+        // the same write, so the work survives a crash or shutdown before it runs.
+        const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: true });
         if (!r.changed) continue;
         imported++;
-        if (first && r.created) {
-          updateItem(db, r.item.id, { status: 'backlog' });
-        } else if (r.item.state === 'open') {
+        if (r.item.queuedAt) {
           queued++;
           this.background(this.processJob(r.item.id, 'background'));
         }
         this.emitter.notify('item.changed', { itemId: r.item.id, repoId });
       }
       setRepoPollState(db, repoId, { etag: res.etag, lastPolledAt: res.polledAt });
+      this.pollFailures.delete(repoId);
       if (res.truncated) this.log(`${repo.owner}/${repo.name}: poll truncated at the page cap`);
       this.emitter.notify('repo.polled', { repoId, imported, queued });
       return { status: 'ok', imported, queued };
     } catch (err) {
+      const prev = this.pollFailures.get(repoId);
+      this.pollFailures.set(repoId, { count: (prev?.count ?? 0) + 1, at: Date.now() });
       const message = err instanceof Error ? err.message : String(err);
       recordEvent(db, { type: 'poll.failed', repoId, detail: { message } });
       this.emitter.notify('repo.polled', { repoId, error: message });
@@ -269,7 +305,12 @@ export class DaemonService {
       summary: outcome.triage.output.summary,
     });
     // VS Code shows its own notification; fall back to the OS when no client is listening.
-    if (this.config.notifications.os && this.emitter.subscriberCount() === 0 && this.o.notifier) {
+    if (
+      !this.stopping &&
+      this.config.notifications.os &&
+      this.emitter.subscriberCount() === 0 &&
+      this.o.notifier
+    ) {
       void this.o.notifier(
         `openCODE · ${repo.owner}/${repo.name}#${item.number}`,
         `${item.title}\n${outcome.triage.output.summary}`,
@@ -304,6 +345,7 @@ export class DaemonService {
         const next = ConfigSchema.parse(deepMerge(this.config, patch));
         if (this.o.configPath) saveConfig(next, this.o.configPath);
         this.config = next;
+        this.queue.setConcurrency(next.analysis.concurrency);
         return next;
       }),
 
@@ -328,12 +370,28 @@ export class DaemonService {
         changed(id);
         return repo;
       }),
-      'repos.remove': h(z.object({ id: Id, purge: z.boolean().default(false) }).strict(), ({ id, purge }) => {
-        const repo = deleteRepo(db, id);
-        if (purge) this.mirrorFor(repo).destroy();
-        changed(id);
-        return repo;
-      }),
+      'repos.remove': h(
+        z.object({ id: Id, purge: z.boolean().default(false) }).strict(),
+        async ({ id, purge }) => {
+          getRepo(db, id); // NotFoundError before anything else
+          // Stop new work, drop queued work, and wait for running jobs (which use the repo's
+          // worktrees and rows) before deleting anything.
+          this.removing.add(id);
+          try {
+            for (const group of [`repo:${id}`, `poll:${id}`]) {
+              this.queue.cancelGroup(group, 'The repo was removed');
+              await this.queue.groupIdle(group);
+            }
+            const repo = deleteRepo(db, id);
+            if (purge) this.mirrorFor(repo).destroy();
+            this.pollFailures.delete(id);
+            changed(id);
+            return repo;
+          } finally {
+            this.removing.delete(id);
+          }
+        },
+      ),
       'repos.poll': h(RepoRef, ({ id }) => this.pollJob(id, 'user')),
 
       // ------------------------------------------------------------ items

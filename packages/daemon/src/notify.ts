@@ -7,13 +7,13 @@ export type Notifier = (title: string, body: string) => Promise<void>;
  * ignored. Title and body travel as argv, never interpolated into a script, so issue titles
  * can't inject AppleScript.
  */
-export function osNotifier(platform: NodeJS.Platform = process.platform): Notifier {
+export function osNotifier(platform: NodeJS.Platform = process.platform, exec: typeof run = run): Notifier {
   return async (title, body) => {
     const t = title.slice(0, 120);
     const b = body.slice(0, 400);
     try {
       if (platform === 'darwin') {
-        await run(
+        await exec(
           'osascript',
           [
             '-e',
@@ -28,7 +28,7 @@ export function osNotifier(platform: NodeJS.Platform = process.platform): Notifi
           { timeout: 10_000 },
         );
       } else if (platform === 'linux') {
-        await run('notify-send', ['--app-name=openCODE', '--', t, b], { timeout: 10_000 });
+        await exec('notify-send', ['--app-name=openCODE', '--', t, b], { timeout: 10_000 });
       }
     } catch {
       // no notification daemon / permission: not worth failing anything over

@@ -160,16 +160,18 @@ This implements ADR 0002.
 - **`main.ts` / `bin.ts`.** `opencode-daemon` runs in the foreground; the CLI spawns it detached.
   - It makes `~/.opencode` 0700, loads the config, opens the DB, resolves the GitHub token (`gh auth token` / `GITHUB_TOKEN`, never logged) and starts the RPC server.
   - Logs go to `~/.opencode/logs/daemon.log`.
-  - On SIGINT/SIGTERM it stops polling, finishes running jobs, removes the socket and lock, and closes the DB.
+  - On SIGINT/SIGTERM it stops polling and finishes running jobs while clients are still connected. Then it removes the socket and lock and closes the DB. A second signal exits immediately.
 - **Job queue (`queue.ts`):**
   - Concurrency is bounded (`analysis.concurrency`), and user requests run before background work. A user request for queued background work upgrades it.
   - Jobs with the same key are deduplicated.
   - **At most one running job per repo**, because analyses share the repo's worktrees.
-  - On shutdown, pending jobs are dropped and running ones finish. The queue isn't stored separately: on startup, open items still in `new` are re-queued.
+  - On shutdown, pending jobs are dropped and running ones finish. **Durability:** when a poll finds activity, it sets `items.queued_at` in the same write. The marker is cleared when processing finishes. It is kept when the budget ran out, and cleared after other failures, whose cost is already recorded, so they aren't retried at a cost. On startup the daemon resumes **exactly** the items with the marker. Items that were tracked, imported or are in the backlog are never resumed, and an import never restores the marker.
+  - `config.update` applies a new `analysis.concurrency` immediately.
+  - `repos.remove` blocks new jobs for the repo and cancels its queued ones. It waits for running jobs, which use its worktrees, before deleting.
 - **Scheduler.** A 30 s tick polls every unpaused repo whose interval (`settings.pollIntervalSec` or `pollIntervalSec`) has elapsed.
-  - **The first poll imports open items as `backlog`, and they are never analysed automatically.** A big repo's backlog would otherwise spend the whole daily budget. Backlog items can be analysed on demand, and any later activity on them triggers processing.
+  - **The first poll creates open items directly as `backlog` (in one write), and they are never analysed automatically.** A big repo's backlog would otherwise spend the whole daily budget. Backlog items can be analysed on demand, and any later activity on them triggers processing.
   - After the first poll, new or changed open items go to `processItem` (filter, triage, then plan), where PRs are enriched.
-  - A failed poll records a `poll.failed` event.
+  - A failed poll records a `poll.failed` event and backs off exponentially from the last attempt (interval × 2^(n−1), capped at 6 h). A successful poll resets the backoff.
 - **Events.** `queue.changed`, `repo.changed`, `repo.polled`, `item.changed`, and `item.analyzed` (relevant items, with the triage summary).
   - When no client is subscribed (VS Code closed) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
 - **RPC methods.** Params are zod-validated and strict, so unknown keys are rejected.

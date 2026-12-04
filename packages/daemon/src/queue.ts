@@ -41,7 +41,7 @@ export class JobQueue {
   private idleWaiters: (() => void)[] = [];
 
   constructor(
-    private readonly concurrency: number,
+    private concurrency: number,
     private readonly onChange: (stats: QueueStats) => void = () => {},
   ) {}
 
@@ -66,6 +66,34 @@ export class JobQueue {
 
   get stats(): QueueStats {
     return { running: this.running.size, pending: this.pending.length, active: [...this.running.keys()] };
+  }
+
+  /** Change the concurrency limit; takes effect immediately for queued work. */
+  setConcurrency(n: number): void {
+    this.concurrency = Math.max(1, Math.floor(n));
+    this.pump();
+  }
+
+  /** Reject every pending job of `group` (running ones are unaffected). */
+  cancelGroup(group: string, reason: string): number {
+    let n = 0;
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const e = this.pending[i]!;
+      if (e.spec.group !== group) continue;
+      this.pending.splice(i, 1);
+      e.reject(new Error(reason));
+      n++;
+    }
+    if (n) this.onChange(this.stats);
+    return n;
+  }
+
+  /** Resolves once no job of `group` is running. */
+  async groupIdle(group: string): Promise<void> {
+    while (this.busyGroups.has(group)) {
+      const running = [...this.running.values()].find((e) => e.spec.group === group);
+      await running?.promise.catch(() => {});
+    }
   }
 
   /** Stop accepting work, drop pending background jobs, and wait for running ones. */
