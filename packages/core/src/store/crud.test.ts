@@ -1,0 +1,294 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDb, type DbHandle } from '../db/client.js';
+import { ghIssue } from '../github/fixtures.js';
+import { normalizeIssue } from '../github/types.js';
+import {
+  clearAnalysisCache,
+  deleteAnalysis,
+  findCachedAnalysis,
+  latestAnalysis,
+  listAnalyses,
+  saveAnalysis,
+  updateAnalysisByUser,
+} from './analyses.js';
+import {
+  createDraft,
+  deleteDraft,
+  discardDraft,
+  listDrafts,
+  markDraftPosted,
+  updateDraftBody,
+} from './drafts.js';
+import { ConflictError, NotFoundError } from './errors.js';
+import { deleteItem, findItem, getItem, listItems, updateItem, upsertItem } from './items.js';
+import { addNote, deleteNote, listNotes, updateNote } from './notes.js';
+import {
+  createRepo,
+  deleteRepo,
+  findRepo,
+  getRepo,
+  listRepos,
+  setRepoPollState,
+  updateRepo,
+} from './repos.js';
+
+let h: DbHandle;
+beforeEach(() => {
+  h = openDb(':memory:');
+});
+afterEach(() => h.close());
+
+const item = (over: Parameters<typeof ghIssue>[0]) => normalizeIssue(ghIssue(over));
+
+describe('repos', () => {
+  it('creates with validation and rejects duplicates case-insensitively', () => {
+    const r = createRepo(h.db, { owner: 'Octo', name: 'hello', filters: { labels: ['bug'] } });
+    expect(r).toMatchObject({ owner: 'Octo', name: 'hello', settings: {} });
+    expect(r.filters).toEqual({ labels: ['bug'] }); // overrides only, no baked-in defaults
+    expect(() => createRepo(h.db, { owner: 'octo', name: 'HELLO' })).toThrow(ConflictError);
+    expect(() => createRepo(h.db, { owner: '../x', name: 'y' })).toThrow(/letters, digits/);
+    expect(() => createRepo(h.db, { owner: 'a', name: 'b', filters: { bogus: 1 } as never })).toThrow();
+    expect(findRepo(h.db, 'OCTO', 'Hello')?.id).toBe(r.id);
+  });
+
+  it('merges filter/settings patches and keeps poll state separate', () => {
+    const r = createRepo(h.db, { owner: 'o', name: 'r', filters: { labels: ['bug'] } });
+    const u = updateRepo(h.db, r.id, { filters: { ignoreBots: false }, settings: { paused: true } });
+    expect(u.filters).toEqual({ labels: ['bug'], ignoreBots: false });
+    expect(u.settings).toEqual({ paused: true });
+    expect(() => updateRepo(h.db, r.id, { etag: 'x' } as never)).toThrow();
+    const polled = setRepoPollState(h.db, r.id, { etag: 'W/"1"', lastPolledAt: new Date(5) });
+    expect(polled).toMatchObject({ etag: 'W/"1"', lastPolledAt: new Date(5) });
+  });
+
+  it('lists sorted, deletes, and reports missing rows', () => {
+    createRepo(h.db, { owner: 'b', name: 'x' });
+    const a = createRepo(h.db, { owner: 'a', name: 'x' });
+    expect(listRepos(h.db).map((r) => r.owner)).toEqual(['a', 'b']);
+    deleteRepo(h.db, a.id);
+    expect(() => getRepo(h.db, a.id)).toThrow(NotFoundError);
+    expect(() => deleteRepo(h.db, a.id)).toThrow(NotFoundError);
+  });
+});
+
+describe('items', () => {
+  it('upserts, detects content changes, and preserves user fields and PR head', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const first = upsertItem(h.db, repo.id, { ...item({ number: 1, labels: ['b', 'a'] }), headSha: 'abc' });
+    expect(first).toMatchObject({ created: true, changed: true });
+    expect(first.item.labels).toEqual(['a', 'b']);
+    updateItem(h.db, first.item.id, { status: 'triaged', starred: true });
+
+    const same = upsertItem(h.db, repo.id, item({ number: 1, labels: ['a', 'b'] }));
+    expect(same).toMatchObject({ created: false, changed: false });
+    expect(same.item).toMatchObject({ status: 'triaged', starred: true, headSha: 'abc' });
+
+    expect(upsertItem(h.db, repo.id, item({ number: 1, labels: ['a', 'b'], body: 'edited' })).changed).toBe(
+      true,
+    );
+    expect(
+      upsertItem(h.db, repo.id, item({ number: 1, labels: ['a', 'b'], body: 'edited', comments: 2 })).changed,
+    ).toBe(true);
+  });
+
+  it('lists with filters and pagination, newest first', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    for (let n = 1; n <= 3; n++) {
+      upsertItem(
+        h.db,
+        repo.id,
+        item({ number: n, updated_at: `2026-12-0${n}T00:00:00Z`, pull_request: n === 3 ? {} : undefined }),
+      );
+    }
+    updateItem(h.db, findItem(h.db, repo.id, 2)!.id, { starred: true, seen: true });
+    expect(listItems(h.db).map((i) => i.number)).toEqual([3, 2, 1]);
+    expect(listItems(h.db, { kind: 'pr' }).map((i) => i.number)).toEqual([3]);
+    expect(listItems(h.db, { starred: true }).map((i) => i.number)).toEqual([2]);
+    expect(listItems(h.db, { unseen: true }).map((i) => i.number)).toEqual([3, 1]);
+    expect(listItems(h.db, { limit: 1, offset: 1 }).map((i) => i.number)).toEqual([2]);
+    expect(() => listItems(h.db, { status: 'bogus' as never })).toThrow();
+  });
+
+  it('deletes with cascade to analyses, drafts and item notes', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const { item: it1 } = upsertItem(h.db, repo.id, item({ number: 1 }));
+    saveAnalysis(h.db, { itemId: it1.id, stage: 'plan', inputHash: 'h', output: {} });
+    createDraft(h.db, { itemId: it1.id, type: 'comment', body: 'hi' });
+    addNote(h.db, { repoId: repo.id, itemId: it1.id, body: 'n' });
+    addNote(h.db, { repoId: repo.id, body: 'repo-wide' });
+    deleteItem(h.db, it1.id);
+    expect(() => getItem(h.db, it1.id)).toThrow(NotFoundError);
+    expect(listAnalyses(h.db, it1.id)).toEqual([]);
+    expect(listDrafts(h.db)).toEqual([]);
+    expect(listNotes(h.db, { repoId: repo.id }).map((n) => n.body)).toEqual(['repo-wide']);
+  });
+});
+
+describe('analyses', () => {
+  it('finds cache hits by exact input, keeps history, and clears by scope', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const a = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const b = upsertItem(h.db, repo.id, item({ number: 2 })).item;
+    saveAnalysis(h.db, { itemId: a.id, stage: 'plan', inputHash: 'h1', output: { v: 1 }, costUsd: 0.1 });
+    const v2 = saveAnalysis(h.db, { itemId: a.id, stage: 'plan', inputHash: 'h2', output: { v: 2 } });
+    saveAnalysis(h.db, { itemId: b.id, stage: 'triage', inputHash: 'x', output: {} });
+
+    expect(findCachedAnalysis(h.db, a.id, 'plan', 'h1')?.output).toEqual({ v: 1 });
+    expect(findCachedAnalysis(h.db, a.id, 'plan', 'nope')).toBeUndefined();
+    expect(findCachedAnalysis(h.db, a.id, 'triage', 'h1')).toBeUndefined();
+    expect(latestAnalysis(h.db, a.id, 'plan')?.id).toBe(v2.id);
+    expect(listAnalyses(h.db, a.id)).toHaveLength(2);
+
+    expect(updateAnalysisByUser(h.db, v2.id, '# my plan')).toMatchObject({
+      userEdited: true,
+      outputMd: '# my plan',
+    });
+    // User-edited plans survive a cache clear by default (AGENTS.md §6.4)…
+    expect(clearAnalysisCache(h.db, { itemId: a.id })).toBe(1);
+    expect(listAnalyses(h.db, a.id).map((x) => x.id)).toEqual([v2.id]);
+    expect(clearAnalysisCache(h.db, { repoId: repo.id })).toBe(1); // b's triage only
+    expect(listAnalyses(h.db, a.id)).toHaveLength(1);
+    // …and are removed only on explicit request.
+    expect(clearAnalysisCache(h.db, { repoId: repo.id }, { includeUserEdited: true })).toBe(1);
+    expect(clearAnalysisCache(h.db, { repoId: 999 })).toBe(0);
+    expect(() => deleteAnalysis(h.db, v2.id)).toThrow(NotFoundError);
+  });
+});
+
+describe('drafts', () => {
+  it('edits open drafts only and keeps posted ones as a record', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const d = createDraft(h.db, { itemId: it1.id, type: 'comment', body: ' hello ' });
+    expect(d).toMatchObject({ body: 'hello', status: 'draft', analysisId: null });
+    expect(() => createDraft(h.db, { itemId: it1.id, type: 'comment', body: '   ' })).toThrow();
+    expect(updateDraftBody(h.db, d.id, 'edited').body).toBe('edited');
+
+    const posted = markDraftPosted(h.db, d.id, 'https://github.com/o/r/issues/1#c1', 'edited');
+    expect(posted).toMatchObject({ status: 'posted', githubUrl: expect.stringContaining('#c1') });
+    expect(posted.postedAt).toBeInstanceOf(Date);
+    expect(() => updateDraftBody(h.db, d.id, 'x')).toThrow(ConflictError);
+    expect(() => deleteDraft(h.db, d.id)).toThrow(/kept as a record/);
+
+    const d2 = createDraft(h.db, { itemId: it1.id, type: 'review', body: 'r' });
+    expect(discardDraft(h.db, d2.id).status).toBe('discarded');
+    expect(() => discardDraft(h.db, d2.id)).toThrow(ConflictError);
+    expect(listDrafts(h.db, { status: 'discarded' }).map((x) => x.id)).toEqual([d2.id]);
+    deleteDraft(h.db, d2.id);
+    expect(listDrafts(h.db, { itemId: it1.id })).toHaveLength(1);
+  });
+});
+
+describe('notes', () => {
+  it('scopes item notes and supports edit/delete', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const i1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const i2 = upsertItem(h.db, repo.id, item({ number: 2 })).item;
+    const rw = addNote(h.db, { repoId: repo.id, body: 'maintainers prefer small PRs' });
+    addNote(h.db, { repoId: repo.id, itemId: i1.id, body: 'for #1' });
+    addNote(h.db, { repoId: repo.id, itemId: i2.id, body: 'for #2' });
+    expect(listNotes(h.db, { repoId: repo.id, itemId: i1.id }).map((n) => n.body)).toEqual([
+      'maintainers prefer small PRs',
+      'for #1',
+    ]);
+    expect(listNotes(h.db, { repoId: repo.id })).toHaveLength(3);
+    expect(updateNote(h.db, rw.id, 'updated').body).toBe('updated');
+    expect(() => addNote(h.db, { repoId: repo.id, body: ' ' })).toThrow();
+    deleteNote(h.db, rw.id);
+    expect(() => deleteNote(h.db, rw.id)).toThrow(NotFoundError);
+  });
+});
+
+describe('review fixes', () => {
+  it('null in a repo patch removes the override so the global default applies again', () => {
+    const r = createRepo(h.db, {
+      owner: 'o',
+      name: 'r',
+      filters: { labels: ['bug'], ignoreBots: false },
+      settings: { paused: true, models: { plan: 'opus', triage: 'haiku' } },
+    });
+    const u = updateRepo(h.db, r.id, {
+      filters: { labels: null },
+      settings: { paused: null, models: { plan: 'sonnet' } },
+    });
+    expect(u.filters).toEqual({ ignoreBots: false });
+    expect(u.settings).toEqual({ models: { plan: 'sonnet', triage: 'haiku' } });
+    expect(updateRepo(h.db, r.id, { settings: { models: null } }).settings).toEqual({});
+  });
+
+  it('validates poll state and rejects non-poll columns', () => {
+    const r = createRepo(h.db, { owner: 'o', name: 'r' });
+    expect(() => setRepoPollState(h.db, r.id, { owner: 'evil' } as never)).toThrow();
+    expect(getRepo(h.db, r.id).owner).toBe('o');
+  });
+
+  it('maps a lost duplicate-insert race to ConflictError', () => {
+    createRepo(h.db, { owner: 'o', name: 'r' });
+    // Simulate the race: the pre-check misses, the unique index catches it.
+    const spy = vi.spyOn(h.db, 'select').mockImplementationOnce((() => ({
+      from: () => ({ where: () => ({ get: () => undefined }) }),
+    })) as never);
+    expect(() => createRepo(h.db, { owner: 'O', name: 'R' })).toThrow(ConflictError);
+    spy.mockRestore();
+  });
+
+  it('raises NotFoundError (not raw FK errors) for missing parents', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    expect(() => upsertItem(h.db, 999, item({ number: 1 }))).toThrow(NotFoundError);
+    expect(() => saveAnalysis(h.db, { itemId: 999, stage: 'plan', inputHash: 'h', output: {} })).toThrow(
+      NotFoundError,
+    );
+    expect(() => createDraft(h.db, { itemId: 999, type: 'comment', body: 'x' })).toThrow(NotFoundError);
+    expect(() => addNote(h.db, { repoId: 999, body: 'x' })).toThrow(NotFoundError);
+    expect(() => addNote(h.db, { repoId: repo.id, itemId: 999, body: 'x' })).toThrow(NotFoundError);
+  });
+
+  it('rejects notes and drafts that cross repo/item boundaries', () => {
+    const a = createRepo(h.db, { owner: 'o', name: 'a' });
+    const b = createRepo(h.db, { owner: 'o', name: 'b' });
+    const itemB = upsertItem(h.db, b.id, item({ number: 1 })).item;
+    const itemB2 = upsertItem(h.db, b.id, item({ number: 2 })).item;
+    expect(() => addNote(h.db, { repoId: a.id, itemId: itemB.id, body: 'x' })).toThrow(/does not belong/);
+    const an = saveAnalysis(h.db, { itemId: itemB.id, stage: 'plan', inputHash: 'h', output: {} });
+    expect(() =>
+      createDraft(h.db, { itemId: itemB2.id, analysisId: an.id, type: 'comment', body: 'x' }),
+    ).toThrow(/different item/);
+  });
+
+  it('ignores stale (older) poll data', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    upsertItem(h.db, repo.id, item({ number: 1, title: 'new', updated_at: '2026-12-04T10:00:00Z' }));
+    const stale = upsertItem(
+      h.db,
+      repo.id,
+      item({ number: 1, title: 'old', updated_at: '2026-12-01T00:00:00Z' }),
+    );
+    expect(stale).toMatchObject({ changed: false, item: { title: 'new' } });
+  });
+
+  it('draft transitions are atomic: a post records only the exact body that was sent', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const d = createDraft(h.db, { itemId: it1.id, type: 'comment', body: 'v1' });
+    // The user edits while the GitHub post of "v1" is in flight:
+    updateDraftBody(h.db, d.id, 'v2');
+    expect(() => markDraftPosted(h.db, d.id, 'url', 'v1')).toThrow(/edited while being posted/);
+    // A discard that lands first wins; a late post can't resurrect it.
+    discardDraft(h.db, d.id);
+    expect(() => markDraftPosted(h.db, d.id, 'url', 'v2')).toThrow(/discarded/);
+    expect(() => markDraftPosted(h.db, 12345, 'url', 'x')).toThrow(NotFoundError);
+  });
+
+  it('clears a large repo cache without hitting the SQL variable limit', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const insert = h.sqlite.prepare(
+      "insert into items (repo_id, number, kind, title, created_at, updated_at) values (?, ?, 'issue', 't', 0, 0)",
+    );
+    h.sqlite.transaction(() => {
+      for (let n = 1; n <= 40_000; n++) insert.run(repo.id, n);
+    })();
+    const anyItem = findItem(h.db, repo.id, 40_000)!;
+    saveAnalysis(h.db, { itemId: anyItem.id, stage: 'plan', inputHash: 'h', output: {} });
+    expect(clearAnalysisCache(h.db, { repoId: repo.id })).toBe(1);
+  });
+});

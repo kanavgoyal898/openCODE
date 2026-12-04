@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
-import type { Filters } from '../config.js';
+import type { FilterOverrides } from '../config.js';
 
 const now = () => new Date();
 const timestamps = {
@@ -38,7 +38,7 @@ export const repos = sqliteTable(
     owner: text('owner').notNull(),
     name: text('name').notNull(),
     defaultBranch: text('default_branch'),
-    filters: text('filters', { mode: 'json' }).$type<Partial<Filters>>().notNull().default({}),
+    filters: text('filters', { mode: 'json' }).$type<FilterOverrides>().notNull().default({}),
     settings: text('settings', { mode: 'json' }).$type<RepoSettings>().notNull().default({}),
     /** ETag of the last issues listing, for conditional requests. */
     etag: text('etag'),
