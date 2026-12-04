@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../util/exec.js';
 
@@ -203,7 +204,9 @@ export class RepoMirror {
         name.trim() && email.trim()
           ? []
           : ['-c', 'user.name=openCODE', '-c', 'user.email=opencode@localhost'];
-      await this.git([...identity, 'commit', '--quiet', '--no-verify', '-F', '-'], path, message);
+      // An internal, unattended commit: no signing prompts and no repo hooks.
+      const quiet = ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${devNull}`];
+      await this.git([...identity, ...quiet, 'commit', '--quiet', '--no-verify', '-F', '-'], path, message);
       return (await this.git(['rev-parse', 'HEAD'], path)).trim();
     });
   }
@@ -211,6 +214,18 @@ export class RepoMirror {
   /** Full diff of a worktree's HEAD against `base` (committed changes only). */
   async worktreeDiff(path: string, base: string, stat = false): Promise<string> {
     return this.git(['diff', ...(stat ? ['--stat'] : []), `${base}...HEAD`], path);
+  }
+
+  /** Whether a local branch exists in the mirror. */
+  async hasBranch(branch: string): Promise<boolean> {
+    return this.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  async deleteBranch(branch: string): Promise<void> {
+    await this.locked(() => this.git(['branch', '-D', branch]).catch(() => ''));
   }
 
   async removeWorktree(label: string): Promise<void> {

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { devNull } from 'node:os';
 import { z } from 'zod';
 import { run } from '../util/exec.js';
 
@@ -44,6 +45,31 @@ export const IMPLEMENT_DISALLOWED = [
 ] as const;
 
 export type RunMode = 'analysis' | 'implement';
+
+/**
+ * Environment for implementation runs: no way to authenticate to GitHub even through Bash
+ * (tool denials are prefix-based and bypassable). Global/system git config (credential helpers
+ * such as osxkeychain), gh's stored login, ssh agents and keys, and askpass prompts are all cut
+ * off. `emptyDir` must be an empty directory.
+ */
+export function implementRunEnv(base: NodeJS.ProcessEnv, emptyDir: string): NodeJS.ProcessEnv {
+  const env = { ...base };
+  for (const k of ['SSH_AUTH_SOCK', 'SSH_ASKPASS', 'GIT_ASKPASS', 'GH_HOST', 'GIT_CONFIG_PARAMETERS'])
+    delete env[k];
+  return {
+    ...env,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'credential.helper',
+    GIT_CONFIG_VALUE_0: '',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ASKPASS: 'false',
+    SSH_ASKPASS: 'false',
+    GIT_SSH_COMMAND: 'false',
+    GH_CONFIG_DIR: emptyDir,
+  };
+}
 
 /** Env vars never passed to Claude runs (it has no need for GitHub credentials). */
 const SCRUBBED_ENV = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];

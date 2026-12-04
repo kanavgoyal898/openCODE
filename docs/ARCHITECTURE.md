@@ -270,13 +270,13 @@ Each stage works the same way:
 
 1. **Preconditions.** The item is open and has a plan (the latest `plan` or `refine`; the user's edit wins). An existing implementation needs `restart`.
 2. **Worktree.** `RepoMirror.branchWorktree` creates `wt/impl-<kind>-<n>` on branch `opencode/<kind>-<n>`, based on the default branch for issues or the PR head for PRs. A restart resets both.
-3. **Run.** `runClaude({ mode: 'implement' })` runs with edit tools and Bash, with publishing and network tools denied. The prompt carries the approved plan, the profile and the notes, never the raw issue text. The cap is `budget.implementRunUsd`, within the daily budget, and the timeout is 45 minutes.
+3. **Run.** `runClaude({ mode: 'implement' })` runs with edit tools and Bash, with publishing and network tools denied. The prompt carries the approved plan, the profile and the notes, never the raw issue title or text. The run's environment has no way to authenticate to GitHub (`implementRunEnv`). The cap is `budget.implementRunUsd`, within the daily budget, and the timeout is 45 minutes.
 4. **Record.**
    - `RepoMirror.commitAll` commits locally, using the user's git identity or openCODE's, with `--no-verify`. HEAD is compared with the base, so a commit Claude made itself counts too.
    - An `implement` analysis stores the report plus `branch`, `baseSha`, `commitSha` and `worktree`, and is rendered as Markdown.
    - The events `claude.run` and `implement.done` are recorded.
    - A `pr` draft (`title\n\nbody`) is created. A user-edited one is kept.
-   - The item moves to `implementing`. If the run fails, its earlier status is restored.
+   - The item moves to `implementing`. The cost event is written as soon as Claude returns. If the run fails, its worktree, branch and untouched PR draft are removed and the item's status is restored. Implementation records are state, not cache, so `cache clear` keeps them.
 5. **Review and discard.** `implement.get` and `implement.diff` let the user review the result. `implement.discard` removes the worktree and branch and moves the item back to `analyzed`.
 
 ## Item flow

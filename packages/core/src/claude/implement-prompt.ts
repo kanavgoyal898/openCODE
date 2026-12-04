@@ -27,7 +27,6 @@ export interface ImplementContext {
   name: string;
   kind: 'issue' | 'pr';
   number: number;
-  title: string;
   branch: string;
   /** The plan the contributor approved (their edited version if they edited it). */
   planMd: string;
@@ -40,10 +39,11 @@ export interface ImplementContext {
  * text: third-party text never reaches a run that can edit files and run commands.
  */
 export function buildImplementPrompt(c: ImplementContext): string {
+  // No title either: it is third-party text too.
   const target =
     c.kind === 'pr'
-      ? `pull request #${c.number} ("${c.title}"); its head is checked out, so build on top of it`
-      : `issue #${c.number} ("${c.title}"); the default branch is checked out`;
+      ? `pull request #${c.number}; its head is checked out, so build on top of it`
+      : `issue #${c.number}; the default branch is checked out`;
   const parts = [
     `Implement the approved plan below for ${target} in ${c.owner}/${c.name}. You are on branch ${c.branch}.`,
     fence('approved_plan', c.planMd),

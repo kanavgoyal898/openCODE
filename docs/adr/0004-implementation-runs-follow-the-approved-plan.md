@@ -10,10 +10,11 @@ Implementation is the one Claude run that can change code and execute commands, 
 ## Decision
 
 - An implementation runs only on an explicit user action (`opencode implement`, VS Code **Implement…**), and only for an item that has a plan. The user's edited plan is authoritative.
-- The prompt carries **only the approved plan**, the repo profile and the maintainer notes. The raw issue body and comments are never included, so third-party text doesn't reach a run that has write tools.
-- The run happens in a dedicated worktree on `opencode/<kind>-<n>`. Its base is the default branch for issues and the PR head for PRs. It gets `Read, Grep, Glob, Edit, Write, Bash` under `--restricted`, which confines it to the worktree and ignores the repo's settings. `git push`, `git remote`, `git config`, `gh`, `curl`, `wget`, `ssh`, `scp`, `WebFetch` and `WebSearch` are denied, and GitHub tokens are scrubbed from its environment.
-- openCODE commits the result **locally** with `--no-verify`, so the repo's hooks don't run, and records the run as an `implement` analysis. It also creates a `pr` draft for the description. Pushing and opening the PR are a separate approval (step 7c).
-- A second run needs an explicit restart, because implementation is expensive. The run has its own budget cap (`budget.implementRunUsd`, default $3) inside the daily limit.
+- The prompt carries **only the approved plan**, the repo profile and the maintainer notes. The raw issue title, body and comments are never included, so third-party text doesn't reach a run that has write tools.
+- The run happens in a dedicated worktree on `opencode/<kind>-<n>`. Its base is the default branch for issues and the PR head for PRs. It gets `Read, Grep, Glob, Edit, Write, Bash` under `--restricted`, which confines it to the worktree and ignores the repo's settings. `git push`, `git remote`, `git config`, `gh`, `curl`, `wget`, `ssh`, `scp`, `WebFetch` and `WebSearch` are denied, GitHub can't be reached with the user's credentials either. The run's environment drops GitHub tokens, global and system git config (credential helpers such as osxkeychain), gh's stored login (`GH_CONFIG_DIR` is set to an empty directory), the ssh agent and askpass helpers (`GIT_SSH_COMMAND=false`). The prefix-based tool denials alone could be bypassed.
+- openCODE commits the result **locally** with `--no-verify`, without hooks or commit signing, and records the run as an `implement` analysis. It also creates a `pr` draft for the description. Pushing and opening the PR are a separate approval (step 7c).
+- A failed run removes its worktree and branch, and with them any implementation it replaced, so no stale record survives. Spend is recorded as soon as Claude returns. `cache clear` never deletes implementation records.
+- A second run needs an explicit restart (a leftover worktree or branch counts), because implementation is expensive. The run has its own budget cap (`budget.implementRunUsd`, default $3) inside the daily limit.
 
 ## Consequences
 
