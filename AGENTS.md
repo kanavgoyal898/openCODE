@@ -84,6 +84,7 @@ Runtime data lives in `~/.opencode/`: `opencode.db`, `repos/` mirrors, `out/` pl
 - `packages/vscode` must **not** depend on native modules (better-sqlite3 and the like). It talks to the daemon over RPC only.
 - All DB access goes through `packages/core/src/store/*`. No ad-hoc SQL in the daemon, CLI or extension.
 - Errors: throw typed errors from `core`. The CLI and extension present them to the user, never as raw stack traces.
+- Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
 - Formatting comes from Prettier, so don't argue with it. Lint must pass with zero errors.
 
