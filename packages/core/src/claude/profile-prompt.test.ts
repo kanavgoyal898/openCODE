@@ -15,6 +15,11 @@ describe('codeSpan', () => {
   it('collapses newlines', () => {
     expect(codeSpan('a &&\n  b')).toBe('`a && b`');
   });
+  it('stays linear on pathological whitespace', () => {
+    const start = performance.now();
+    codeSpan(' '.repeat(200_000) + 'x');
+    expect(performance.now() - start).toBeLessThan(200);
+  });
 });
 
 describe('renderProfileMd', () => {

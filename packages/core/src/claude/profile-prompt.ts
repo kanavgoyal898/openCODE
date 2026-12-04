@@ -71,7 +71,12 @@ ${files}${more}
  * longest backtick run inside, so no escaping is needed (CommonMark code spans are literal).
  */
 export function codeSpan(text: string): string {
-  const oneLine = text.replace(/\s*\n\s*/g, ' ');
+  // Split/trim instead of a regex like /\s*\n\s*/, which backtracks polynomially on long space runs.
+  const oneLine = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ');
   const longest = Math.max(0, ...(oneLine.match(/`+/g) ?? []).map((r) => r.length));
   const fence = '`'.repeat(longest + 1);
   const pad = longest > 0 || oneLine.startsWith(' ') || oneLine.endsWith(' ') ? ' ' : '';
