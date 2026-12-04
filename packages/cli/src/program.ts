@@ -558,6 +558,39 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       );
     });
   program
+    .command('pr <item>')
+    .description('approve the implementation: push it (forking if needed) and open a pull request')
+    .option('--draft', 'open it as a draft pull request')
+    .option('-y, --yes', 'do not ask for confirmation (the description is still printed first)')
+    .action(async (ref: string, o: { draft?: boolean; yes?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      const cur = await rpc<WImplementation | null>('implement.get', { itemId: item.id });
+      if (!cur?.record.commitSha) {
+        throw new UsageError(`Nothing to open for ${ref}. Run \`opencode implement ${ref}\` first.`);
+      }
+      const [d] = await rpc<WDraft[]>('drafts.list', { itemId: item.id, type: 'pr', status: 'draft' });
+      if (!d) throw new UsageError(`${ref} has no PR description draft; re-run the implementation.`);
+      out(
+        s.dim(
+          `Pull request from ${cur.record.branch} (${cur.record.commitSha.slice(0, 12)}) into ${ref.split('#')[0]}`,
+        ),
+      );
+      out(showDeceptiveChars(d.body));
+      out('');
+      out(s.dim(`Edit the description first with \`opencode draft edit ${d.id}\`.`));
+      await confirm(
+        `Push ${cur.record.branch} (to your fork, created if needed) and open this ${o.draft ? 'draft ' : ''}PR publicly?`,
+        o.yes,
+        'open a PR',
+      );
+      const r = await rpc<{ url: string; forked: boolean }>('pr.open', {
+        itemId: item.id,
+        bodyHash: draftBodyHash(d.body),
+        draft: o.draft ?? false,
+      });
+      out(`Opened${r.forked ? ' from your fork' : ''}: ${r.url}`);
+    });
+  program
     .command('changes <item>')
     .description("show an item's implementation (branch, checks, diff), or discard it")
     .option('--diff', 'print the full diff')

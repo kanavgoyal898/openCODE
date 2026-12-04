@@ -20,6 +20,7 @@ const CODES: Record<string, number> = {
   CommandError: RpcErrorCode.Failed,
   PostError: RpcErrorCode.Failed,
   ImplementError: RpcErrorCode.Failed,
+  OpenPrError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

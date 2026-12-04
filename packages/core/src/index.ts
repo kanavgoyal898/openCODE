@@ -32,6 +32,7 @@ export * from './store/profiles.js';
 export * from './pipeline/profile.js';
 export * from './pipeline/analyze.js';
 export * from './pipeline/implement.js';
+export * from './pipeline/open-pr.js';
 export * from './claude/implement-prompt.js';
 export { openDb, MIGRATIONS_DIR, type Db, type DbHandle } from './db/client.js';
 

@@ -7,7 +7,7 @@
 
 **Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
 
-> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, and approved plans can be implemented in a local worktree. Opening PRs is next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
+> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, approved plans can be implemented in a local worktree, and an approved implementation can be opened as a PR. Packaging is next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
 
 ## What it does
 
@@ -57,13 +57,15 @@ opencode cost                          # today's Claude spend vs. the daily budg
 | Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models), `poll`        |
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                      |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                         |
-| Implementation    | `implement [--deep \| --restart]`, `changes [--diff \| --discard]`                                         |
+| Implementation    | `implement [--deep \| --restart]`, `changes [--diff \| --discard]`, `pr [--draft]`                         |
 | Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm` |
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                   |
 
 Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
 
 To implement an approved plan, run `opencode implement <ref>`. Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/<kind>-<n>`, and the result is committed locally. Nothing is pushed. Before it starts, openCODE asks you to confirm, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Review the result with `opencode changes <ref> --diff` (or open the worktree), and throw it away with `changes --discard`. A second run needs `--restart`. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
+
+When you're happy with an implementation, run `opencode pr <ref>` (`--draft` opens it as a draft PR). It shows the PR description, which you can edit first with `opencode draft edit`, and asks for confirmation. It then forks the repo if you can't push to it, pushes `opencode/issue-<n>`, and opens the PR. Running it again reuses an open PR instead of opening a duplicate. In VS Code, use the **Open Pull Request…** CodeLens on the PR description draft or the item's menu.
 
 To post a draft, run `opencode draft post <id>`. It prints the text and the target issue or PR, asks for confirmation (`--yes` skips the question), and then posts exactly that text: a comment, or a `COMMENT` review on a PR. If the draft changes in the meantime, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
 

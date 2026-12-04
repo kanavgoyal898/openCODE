@@ -123,6 +123,12 @@
         "category": "openCODE"
       },
       {
+        "command": "opencode.openPr",
+        "title": "Open Pull Request\u2026",
+        "category": "openCODE",
+        "icon": "$(git-pull-request)"
+      },
+      {
         "command": "opencode.discardImplementation",
         "title": "Discard Implementation\u2026",
         "category": "openCODE"
@@ -320,6 +326,11 @@
         {
           "command": "opencode.discardImplementation",
           "when": "view == opencode.items && viewItem =~ /^item\\.[a-z]+\\.implementing/",
+          "group": "2_implement@4"
+        },
+        {
+          "command": "opencode.openPr",
+          "when": "view == opencode.items && viewItem =~ /^item\\.issue\\.implementing/",
           "group": "2_implement@3"
         }
       ],

@@ -22,6 +22,8 @@ export interface MirrorOptions {
   url?: string;
   /** Override the git binary. */
   git?: string;
+  /** Override the push URL (tests use a local path). */
+  pushUrl?: string;
 }
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -48,6 +50,8 @@ export class RepoMirror {
   readonly gitDir: string;
   private readonly gitBin: string;
   private readonly url: string;
+  /** Tests only: push here instead of github.com. */
+  private readonly pushUrl?: string;
 
   constructor(
     readonly ref: MirrorRef,
@@ -59,6 +63,7 @@ export class RepoMirror {
     this.gitDir = join(this.root, 'mirror.git');
     this.gitBin = opts.git ?? 'git';
     this.url = opts.url ?? `https://github.com/${ref.owner}/${ref.name}.git`;
+    this.pushUrl = opts.pushUrl;
   }
 
   /** Run git against the bare mirror. */
@@ -214,6 +219,20 @@ export class RepoMirror {
   /** Full diff of a worktree's HEAD against `base` (committed changes only). */
   async worktreeDiff(path: string, base: string, stat = false): Promise<string> {
     return this.git(['diff', ...(stat ? ['--stat'] : []), `${base}...HEAD`], path);
+  }
+
+  /**
+   * Push a commit to `branch` on github.com/<owner>/<name> (the user's fork, or the upstream when
+   * they have push access). Called only for an approved PR. Force is scoped to openCODE's own
+   * `opencode/*` branches, so a restarted implementation can replace an earlier push.
+   */
+  async push(target: { owner: string; name: string }, sha: string, branch: string): Promise<void> {
+    assertSafe('owner', target.owner);
+    assertSafe('repo name', target.name);
+    if (!/^opencode\/(issue|pr)-\d+$/.test(branch)) throw new Error(`Refusing to push branch ${branch}`);
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`Invalid commit ${sha}`);
+    const url = this.pushUrl ?? `https://github.com/${target.owner}/${target.name}.git`;
+    await this.git(['push', '--quiet', '--force', url, `${sha}:refs/heads/${branch}`]);
   }
 
   /** Whether a local branch exists in the mirror. */
