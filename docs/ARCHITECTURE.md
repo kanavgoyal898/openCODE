@@ -20,7 +20,7 @@ openCODE/                         # npm workspaces monorepo
     src/config.ts                 # ~/.opencode/config.json (poll interval, models, daily budget, filters)
     src/db/schema.ts, migrate.ts  # SQLite via better-sqlite3 + drizzle-orm, WAL mode
     src/github/client.ts          # Octokit; token via `gh auth token`, fallback GITHUB_TOKEN
-    src/github/poller.ts          # per-repo polling with ETag + `since`
+    src/github/poller.ts          # per-repo polling: fixed-URL ETag (304 = free), client-side cutoff
     src/github/actions.ts         # post comment / PR review / fork + open PR (approval only)
     src/repos/mirror.ts           # bare clone + git worktrees in ~/.opencode/repos/<owner>/<name>
     src/claude/runner.ts          # spawn `claude -p`, parse JSON result, cost, session_id
@@ -56,6 +56,17 @@ openCODE/                         # npm workspaces monorepo
 ```
 
 The user sees results as files in `~/.opencode/out/…`: `plan.md`, `draft-comment.md`, and `review.md` for PRs. The user can read and edit them as normal files in VS Code, and the edited draft is exactly what gets posted.
+
+## GitHub polling
+
+`core/github/poller.ts` lists `/repos/{o}/{r}/issues` (issues and PRs) sorted by `updated` desc.
+
+- The **first poll** imports open items only.
+- **Later polls** use `state=all` with a **fixed URL** and no `since`, so the page-1 ETag stays valid. An unchanged repo then answers `304 Not Modified`, which costs no rate limit.
+- Items older than `lastPolledAt` minus 2 minutes are dropped client-side, and pagination stops at the first one. Pages are capped per poll, and `truncated` reports when the cap was hit.
+- PR-only fields (head SHA, draft, merged) come from `enrichPullRequest`.
+- `applyFilters` is the free pre-filter that runs before any Claude call. It checks kinds, bots, draft PRs, required and excluded labels, and allow/deny keywords. Per-repo filter overrides are merged over the config defaults by `resolveFilters`.
+- Tokens come from `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, and are never stored.
 
 ## Persistent storage and credit saving
 
