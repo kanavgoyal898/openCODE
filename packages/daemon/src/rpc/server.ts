@@ -299,7 +299,8 @@ export class RpcServer {
         RpcErrorCode.Protocol,
         `Protocol mismatch: client speaks v${p.protocolVersion}, daemon v${PROTOCOL_VERSION}. ` +
           'Restart the daemon (`opencode daemon restart`) or update the client.',
-        { type: 'ProtocolError', daemonProtocol: PROTOCOL_VERSION },
+        // pid lets an incompatible client still stop/restart this daemon.
+        { type: 'ProtocolError', daemonProtocol: PROTOCOL_VERSION, pid: process.pid },
       );
     }
     conn.client = p.client.slice(0, 100);

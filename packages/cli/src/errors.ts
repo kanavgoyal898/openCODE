@@ -1,0 +1,39 @@
+import {
+  ConnectionClosedError,
+  DaemonUnavailableError,
+  RpcError,
+  RpcErrorCode,
+  RpcTimeoutError,
+} from '@opencode/core/rpc';
+import { CommanderError } from 'commander';
+import { DaemonControlError } from './daemon.js';
+import { UsageError } from './refs.js';
+
+/**
+ * Turn any error into a short message for the terminal (never a stack trace; AGENTS.md §5).
+ * Unexpected errors get a pointer to `--debug` instead.
+ */
+export function describeError(err: unknown, debug = false): string {
+  if (
+    err instanceof UsageError ||
+    err instanceof DaemonControlError ||
+    err instanceof DaemonUnavailableError ||
+    err instanceof ConnectionClosedError
+  ) {
+    return err.message;
+  }
+  if (err instanceof RpcTimeoutError) return `${err.message}. The daemon may still be working on it.`;
+  if (err instanceof RpcError) {
+    switch (err.code) {
+      case RpcErrorCode.BudgetExceeded:
+        return `${err.message}\nRaise it with \`opencode config set budget.dailyUsd <usd>\` or wait until tomorrow.`;
+      case RpcErrorCode.Internal:
+        return `${err.message}${debug ? '' : ' (`opencode daemon logs` shows details)'}`;
+      default:
+        return err.message;
+    }
+  }
+  if (err instanceof CommanderError) return err.message;
+  if (debug && err instanceof Error) return err.stack ?? err.message;
+  return `Unexpected error: ${err instanceof Error ? err.message : String(err)} (re-run with --debug for details)`;
+}

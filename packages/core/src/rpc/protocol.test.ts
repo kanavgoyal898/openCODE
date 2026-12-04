@@ -73,11 +73,18 @@ describe('@opencode/core/rpc purity', () => {
       for (const m of specs) {
         const spec = m[1]!;
         if (spec.startsWith('node:')) continue;
-        expect(spec, `${file} imports ${spec}`).toMatch(/^\.\/[\w-]+\.js$/);
-        visit(spec.slice(2).replace(/\.js$/, '.ts'));
+        expect(spec, `${file} imports ${spec}`).toMatch(/^\.\.?\/[\w/-]+\.js$/);
+        visit(join(dirname(file), spec).replace(/\.js$/, '.ts'));
       }
     };
     visit('index.ts');
-    expect([...seen].sort()).toEqual(['client.ts', 'index.ts', 'protocol.ts']);
+    // Only these (all pure) may be reachable; add to the list deliberately, never a DB module.
+    expect([...seen].sort()).toEqual([
+      '../paths.ts',
+      '../version.ts',
+      'client.ts',
+      'index.ts',
+      'protocol.ts',
+    ]);
   });
 });

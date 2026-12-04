@@ -1,0 +1,808 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
+import { PROTOCOL_VERSION, type RpcClient } from '@opencode/core/rpc';
+import { Command, InvalidArgumentError, Option } from 'commander';
+import { DaemonControl } from './daemon.js';
+import { describeError } from './errors.js';
+import { ago, styles, table, truncate, usd, type Styles } from './format.js';
+import type { Io } from './io.js';
+import {
+  formatRef,
+  isItemRef,
+  parseItemRef,
+  parseRef,
+  parseRepoRef,
+  UsageError,
+  type ItemRef,
+} from './refs.js';
+
+/** Over the wire, dates arrive as ISO strings. */
+type Wire<T> = {
+  [K in keyof T]: T[K] extends Date ? string : T[K] extends Date | null ? string | null : T[K];
+};
+type WRepo = Wire<Repo>;
+type WItem = Wire<Item>;
+type WAnalysis = Wire<Analysis>;
+type WDraft = Wire<Draft>;
+type WNote = Wire<Note>;
+
+export interface CliOptions {
+  version: string;
+  control?: DaemonControl;
+}
+
+const ITEM_STATUSES = [
+  'backlog',
+  'new',
+  'triaged',
+  'analyzed',
+  'approved',
+  'implementing',
+  'done',
+  'ignored',
+];
+/** What `inbox` shows by default: things that need a look. */
+const INBOX_STATUSES = new Set(['new', 'triaged', 'analyzed', 'approved', 'implementing']);
+
+const int = (v: string) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new InvalidArgumentError('Expected a positive integer.');
+  return n;
+};
+const csv = (v: string) =>
+  v
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/**
+ * Build the `opencode` command tree. Every command is a thin RPC call to the daemon (which is
+ * started on demand); output goes through `io` so tests can drive the CLI in-process.
+ */
+export function buildProgram(io: Io, opts: CliOptions): { program: Command; done: () => void } {
+  const s: Styles = styles(io.isTTY && !io.env.NO_COLOR);
+  const control = opts.control ?? new DaemonControl({ client: `cli/${opts.version}`, env: io.env });
+  let client: RpcClient | null = null;
+  const rpc = async <T = unknown>(method: string, params?: unknown): Promise<T> => {
+    client ??= await control.connect({
+      autostart: true,
+      onStart: () => io.err(s.dim('Starting the openCODE daemon…')),
+    });
+    return client.call<T>(method, params);
+  };
+  const out = (text = '') => io.out(text);
+  const json = (v: unknown) => out(JSON.stringify(v, null, 2));
+
+  // ------------------------------------------------------------ ref resolution
+
+  const repoByRef = async (ref: string): Promise<WRepo> => {
+    const r = parseRepoRef(ref);
+    const repo = await rpc<WRepo | null>('repos.find', r);
+    if (!repo)
+      throw new UsageError(`${formatRef(r)} is not watched. Add it with \`opencode add ${formatRef(r)}\`.`);
+    return repo;
+  };
+  const itemByRef = async (ref: string): Promise<{ repo: WRepo; item: WItem; ref: ItemRef }> => {
+    const r = parseItemRef(ref);
+    const repo = await repoByRef(`${r.owner}/${r.name}`);
+    const item = await rpc<WItem | null>('items.find', { repoId: repo.id, number: r.number });
+    if (!item) {
+      throw new UsageError(
+        `${formatRef(r)} isn't known yet. Fetch it with \`opencode track ${formatRef(r)}\`.`,
+      );
+    }
+    return { repo, item, ref: r };
+  };
+  const scopeByRef = async (ref: string) => {
+    const r = parseRef(ref);
+    if (isItemRef(r)) {
+      const { repo, item } = await itemByRef(ref);
+      return { repo, item };
+    }
+    return { repo: await repoByRef(ref), item: undefined };
+  };
+
+  // ------------------------------------------------------------ rendering helpers
+
+  const statusColor = (st: string) =>
+    st === 'analyzed'
+      ? s.green(st)
+      : st === 'new'
+        ? s.yellow(st)
+        : st === 'ignored' || st === 'backlog'
+          ? s.dim(st)
+          : st;
+  const itemRows = (items: WItem[], repos: Map<number, WRepo>) =>
+    items.map((i) => {
+      const repo = repos.get(i.repoId);
+      return [
+        s.cyan(`${repo ? `${repo.owner}/${repo.name}` : '?'}#${i.number}`),
+        i.kind === 'pr' ? 'PR' : 'issue',
+        statusColor(i.status) + (i.starred ? ' ★' : ''),
+        truncate(i.title, 70),
+        s.dim(ago(i.ghUpdatedAt)),
+      ];
+    });
+  const confirm = async (question: string, yes: boolean | undefined) => {
+    if (yes) return;
+    if (!io.isTTY) throw new UsageError('Refusing to delete without confirmation; pass --yes.');
+    if (!(await io.confirm(question))) throw new UsageError('Cancelled.');
+  };
+  const showPlanResult = (res: {
+    analysis: WAnalysis;
+    cached: boolean;
+    costUsd: number;
+    drafts?: WDraft[];
+  }) => {
+    out(res.analysis.outputMd ?? JSON.stringify(res.analysis.output, null, 2));
+    out();
+    out(
+      s.dim(
+        res.cached
+          ? 'From cache: $0 (nothing changed since the last run)'
+          : `Claude cost: ${usd(res.costUsd)}`,
+      ),
+    );
+    for (const d of res.drafts ?? [])
+      out(s.dim(`Draft #${d.id} (${d.type}) created; edit with \`opencode draft edit ${d.id}\``));
+  };
+  const running = (what: string) => io.err(s.dim(`${what}… (this can take a few minutes)`));
+
+  // ------------------------------------------------------------ program
+
+  const program = new Command('opencode')
+    .description('Watch GitHub repos and get Claude-drafted plans for new issues and PRs (draft-only).')
+    .version(opts.version)
+    .option('--debug', 'show full error details')
+    .configureOutput({ writeOut: (t) => io.out(t.trimEnd()), writeErr: (t) => io.err(t.trimEnd()) })
+    .exitOverride()
+    .showHelpAfterError();
+
+  // status / daemon
+  program
+    .command('status')
+    .description('daemon, queue and budget status')
+    .option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const st = await rpc<{
+        version: string;
+        pid: number;
+        startedAt: string;
+        queue: { running: number; pending: number; active: string[] };
+        budget: { spentUsd: number; limitUsd: number };
+        repos: number;
+      }>('status');
+      if (o.json) return json(st);
+      out(`${s.bold('openCODE daemon')} ${st.version} · pid ${st.pid} · up since ${ago(st.startedAt)}`);
+      out(`Repos watched: ${st.repos}`);
+      out(
+        `Queue: ${st.queue.running} running, ${st.queue.pending} pending${st.queue.active.length ? ` (${st.queue.active.join(', ')})` : ''}`,
+      );
+      out(`Claude spend today: ${usd(st.budget.spentUsd)} of ${usd(st.budget.limitUsd)}`);
+    });
+
+  const daemon = program.command('daemon').description('manage the background daemon');
+  daemon
+    .command('start')
+    .description('start the daemon in the background')
+    .action(async () => {
+      const r = await control.start();
+      out(r.alreadyRunning ? `Already running (pid ${r.pid}).` : `Started (pid ${r.pid}).`);
+    });
+  daemon
+    .command('stop')
+    .description('stop the daemon (running analyses finish first)')
+    .action(async () => {
+      out((await control.stop()) ? 'Stopped.' : 'Not running.');
+    });
+  daemon
+    .command('restart')
+    .description('restart the daemon (e.g. after upgrading openCODE)')
+    .action(async () => {
+      await control.stop();
+      out(`Started (pid ${(await control.start()).pid}).`);
+    });
+  daemon
+    .command('status')
+    .description('is the daemon running?')
+    .action(async () => {
+      const p = await control.probe();
+      out(
+        p ? `Running (pid ${p.pid}, version ${p.version}, protocol v${PROTOCOL_VERSION}).` : 'Not running.',
+      );
+    });
+  daemon
+    .command('logs')
+    .description('show the end of the daemon log')
+    .option('-n, --lines <n>', 'number of lines', int, 40)
+    .action((o: { lines: number }) => {
+      out(control.tail(control.logFile, o.lines) || s.dim(`(no log yet at ${control.logFile})`));
+    });
+
+  // repos
+  program
+    .command('add <repo>')
+    .description('watch a repository (owner/name or URL); existing open items become backlog')
+    .option('--labels <labels>', 'only items with one of these labels (comma-separated)', csv)
+    .option('--lazy', 'plan only when you open an item (triage still runs)')
+    .action(async (ref: string, o: { labels?: string[]; lazy?: boolean }) => {
+      const r = parseRepoRef(ref);
+      const repo = await rpc<WRepo>('repos.add', {
+        ...r,
+        ...(o.labels ? { filters: { labels: o.labels } } : {}),
+        ...(o.lazy ? { settings: { lazy: true } } : {}),
+      });
+      out(
+        `Watching ${s.bold(`${repo.owner}/${repo.name}`)}. The first poll is running; open items land in the backlog (not analysed automatically).`,
+      );
+    });
+  program
+    .command('remove <repo>')
+    .alias('rm')
+    .description('stop watching a repository and delete its data')
+    .option('--purge', 'also delete the local git mirror')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { purge?: boolean; yes?: boolean }) => {
+      const repo = await repoByRef(ref);
+      await confirm(`Remove ${repo.owner}/${repo.name} and all its items, plans, drafts and notes?`, o.yes);
+      await rpc('repos.remove', { id: repo.id, purge: o.purge ?? false });
+      out(`Removed ${repo.owner}/${repo.name}.`);
+    });
+  program
+    .command('repos')
+    .description('list watched repositories')
+    .option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const repos = await rpc<WRepo[]>('repos.list');
+      if (o.json) return json(repos);
+      if (!repos.length) return out('No repositories yet. Add one with `opencode add owner/name`.');
+      out(
+        table(
+          repos.map((r) => [
+            s.bold(`${r.owner}/${r.name}`),
+            r.settings.paused ? s.yellow('paused') : 'active',
+            r.settings.lazy ? 'lazy' : '',
+            r.filters.labels?.length ? `labels: ${r.filters.labels.join(',')}` : '',
+            s.dim(`polled ${ago(r.lastPolledAt)}`),
+          ]),
+        ),
+      );
+    });
+  program
+    .command('repo')
+    .description('change per-repo settings')
+    .command('set <repo>')
+    .description('update settings for one repository')
+    .option('--poll <seconds>', 'poll interval (≥ 60)', int)
+    .option('--lazy', 'plan only on demand')
+    .option('--no-lazy', 'plan relevant items automatically')
+    .option('--pause', 'stop polling')
+    .option('--resume', 'resume polling')
+    .option('--labels <labels>', 'label filter (comma-separated)', csv)
+    .option('--clear-labels', 'remove the label filter')
+    .addOption(new Option('--model-triage <model>'))
+    .addOption(new Option('--model-plan <model>'))
+    .addOption(new Option('--model-deep <model>'))
+    .action(async (ref: string, o: Record<string, unknown>) => {
+      const repo = await repoByRef(ref);
+      const settings: Record<string, unknown> = {};
+      if (o.poll !== undefined) settings.pollIntervalSec = o.poll;
+      if (o.lazy !== undefined) settings.lazy = o.lazy;
+      if (o.pause) settings.paused = true;
+      if (o.resume) settings.paused = null;
+      const models: Record<string, unknown> = {};
+      if (o.modelTriage) models.triage = o.modelTriage;
+      if (o.modelPlan) models.plan = o.modelPlan;
+      if (o.modelDeep) models.deep = o.modelDeep;
+      if (Object.keys(models).length) settings.models = models;
+      const filters: Record<string, unknown> = {};
+      if (o.labels) filters.labels = o.labels;
+      if (o.clearLabels) filters.labels = null;
+      if (!Object.keys(settings).length && !Object.keys(filters).length)
+        throw new UsageError('Nothing to change.');
+      await rpc('repos.update', { id: repo.id, patch: { settings, filters } });
+      out(`Updated ${repo.owner}/${repo.name}.`);
+    });
+  program
+    .command('poll [repo]')
+    .description('poll now (one repo, or all)')
+    .action(async (ref?: string) => {
+      const repos = ref ? [await repoByRef(ref)] : await rpc<WRepo[]>('repos.list');
+      for (const r of repos) {
+        const res = await rpc<{ status: string; imported: number; queued: number }>('repos.poll', {
+          id: r.id,
+        });
+        out(
+          `${r.owner}/${r.name}: ${res.status === 'not-modified' ? 'no changes' : `${res.imported} new/updated, ${res.queued} queued for analysis`}`,
+        );
+      }
+    });
+
+  // items
+  const listCmd = (name: string, description: string, defaultStatuses: Set<string> | null) =>
+    program
+      .command(`${name} [repo]`)
+      .description(description)
+      .addOption(new Option('--status <status>', 'only this status').choices(ITEM_STATUSES))
+      .addOption(new Option('--kind <kind>').choices(['issue', 'pr']))
+      .option('--starred', 'only starred items')
+      .option('--unseen', 'only items you have not opened')
+      .option('--limit <n>', 'maximum rows', int, 50)
+      .option('--json')
+      .action(
+        async (
+          ref: string | undefined,
+          o: {
+            status?: string;
+            kind?: string;
+            starred?: boolean;
+            unseen?: boolean;
+            limit: number;
+            json?: boolean;
+          },
+        ) => {
+          const repos = new Map((await rpc<WRepo[]>('repos.list')).map((r) => [r.id, r]));
+          const repoId = ref ? (await repoByRef(ref)).id : undefined;
+          // Filter by status on the server so newer items of other statuses can't crowd these out.
+          const status = o.status ?? (defaultStatuses ? [...defaultStatuses] : undefined);
+          const items = await rpc<WItem[]>('items.list', {
+            ...(repoId ? { repoId } : {}),
+            ...(status ? { status } : {}),
+            ...(o.kind ? { kind: o.kind } : {}),
+            ...(o.starred ? { starred: true } : {}),
+            ...(o.unseen ? { unseen: true } : {}),
+            limit: o.limit,
+          });
+          if (o.json) return json(items);
+          if (!items.length) return out(s.dim('Nothing here.'));
+          out(table(itemRows(items, repos)));
+        },
+      );
+  listCmd('inbox', 'items that need a look (new, triaged, analysed, in progress)', INBOX_STATUSES);
+  listCmd('backlog', 'items that were already open when the repo was added', new Set(['backlog']));
+  listCmd('items', 'all items, any status', null);
+
+  program
+    .command('show <item>')
+    .description('item details: triage, latest plan, drafts and notes')
+    .option('--json')
+    .action(async (ref: string, o: { json?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      const d = await rpc<{
+        item: WItem;
+        repo: WRepo;
+        analyses: WAnalysis[];
+        drafts: WDraft[];
+        notes: WNote[];
+      }>('items.get', { id: item.id });
+      if (!d.item.seen) await rpc('items.update', { id: item.id, patch: { seen: true } });
+      if (o.json) return json(d);
+      const triage = d.analyses.find((a) => a.stage === 'triage');
+      const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+      out(s.bold(`${d.repo.owner}/${d.repo.name}#${d.item.number}: ${d.item.title}`));
+      out(
+        s.dim(
+          `${d.item.kind === 'pr' ? 'Pull request' : 'Issue'} · ${d.item.state} · ${d.item.status} · ${d.item.htmlUrl ?? ''}`,
+        ),
+      );
+      if (triage) {
+        const t = triage.output as {
+          category: string;
+          difficulty: string;
+          relevant: boolean;
+          summary: string;
+        };
+        out();
+        out(
+          `${s.bold('Triage')} (${t.category}, ${t.difficulty}${t.relevant ? '' : ', not relevant'}): ${t.summary}`,
+        );
+      }
+      out();
+      if (plan) out(plan.outputMd ?? '');
+      else out(s.dim(`No plan yet. Run \`opencode plan ${formatRef(parseItemRef(ref))}\`.`));
+      const open = d.drafts.filter((x) => x.status === 'draft');
+      if (open.length) {
+        out();
+        out(s.bold('Drafts'));
+        for (const x of open)
+          out(`  #${x.id} ${x.type}${x.userEdited ? ' (edited)' : ''}: ${truncate(x.body, 80)}`);
+      }
+      if (d.notes.length) {
+        out();
+        out(s.bold('Notes'));
+        for (const n of d.notes) out(`  #${n.id} ${n.body}`);
+      }
+    });
+  program
+    .command('track <item>')
+    .description('fetch a specific issue or PR now (e.g. one from the backlog or outside filters)')
+    .action(async (ref: string) => {
+      const r = parseItemRef(ref);
+      const repo = await repoByRef(`${r.owner}/${r.name}`);
+      const item = await rpc<WItem>('items.track', { repoId: repo.id, number: r.number });
+      out(`Tracking ${formatRef(r)}: ${item.title}`);
+    });
+  program
+    .command('set <item>')
+    .description('change an item’s status or star')
+    .addOption(new Option('--status <status>').choices(ITEM_STATUSES))
+    .option('--star')
+    .option('--unstar')
+    .action(async (ref: string, o: { status?: string; star?: boolean; unstar?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      const patch: Record<string, unknown> = {};
+      if (o.status) patch.status = o.status;
+      if (o.star) patch.starred = true;
+      if (o.unstar) patch.starred = false;
+      if (!Object.keys(patch).length) throw new UsageError('Nothing to change.');
+      await rpc('items.update', { id: item.id, patch });
+      out('Updated.');
+    });
+  for (const [name, status] of [
+    ['ignore', 'ignored'],
+    ['done', 'done'],
+  ] as const) {
+    program
+      .command(`${name} <item>`)
+      .description(`mark an item as ${status}`)
+      .action(async (ref: string) => {
+        const { item } = await itemByRef(ref);
+        await rpc('items.update', { id: item.id, patch: { status } });
+        out(`Marked ${status}.`);
+      });
+  }
+
+  // analysis
+  program
+    .command('triage <item>')
+    .description('quick triage (cheap model; cached)')
+    .action(async (ref: string) => {
+      const { item } = await itemByRef(ref);
+      running('Triaging');
+      const r = await rpc<{
+        output: { relevant: boolean; category: string; difficulty: string; summary: string; reason: string };
+        cached: boolean;
+        costUsd: number;
+      }>('analyze.triage', { itemId: item.id });
+      out(
+        `${s.bold(r.output.relevant ? 'Relevant' : 'Not relevant')} · ${r.output.category} · ${r.output.difficulty}`,
+      );
+      out(r.output.summary);
+      out(s.dim(r.output.reason));
+      out(s.dim(r.cached ? 'From cache: $0' : `Claude cost: ${usd(r.costUsd)}`));
+    });
+  program
+    .command('plan <item>')
+    .description('plan of action + draft comment/review (cached; nothing is posted)')
+    .option('--deep', 'use the deep model tier (Opus by default; costs more)')
+    .option('--edit', 'edit the latest plan in $EDITOR instead (your version is kept)')
+    .action(async (ref: string, o: { deep?: boolean; edit?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      if (o.edit) {
+        const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
+        const latest = analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+        if (!latest?.outputMd) throw new UsageError('No plan to edit yet.');
+        const edited = await io.edit(latest.outputMd, `plan-${item.number}.md`);
+        if (edited === latest.outputMd) return out('No changes.');
+        await rpc('analyses.update', { id: latest.id, outputMd: edited });
+        return out('Saved your plan. Automatic re-plans will keep it; `opencode refine` builds on it.');
+      }
+      running(o.deep ? 'Planning with the deep model' : 'Planning');
+      showPlanResult(await rpc('analyze.plan', { itemId: item.id, tier: o.deep ? 'deep' : 'plan' }));
+    });
+  program
+    .command('refine <item> <message...>')
+    .description('revise the latest plan with your instructions (resumes the same Claude session)')
+    .action(async (ref: string, message: string[]) => {
+      const { item } = await itemByRef(ref);
+      running('Refining');
+      showPlanResult(await rpc('analyze.refine', { itemId: item.id, message: message.join(' ') }));
+    });
+  program
+    .command('process <item>')
+    .description('run the automatic pipeline now (filters → triage → plan if relevant)')
+    .action(async (ref: string) => {
+      const { item } = await itemByRef(ref);
+      running('Processing');
+      const r = await rpc<{ action: string; reason?: string; planHeld?: string }>('analyze.process', {
+        itemId: item.id,
+      });
+      out(
+        r.action === 'filtered'
+          ? `Skipped: ${r.reason}`
+          : r.planHeld
+            ? `Triaged; ${r.planHeld}`
+            : `Done: ${r.action}.`,
+      );
+    });
+  program
+    .command('history <item>')
+    .description('all stored analyses of an item, with model and cost')
+    .option('--json')
+    .action(async (ref: string, o: { json?: boolean }) => {
+      const { item } = await itemByRef(ref);
+      const list = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
+      if (o.json) return json(list);
+      if (!list.length) return out(s.dim('No analyses yet.'));
+      out(
+        table(
+          list.map((a) => [
+            `#${a.id}`,
+            a.stage,
+            a.model ?? '',
+            usd(a.costUsd),
+            a.userEdited ? 'edited' : '',
+            s.dim(ago(a.createdAt)),
+          ]),
+          ['id', 'stage', 'model', 'cost', '', 'when'],
+        ),
+      );
+    });
+  program
+    .command('cache')
+    .description('manage cached analyses')
+    .command('clear <ref>')
+    .description('forget cached analyses of an item or a whole repo (forces fresh runs)')
+    .option('--include-edited', 'also delete plans you edited')
+    .action(async (ref: string, o: { includeEdited?: boolean }) => {
+      const { repo, item } = await scopeByRef(ref);
+      const r = await rpc<{ deleted: number }>(
+        'cache.clear',
+        item
+          ? { itemId: item.id, includeUserEdited: o.includeEdited }
+          : { repoId: repo.id, includeUserEdited: o.includeEdited },
+      );
+      out(`Deleted ${r.deleted} cached analys${r.deleted === 1 ? 'is' : 'es'}.`);
+    });
+
+  // drafts
+  program
+    .command('drafts [item]')
+    .description('list drafts (comments/reviews waiting for your approval)')
+    .addOption(new Option('--status <status>').choices(['draft', 'posted', 'discarded']).default('draft'))
+    .option('--json')
+    .action(async (ref: string | undefined, o: { status: string; json?: boolean }) => {
+      const itemId = ref ? (await itemByRef(ref)).item.id : undefined;
+      const list = await rpc<WDraft[]>('drafts.list', { ...(itemId ? { itemId } : {}), status: o.status });
+      if (o.json) return json(list);
+      if (!list.length) return out(s.dim('No drafts.'));
+      out(table(list.map((d) => [`#${d.id}`, d.type, d.userEdited ? 'edited' : '', truncate(d.body, 80)])));
+    });
+  const draft = program.command('draft').description('view or change one draft');
+  draft
+    .command('show')
+    .argument('<id>', 'draft id', int)
+    .action(async (id: number) => {
+      const d = await rpc<WDraft>('drafts.get', { id });
+      out(s.dim(`Draft #${d.id} · ${d.type} · ${d.status}${d.userEdited ? ' · edited' : ''}`));
+      out(d.body);
+    });
+  draft
+    .command('edit')
+    .argument('<id>', 'draft id', int)
+    .description('edit in $EDITOR (or pass --body); your text is what will be posted')
+    .option('--body <text>')
+    .action(async (id: number, o: { body?: string }) => {
+      const d = await rpc<WDraft>('drafts.get', { id });
+      const body = o.body ?? (await io.edit(d.body, `draft-${d.id}.md`));
+      if (!body.trim())
+        throw new UsageError('A draft cannot be empty; use `opencode draft discard` to drop it.');
+      if (body === d.body) return out('No changes.');
+      await rpc('drafts.update', { id: d.id, body });
+      out('Saved. Re-plans will not replace your edited draft.');
+    });
+  draft
+    .command('discard')
+    .argument('<id>', 'draft id', int)
+    .action(async (id: number) => {
+      await rpc('drafts.discard', { id });
+      out('Discarded.');
+    });
+  draft
+    .command('rm')
+    .argument('<id>', 'draft id', int)
+    .option('-y, --yes')
+    .action(async (id: number, o: { yes?: boolean }) => {
+      await confirm(`Delete draft #${id}?`, o.yes);
+      await rpc('drafts.delete', { id });
+      out('Deleted.');
+    });
+
+  // notes
+  program
+    .command('notes <ref>')
+    .description('notes for a repo or item (they are added to every Claude prompt)')
+    .action(async (ref: string) => {
+      const { repo, item } = await scopeByRef(ref);
+      const list = await rpc<WNote[]>('notes.list', {
+        repoId: repo.id,
+        ...(item ? { itemId: item.id } : {}),
+      });
+      if (!list.length) return out(s.dim('No notes.'));
+      out(table(list.map((n) => [`#${n.id}`, n.itemId ? 'item' : 'repo', n.body])));
+    });
+  const note = program.command('note').description('add, edit or remove a note');
+  note.command('add <ref> <text...>').action(async (ref: string, text: string[]) => {
+    const { repo, item } = await scopeByRef(ref);
+    const n = await rpc<WNote>('notes.add', {
+      repoId: repo.id,
+      itemId: item?.id ?? null,
+      body: text.join(' '),
+    });
+    out(`Added note #${n.id}.`);
+  });
+  note
+    .command('edit')
+    .argument('<id>', 'note id', int)
+    .argument('<text...>')
+    .action(async (id: number, text: string[]) => {
+      await rpc('notes.update', { id, body: text.join(' ') });
+      out('Updated.');
+    });
+  note
+    .command('rm')
+    .argument('<id>', 'note id', int)
+    .action(async (id: number) => {
+      await rpc('notes.delete', { id });
+      out('Deleted.');
+    });
+
+  // profile
+  const profile = program.command('profile').description('the cached repo profile Claude starts from');
+  profile.command('show <repo>').action(async (ref: string) => {
+    const repo = await repoByRef(ref);
+    const p = await rpc<Wire<RepoProfile> | null>('profile.get', { repoId: repo.id });
+    if (!p)
+      return out(s.dim('No profile yet; it is built on the first plan (or `opencode profile rebuild`).'));
+    out(p.profileMd);
+    out(
+      s.dim(
+        `\nrev ${p.revision} at ${p.commitSha.slice(0, 12)}${p.userEdited ? ' · edited by you' : ''} · ${usd(p.costUsd)}`,
+      ),
+    );
+  });
+  profile.command('edit <repo>').action(async (ref: string) => {
+    const repo = await repoByRef(ref);
+    const p = await rpc<Wire<RepoProfile> | null>('profile.get', { repoId: repo.id });
+    if (!p) throw new UsageError('No profile yet; build one with `opencode profile rebuild`.');
+    const edited = await io.edit(p.profileMd, `${repo.name}-profile.md`);
+    if (edited === p.profileMd) return out('No changes.');
+    await rpc('profile.update', { repoId: repo.id, profileMd: edited });
+    out('Saved. Automatic refreshes will not overwrite your version.');
+  });
+  profile
+    .command('rebuild <repo>')
+    .option('--force', 'replace even a profile you edited')
+    .action(async (ref: string, o: { force?: boolean }) => {
+      const repo = await repoByRef(ref);
+      running('Building the repo profile');
+      const r = await rpc<{ decision: { action: string; reason?: string }; costUsd: number }>(
+        'profile.rebuild',
+        {
+          repoId: repo.id,
+          force: o.force ?? false,
+        },
+      );
+      out(`${r.decision.action}${r.decision.reason ? `: ${r.decision.reason}` : ''} (${usd(r.costUsd)})`);
+    });
+  profile
+    .command('rm <repo>')
+    .option('-y, --yes')
+    .action(async (ref: string, o: { yes?: boolean }) => {
+      const repo = await repoByRef(ref);
+      await confirm(`Delete the profile of ${repo.owner}/${repo.name}?`, o.yes);
+      await rpc('profile.delete', { repoId: repo.id });
+      out('Deleted.');
+    });
+
+  // cost / config / db
+  program
+    .command('cost')
+    .description('Claude spend and budget')
+    .action(async () => {
+      const c = await rpc<{
+        today: number;
+        last7Days: number;
+        budget: { limitUsd: number; remainingUsd: number };
+      }>('cost.summary');
+      out(`Today: ${usd(c.today)} of ${usd(c.budget.limitUsd)} (${usd(c.budget.remainingUsd)} left)`);
+      out(`Last 7 days: ${usd(c.last7Days)}`);
+    });
+  const config = program.command('config').description('global settings (~/.opencode/config.json)');
+  config.command('get [key]').action(async (key?: string) => {
+    let v: unknown = await rpc('config.get');
+    for (const k of key ? key.split('.') : []) v = (v as Record<string, unknown> | undefined)?.[k];
+    if (v === undefined) throw new UsageError(`Unknown setting: ${key}`);
+    out(typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v));
+  });
+  config
+    .command('set <key> <value>')
+    .description('e.g. `budget.dailyUsd 10`, `analysis.lazy true`, `models.plan sonnet`')
+    .action(async (key: string, raw: string) => {
+      let value: unknown = raw;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        // plain string
+      }
+      const patch: Record<string, unknown> = {};
+      const keys = key.split('.');
+      let cur = patch;
+      keys.forEach((k, i) => {
+        if (i === keys.length - 1) cur[k] = value;
+        else cur = (cur[k] = {}) as Record<string, unknown>;
+      });
+      await rpc('config.update', { patch });
+      out(`Set ${key} = ${JSON.stringify(value)}`);
+    });
+  const db = program.command('db').description('raw access to the database');
+  db.command('path').action(() => out(control.paths.db));
+  db.command('export')
+    .description('write a JSON backup (stdout, or --out)')
+    .option('--repo <repo...>', 'only these repositories')
+    .option('-o, --out <file>')
+    .action(async (o: { repo?: string[]; out?: string }) => {
+      const repoIds = o.repo
+        ? await Promise.all(o.repo.map(async (r) => (await repoByRef(r)).id))
+        : undefined;
+      const data = JSON.stringify(await rpc('db.export', repoIds ? { repoIds } : {}), null, 2);
+      if (o.out) {
+        writeFileSync(o.out, `${data}\n`, { mode: 0o600 });
+        io.err(`Wrote ${o.out}`);
+      } else out(data);
+    });
+  db.command('import <file>')
+    .description('restore a JSON backup (all or nothing)')
+    .addOption(
+      new Option('--on-conflict <policy>', 'when a repo exists')
+        .choices(['fail', 'skip', 'replace'])
+        .default('fail'),
+    )
+    .action(async (file: string, o: { onConflict: string }) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(readFileSync(file, 'utf8'));
+      } catch (err) {
+        throw new UsageError(`Cannot read ${file}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const r = await rpc<{ inserted: Record<string, number>; skipped: string[]; replaced: string[] }>(
+        'db.import',
+        {
+          data,
+          onConflict: o.onConflict,
+        },
+      );
+      out(
+        `Imported: ${Object.entries(r.inserted)
+          .map(([k, v]) => `${v} ${k}`)
+          .join(', ')}`,
+      );
+      if (r.skipped.length) out(`Skipped (already present): ${r.skipped.join(', ')}`);
+      if (r.replaced.length) out(`Replaced: ${r.replaced.join(', ')}`);
+    });
+
+  return {
+    program,
+    done: () => {
+      client?.close();
+      client = null;
+    },
+  };
+}
+
+/** Run the CLI; returns the process exit code. */
+export async function runCli(argv: string[], io: Io, opts: CliOptions): Promise<number> {
+  const { program, done } = buildProgram(io, opts);
+  try {
+    await program.parseAsync(argv, { from: 'user' });
+    return 0;
+  } catch (err) {
+    // commander already printed help/version/usage errors
+    const ce = err as { code?: string; exitCode?: number };
+    if (typeof ce.code === 'string' && ce.code.startsWith('commander.')) return ce.exitCode ?? 1;
+    io.err(describeError(err, argv.includes('--debug')));
+    return 1;
+  } finally {
+    done();
+  }
+}
