@@ -7,14 +7,14 @@
 
 **Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
 
-> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, approved plans can be implemented in a local worktree, and an approved implementation can be opened as a PR. Packaging is next; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#build-order).
+> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, approved plans can be implemented in a local worktree, and an approved implementation can be opened as a PR. openCODE isn't published to npm or the Marketplace yet: install it from a checkout ([Install](#install)).
 
 ## What it does
 
 - **Tracks** issues and PRs on the repositories you choose (ETag-efficient polling, with filters for labels, bots and keywords).
 - **Alerts** you through VS Code notifications, or OS notifications when VS Code is closed.
 - **Analyses** each item with the Claude Code CLI against a local mirror of the repo: summary, root-cause hypothesis, affected files, a step-by-step plan, risks, a test plan, and a draft comment or review.
-- **Draft-only.** Nothing is posted and no code is written until you approve it. Approved implementations run in an isolated git worktree, and you open the PR yourself.
+- **Draft-only.** Nothing is posted and no code is written until you approve it. Approved implementations run in an isolated git worktree, and a PR is opened only when you approve that too.
 - **Saves credits** with a persistent per-repo store. A repo "profile" is built once and refreshed incrementally. Analyses are cached by content hash. Follow-ups resume the Claude session. Model tiers (Haiku → Sonnet → Opus) and a daily budget cap keep spending down.
 - **Lets you own the data.** You get full CRUD over repos, profiles, items, analyses, drafts and notes from both the VS Code extension and the CLI, plus JSON export and import.
 
@@ -25,16 +25,34 @@
 - [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in (`claude`)
 - VS Code 1.95+ (for the extension)
 
-## Quick start (development)
+## Install
+
+From a checkout (Node 24):
 
 ```bash
-git clone git@github.com:kanavgoyal898/openCODE.git
+git clone https://github.com/kanavgoyal898/openCODE.git
 cd openCODE
 npm ci
-npm run check       # lint + format check + build + tests
+npm run package                          # builds everything and writes opencode-<version>.vsix
+npm install -g ./packages/cli            # puts `opencode` on your PATH (linked to this checkout)
+code --install-extension opencode-*.vsix # the VS Code extension
+opencode daemon install                  # optional: start the daemon at login
 ```
 
-To put the `opencode` command on your PATH from a checkout, run `npm run build && npm link -w @opencode/cli`.
+Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar.
+
+- **The daemon** starts on demand whenever the CLI or the extension needs it. `opencode daemon install` instead runs it at login: launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux. It restarts the daemon if it crashes, but `opencode daemon stop` still stops it. The service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move, and remove the service with `opencode daemon uninstall`. Tokens are never written into the service file; the daemon asks `gh` at runtime.
+- **Upgrading:** `git pull && npm ci && npm run package`, reinstall the `.vsix`, then `opencode daemon restart`. With the service installed, `daemon start` and `daemon restart` go through launchd/systemd, so the daemon stays supervised.
+- **Data** lives in `~/.opencode` (set `OPENCODE_HOME` to move it, and the extension's `opencode.home` to match).
+
+## Development
+
+```bash
+npm ci
+npm run check       # lint + format check + build + tests (what CI runs)
+```
+
+To try the extension without installing it, open the repo in VS Code and press **F5**.
 
 ## Using the CLI
 
@@ -71,7 +89,7 @@ To post a draft, run `opencode draft post <id>`. It prints the text and the targ
 
 ## Using the VS Code extension
 
-To try it from a checkout, open the repo in VS Code and press **F5**. This builds everything and opens an Extension Development Host. The extension needs the `opencode` CLI (see above) to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
+Install the `.vsix` (see [Install](#install)), or press **F5** in a checkout to run it in an Extension Development Host. The extension needs the `opencode` CLI to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
 
 - **openCODE sidebar** (eye icon). It lists watched repos and their active issues and PRs, with each repo's **Backlog** and **Done & ignored** groups collapsed underneath. Right-click an item to **Plan**, **Refine**, **Triage**, **Implement…** (then **Show Implementation** for its diff or worktree), open its draft, star it, ignore it or mark it done. Right-click a repo to poll, pause, edit or rebuild its profile, or remove it.
 - **Plans, drafts and profiles open as normal editors** (`opencode:` documents). Saving writes your version back to the database as a user edit, which later runs never overwrite. Draft editors have **Approve & Post…** and **Discard** CodeLenses. Posting asks you to confirm the exact text and the target issue or PR first.

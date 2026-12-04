@@ -325,4 +325,4 @@ PR items are out of scope here: their implementation builds on the PR's own bran
    7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, VS Code **Approve & Post**).
    7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, VS Code **Implement…**).
    7c. ✅ Open a PR (`pr.open`, `opencode pr`, VS Code **Open Pull Request…**).
-8. README with setup instructions and `vsce package` for a local `.vsix` install.
+8. ✅ Packaging: `npm run package` builds a local `.vsix` (staged with an unscoped manifest, since vsce rejects workspace names; CI runs a `vsce ls` dry run), and `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.

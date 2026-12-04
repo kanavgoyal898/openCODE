@@ -17,7 +17,7 @@ import { DaemonService, mapError, RpcServer } from '@opencode/daemon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
-import { runCli } from './program.js';
+import { runCli, type CliOptions } from './program.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
@@ -173,7 +173,7 @@ afterEach(async () => {
   h.close();
 });
 
-async function cli(args: string, over: Partial<Io> = {}) {
+async function cli(args: string, over: Partial<Io> = {}, extra: Partial<CliOptions> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = {
@@ -186,7 +186,7 @@ async function cli(args: string, over: Partial<Io> = {}) {
     ...over,
   };
   const argv = args.match(/"[^"]*"|\S+/g)!.map((a) => a.replace(/^"|"$/g, ''));
-  const code = await runCli(argv, io, { version: '9.9.9', control });
+  const code = await runCli(argv, io, { version: '9.9.9', control, ...extra });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 const settle = async () => {
@@ -316,6 +316,47 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await settle();
     await cli('set octo/repo#1 --status new');
     expect((await cli('inbox --limit 1')).out).toMatch(/octo\/repo#1\s+issue\s+new/);
+  });
+
+  it('daemon install writes a service file with this PATH and no tokens', async () => {
+    const homedir = join(base, 'userhome');
+    const exec = vi.fn(async () => '');
+    const argv = ['daemon', 'install'];
+    const out: string[] = [];
+    const io: Io = {
+      out: (t) => out.push(t),
+      err: () => {},
+      env: { PATH: '/x/bin:/usr/bin', GITHUB_TOKEN: 'secret-token' },
+      isTTY: false,
+      confirm: async () => false,
+      edit: async (t) => t,
+    };
+    // A control with no daemon running: the test daemon lives in this process.
+    const idle = new DaemonControl({ client: 'cli/test', paths: opencodePaths(join(base, 'idle')) });
+    const code = await runCli(argv, io, {
+      version: '9.9.9',
+      control: idle,
+      serviceHost: { platform: 'linux', homedir, uid: 1, exec },
+    });
+    expect(code).toBe(0);
+    const unit = readFileSync(join(homedir, '.config/systemd/user/opencode-daemon.service'), 'utf8');
+    expect(unit).toContain('PATH=/x/bin:/usr/bin');
+    expect(unit).not.toContain('secret-token');
+    expect(out.join('\n')).toMatch(/Installed .*opencode-daemon\.service/);
+  });
+
+  it('daemon install refuses an unsupported platform without stopping the daemon', async () => {
+    const stop = vi.spyOn(control, 'stop');
+    const exec = vi.fn(async () => '');
+    const r = await cli(
+      'daemon install',
+      {},
+      { serviceHost: { platform: 'win32', homedir: base, uid: 0, exec } },
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/opencode daemon start/);
+    expect(stop).not.toHaveBeenCalled();
+    stop.mockRestore();
   });
 
   it('gives actionable errors', async () => {

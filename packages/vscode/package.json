@@ -55,13 +55,13 @@
       },
       {
         "command": "opencode.addRepo",
-        "title": "Add Repository\u2026",
+        "title": "Add Repository…",
         "category": "openCODE",
         "icon": "$(add)"
       },
       {
         "command": "opencode.removeRepo",
-        "title": "Remove Repository\u2026",
+        "title": "Remove Repository…",
         "category": "openCODE",
         "icon": "$(trash)"
       },
@@ -107,13 +107,13 @@
       },
       {
         "command": "opencode.refine",
-        "title": "Refine Plan\u2026",
+        "title": "Refine Plan…",
         "category": "openCODE",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.implement",
-        "title": "Implement (edits code in a worktree)\u2026",
+        "title": "Implement (edits code in a worktree)…",
         "category": "openCODE",
         "icon": "$(tools)"
       },
@@ -124,13 +124,13 @@
       },
       {
         "command": "opencode.openPr",
-        "title": "Open Pull Request\u2026",
+        "title": "Open Pull Request…",
         "category": "openCODE",
         "icon": "$(git-pull-request)"
       },
       {
         "command": "opencode.discardImplementation",
-        "title": "Discard Implementation\u2026",
+        "title": "Discard Implementation…",
         "category": "openCODE"
       },
       {
@@ -371,13 +371,16 @@
     }
   },
   "scripts": {
-    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=bundle/extension.cjs --sourcemap"
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=bundle/extension.cjs --sourcemap",
+    "package": "node scripts/package.mjs",
+    "package:check": "node scripts/package.mjs --dry-run"
   },
   "dependencies": {
     "@opencode/core": "0.0.0"
   },
   "devDependencies": {
     "@types/vscode": "~1.95.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2"
   }
 }
