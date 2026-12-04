@@ -5,6 +5,7 @@ import { ZodError, z } from 'zod';
 const CODES: Record<string, number> = {
   NotFoundError: RpcErrorCode.NotFound,
   ConflictError: RpcErrorCode.Conflict,
+  PostBlockedError: RpcErrorCode.Conflict,
   ProfileConflictError: RpcErrorCode.Conflict,
   BudgetExceededError: RpcErrorCode.BudgetExceeded,
   // Failures the user can act on: show the message as-is.
@@ -17,6 +18,7 @@ const CODES: Record<string, number> = {
   ClaudeCliError: RpcErrorCode.Failed,
   ClaudeRunError: RpcErrorCode.Failed,
   CommandError: RpcErrorCode.Failed,
+  PostError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

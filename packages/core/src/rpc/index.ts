@@ -2,5 +2,6 @@
 // the VS Code extension can bundle it. A test enforces this.
 export * from './protocol.js';
 export * from './client.js';
+export * from './drafts.js';
 export { opencodeHome, opencodePaths, type OpencodePaths } from '../paths.js';
 export { VERSION_STRING as VERSION } from '../version.js';

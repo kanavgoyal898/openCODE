@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { opencodePaths, RpcError, VERSION } from '@opencode/core/rpc';
+import { draftBodyHash, opencodePaths, RpcError, showDeceptiveChars, VERSION } from '@opencode/core/rpc';
 import * as vscode from 'vscode';
 import { Connection, type ConnectionState } from './connection.js';
 import { DocNotFoundError, readDoc, writeDoc, type Rpc } from './docs.js';
@@ -341,6 +341,63 @@ export function activate(context: vscode.ExtensionContext): void {
       });
     }
   });
+  // The approval action: the only way the extension writes to GitHub (AGENTS.md §6.1).
+  run('opencode.postDraft', async (draftId?: number, uriText?: string) => {
+    if (typeof draftId !== 'number') return;
+    const doc = uriText
+      ? vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriText)
+      : undefined;
+    if (doc?.isDirty) {
+      const save = await vscode.window.showWarningMessage(
+        'This draft has unsaved changes. Save them and continue?',
+        { modal: true },
+        'Save',
+      );
+      if (save !== 'Save' || !(await doc.save())) return;
+    }
+    const d = await rpc<Draft & { itemId: number }>('drafts.get', { id: draftId });
+    if (d.status !== 'draft') throw new Error(`Draft #${d.id} is already ${d.status}`);
+    if (d.type === 'pr')
+      throw new Error(`Draft #${d.id} is a pull request description; it is used when opening a PR`);
+    const { item, repo } = await rpc<{ item: WireItem; repo: WireRepo }>('items.get', { id: d.itemId });
+    const ref = `${repo.owner}/${repo.name}#${item.number}`;
+    const what = d.type === 'review' ? 'review' : 'comment';
+    const ok = await vscode.window.showWarningMessage(
+      `Post this ${what} publicly to ${ref} on GitHub?`,
+      // The full text, with any control characters made visible: approve exactly what is posted.
+      { modal: true, detail: showDeceptiveChars(d.body) },
+      'Post',
+    );
+    if (ok !== 'Post') return;
+    // The hash pins the text just shown: if the draft changed meanwhile, nothing is posted.
+    const post = (force: boolean) =>
+      progress(`openCODE: posting to ${ref}…`, () =>
+        rpc<{ url: string }>('drafts.post', { id: d.id, bodyHash: draftBodyHash(d.body), force }),
+      );
+    let r: { url: string };
+    try {
+      r = await post(false);
+    } catch (err) {
+      if (!(err instanceof RpcError && err.data?.type === 'PostBlockedError')) throw err;
+      const choice = await vscode.window.showWarningMessage(
+        'An earlier attempt to post here did not finish, so it may already be on GitHub.',
+        { modal: true, detail: `${err.message}\n\nCheck the item on GitHub first.` },
+        'Open on GitHub',
+        'I checked: Post Anyway',
+      );
+      if (choice === 'Open on GitHub' && item.htmlUrl)
+        await vscode.env.openExternal(vscode.Uri.parse(item.htmlUrl));
+      if (choice !== 'I checked: Post Anyway') return;
+      r = await post(true);
+    }
+    if (doc) {
+      await vscode.window.showTextDocument(doc);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    }
+    refreshAll();
+    const open = await vscode.window.showInformationMessage(`Posted to ${ref}.`, 'Open on GitHub');
+    if (open) await vscode.env.openExternal(vscode.Uri.parse(r.url));
+  });
   run('opencode.discardDraft', async (draftId?: number, uriText?: string) => {
     if (typeof draftId !== 'number') return;
     const ok = await vscode.window.showWarningMessage(
@@ -583,8 +640,9 @@ class DraftLenses implements vscode.CodeLensProvider {
     const top = new vscode.Range(0, 0, 0, 0);
     return [
       new vscode.CodeLens(top, {
-        title: '$(edit) Draft: edit freely and save; nothing is posted without your approval',
-        command: '',
+        title: '$(cloud-upload) Approve & Post…',
+        command: 'opencode.postDraft',
+        arguments: [t.draftId, doc.uri.toString()],
       }),
       new vscode.CodeLens(top, {
         title: '$(trash) Discard draft',

@@ -1,4 +1,4 @@
-import { and, gte, sum } from 'drizzle-orm';
+import { and, desc, eq, gte, like, sql, sum } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { events } from '../db/schema.js';
 
@@ -9,6 +9,9 @@ export type EventType =
   | 'profile.refreshed'
   | 'profile.user_edited'
   | 'profile.deleted'
+  | 'draft.posting'
+  | 'draft.posted'
+  | 'draft.post_failed'
   | (string & {});
 
 export interface NewEvent {
@@ -42,4 +45,21 @@ export function spendSince(db: Db, since: Date): number {
     .where(and(gte(events.createdAt, since)))
     .get();
   return Number(row?.total ?? 0);
+}
+
+/** The most recent `draft.*` posting event of this kind (comment/review) on an item. */
+export function lastPostEvent(db: Db, itemId: number, kind: string) {
+  return db
+    .select()
+    .from(events)
+    .where(
+      and(
+        like(events.type, 'draft.%'),
+        eq(events.itemId, itemId),
+        sql`json_extract(${events.detail}, '$.kind') = ${kind}`,
+      ),
+    )
+    .orderBy(desc(events.id))
+    .limit(1)
+    .get();
 }

@@ -5,6 +5,20 @@ import { DaemonControlError } from './daemon.js';
 import { UsageError } from './refs.js';
 
 describe('describeError', () => {
+  it('hints at a restart for unknown methods and at --force for blocked posts', () => {
+    expect(describeError(new RpcError(RpcErrorCode.MethodNotFound, 'Method not found: drafts.post'))).toMatch(
+      /opencode daemon restart/,
+    );
+    expect(
+      describeError(
+        new RpcError(RpcErrorCode.Conflict, 'may already be on GitHub', { type: 'PostBlockedError' }),
+      ),
+    ).toMatch(/--force/);
+    expect(describeError(new RpcError(RpcErrorCode.Conflict, 'plain', { type: 'ConflictError' }))).toBe(
+      'plain',
+    );
+  });
+
   it('shows actionable messages without stacks', () => {
     expect(describeError(new UsageError('bad ref'))).toBe('bad ref');
     expect(describeError(new DaemonControlError('exited during startup'))).toBe('exited during startup');

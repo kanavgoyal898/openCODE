@@ -118,6 +118,11 @@
         "icon": "$(note)"
       },
       {
+        "command": "opencode.postDraft",
+        "title": "Approve & Post Draft",
+        "category": "openCODE"
+      },
+      {
         "command": "opencode.discardDraft",
         "title": "Discard Draft",
         "category": "openCODE"
@@ -294,6 +299,10 @@
         },
         {
           "command": "opencode.unstar",
+          "when": "false"
+        },
+        {
+          "command": "opencode.postDraft",
           "when": "false"
         }
       ]

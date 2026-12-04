@@ -277,9 +277,10 @@ describe('review fixes', () => {
     // The user edits while the GitHub post of "v1" is in flight:
     updateDraftBody(h.db, d.id, 'v2');
     expect(() => markDraftPosted(h.db, d.id, 'url', 'v1')).toThrow(/edited while being posted/);
-    // A discard that lands first wins; a late post can't resurrect it.
+    // A discard (or re-plan) that lands mid-post: GitHub has it, so the record says posted.
     discardDraft(h.db, d.id);
-    expect(() => markDraftPosted(h.db, d.id, 'url', 'v2')).toThrow(/discarded/);
+    expect(markDraftPosted(h.db, d.id, 'url', 'v2')).toMatchObject({ status: 'posted', githubUrl: 'url' });
+    expect(() => markDraftPosted(h.db, d.id, 'url2', 'v2')).toThrow(/already posted/);
     expect(() => markDraftPosted(h.db, 12345, 'url', 'x')).toThrow(NotFoundError);
   });
 

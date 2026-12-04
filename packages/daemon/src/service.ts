@@ -51,6 +51,7 @@ import {
   triageItem,
   updateAnalysisByUser,
   updateDraftBody,
+  postDraft,
   updateItem,
   UpdateItemSchema,
   updateNote,
@@ -121,6 +122,8 @@ export class DaemonService {
   private stopping = false;
   /** Repos being removed: no new jobs may start for them. */
   private readonly removing = new Set<number>();
+  /** Drafts with a GitHub post in flight. */
+  private readonly posting = new Set<number>();
   /** Consecutive poll failures per repo, for backoff. */
   private readonly pollFailures = new Map<number, { count: number; at: number }>();
   private readonly log: (line: string) => void;
@@ -503,6 +506,29 @@ export class DaemonService {
         updateDraftBody(db, id, body),
       ),
       'drafts.discard': h(z.object({ id: Id }).strict(), ({ id }) => discardDraft(db, id)),
+      // The approval action: posts the reviewed draft to GitHub (AGENTS.md §6.1). One post per
+      // draft at a time, so a double-click can't post twice.
+      'drafts.post': h(
+        z
+          .object({ id: Id, bodyHash: z.string().regex(/^[0-9a-f]{64}$/), force: z.boolean().default(false) })
+          .strict(),
+        async ({ id, bodyHash, force }) => {
+          if (this.posting.has(id)) throw new ConflictError(`Draft ${id} is already being posted`);
+          this.posting.add(id);
+          try {
+            return await postDraft(db, this.o.request, { draftId: id, bodyHash, force });
+          } finally {
+            this.posting.delete(id);
+            // Refresh clients whatever happened (posted, failed, or posted but not recorded).
+            try {
+              const item = getItem(db, getDraft(db, id).itemId);
+              this.emitter.notify('item.changed', { itemId: item.id, repoId: item.repoId });
+            } catch {
+              // the draft or item is gone: nothing to refresh
+            }
+          }
+        },
+      ),
       'drafts.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteDraft(db, id)),
 
       // ------------------------------------------------------------ notes

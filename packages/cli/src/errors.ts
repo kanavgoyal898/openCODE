@@ -25,6 +25,13 @@ export function describeError(err: unknown, debug = false): string {
   if (err instanceof RpcTimeoutError) return `${err.message}. The daemon may still be working on it.`;
   if (err instanceof RpcError) {
     switch (err.code) {
+      case RpcErrorCode.MethodNotFound:
+        // Adding methods is compatible, so an older daemon passes the handshake but lacks them.
+        return `${err.message}. The daemon may be older than this CLI: run \`opencode daemon restart\`.`;
+      case RpcErrorCode.Conflict:
+        return err.data?.type === 'PostBlockedError'
+          ? `${err.message}\nIf it is not on GitHub, re-run with --force.`
+          : err.message;
       case RpcErrorCode.BudgetExceeded:
         return `${err.message}\nRaise it with \`opencode config set budget.dailyUsd <usd>\` or wait until tomorrow.`;
       case RpcErrorCode.Internal:
