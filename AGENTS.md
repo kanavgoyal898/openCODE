@@ -87,7 +87,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - Validate every external boundary with **zod**: GitHub responses used for logic, Claude output, RPC params, config files, and DB import files.
 - No `any` without a justifying comment. Prefer small pure functions in `core`, and keep I/O at the edges.
 - `packages/vscode` must **not** depend on native modules (better-sqlite3 and the like). It talks to the daemon over RPC only.
-- **DB schema changes:** edit `packages/core/src/db/schema.ts`, then run `npm run db:generate -w @opencode/core -- --name <change>`, and commit the generated SQL plus `drizzle/meta`. **Never edit a migration that has been merged**; add a new one instead. Migrations run automatically in `openDb()`.
+- **DB schema changes:** edit `packages/core/src/db/schema.ts`, then run `npm run db:generate -w @opencode/core -- --name <change>`, and commit the generated SQL plus `drizzle/meta`. **Never edit a migration that has been merged**; add a new one instead. Migrations run automatically in `openDb()`. Also add any new column to the row schemas in `packages/core/src/store/transfer.ts` (a test fails if the export schema and the tables diverge). If the backup shape changes incompatibly, bump `EXPORT_VERSION` and add an `upgrade()` step.
 - All DB access goes through `packages/core/src/store/*`. No ad-hoc SQL in the daemon, CLI or extension.
 - Errors: throw typed errors from `core`. The CLI and extension present them to the user, never as raw stack traces.
 - Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose.
