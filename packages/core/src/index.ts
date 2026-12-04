@@ -1,9 +1,16 @@
-/** Package version, kept in sync by release-please. */
-export const VERSION = '0.0.0'; // x-release-please-version
+import { VERSION_STRING } from './version.js';
+
+/** Package version, kept in sync by release-please (see version.ts). */
+export const VERSION = VERSION_STRING;
 
 export * from './paths.js';
 export * from './config.js';
 export * as schema from './db/schema.js';
+export * from './util/hash.js';
+export * from './github/client.js';
+export * from './github/types.js';
+export * from './github/filters.js';
+export * from './github/poller.js';
 export { openDb, MIGRATIONS_DIR, type Db, type DbHandle } from './db/client.js';
 
 /** Parse an `owner/repo#123` reference. Returns null when the input is malformed. */

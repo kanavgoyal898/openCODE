@@ -23,7 +23,7 @@
         { "type": "json", "path": "packages/daemon/package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "packages/cli/package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "packages/vscode/package.json", "jsonpath": "$.version" },
-        { "type": "generic", "path": "packages/core/src/index.ts" }
+        { "type": "generic", "path": "packages/core/src/version.ts" }
       ]
     }
   }
