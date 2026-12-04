@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from './db/client.js';
 import { events } from './db/schema.js';
-import { assertBudget, budgetStatus, BudgetExceededError, startOfLocalDay } from './budget.js';
+import { BudgetExceededError, BudgetLedger, budgetStatus, reserveBudget, startOfLocalDay } from './budget.js';
 import { recordEvent } from './store/events.js';
 
 let h: DbHandle;
@@ -25,7 +25,7 @@ describe('budget', () => {
       .run();
     expect(budgetStatus(h.db, limits)).toMatchObject({ spentUsd: 0, remainingUsd: 1, nextRunCapUsd: 0.4 });
     recordEvent(h.db, { type: 'claude.run', costUsd: 0.75 });
-    const s = assertBudget(h.db, limits);
+    const s = reserveBudget(h.db, new BudgetLedger(), limits);
     expect(s.remainingUsd).toBeCloseTo(0.25);
     expect(s.nextRunCapUsd).toBeCloseTo(0.25);
   });
@@ -33,7 +33,22 @@ describe('budget', () => {
   it('throws once the daily budget is used up', () => {
     h = openDb(':memory:');
     recordEvent(h.db, { type: 'claude.run', costUsd: 0.995 });
-    expect(() => assertBudget(h.db, limits)).toThrow(BudgetExceededError);
-    expect(() => assertBudget(h.db, limits)).toThrow(/\$0\.99 of \$1\.00|\$1\.00 of \$1\.00/);
+    expect(() => reserveBudget(h.db, new BudgetLedger(), limits)).toThrow(BudgetExceededError);
+    expect(() => reserveBudget(h.db, new BudgetLedger(), limits)).toThrow(/of \$1\.00 spent today/);
+  });
+
+  it('reserves in-flight budget so concurrent runs cannot overshoot the daily cap', () => {
+    h = openDb(':memory:');
+    recordEvent(h.db, { type: 'claude.run', costUsd: 0.75 });
+    const ledger = new BudgetLedger();
+    const a = reserveBudget(h.db, ledger, limits); // gets the remaining 0.25
+    expect(a.nextRunCapUsd).toBeCloseTo(0.25);
+    expect(() => reserveBudget(h.db, ledger, limits)).toThrow(BudgetExceededError); // nothing left
+    // Run A finishes having spent 0.1; its cost is recorded, then the hold is released.
+    recordEvent(h.db, { type: 'claude.run', costUsd: 0.1 });
+    a.release();
+    a.release(); // idempotent
+    expect(ledger.reservedUsd).toBe(0);
+    expect(reserveBudget(h.db, ledger, limits).nextRunCapUsd).toBeCloseTo(0.15);
   });
 });

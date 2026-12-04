@@ -19,6 +19,30 @@ export interface BudgetStatus {
   nextRunCapUsd: number;
 }
 
+/**
+ * Tracks budget granted to runs that are still in flight, so concurrent runs can't each be
+ * granted the same remaining money. One ledger per process: the daemon owns all runs (ADR 0002).
+ */
+export class BudgetLedger {
+  private inFlightUsd = 0;
+  get reservedUsd(): number {
+    return this.inFlightUsd;
+  }
+  /** @internal */
+  add(usd: number): void {
+    this.inFlightUsd += usd;
+  }
+  /** @internal */
+  remove(usd: number): void {
+    this.inFlightUsd = Math.max(0, this.inFlightUsd - usd);
+  }
+}
+
+export interface BudgetReservation extends BudgetStatus {
+  /** Release the hold; call AFTER the run's actual cost has been recorded in `events`. */
+  release(): void;
+}
+
 /** Midnight (local time) of the day containing `now`. */
 export function startOfLocalDay(now: Date = new Date()): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -31,9 +55,10 @@ export function budgetStatus(
   db: Db,
   limits: { dailyUsd: number; perRunUsd: number },
   now: Date = new Date(),
+  ledger?: BudgetLedger,
 ): BudgetStatus {
   const spentUsd = spendSince(db, startOfLocalDay(now));
-  const remainingUsd = Math.max(0, limits.dailyUsd - spentUsd);
+  const remainingUsd = Math.max(0, limits.dailyUsd - spentUsd - (ledger?.reservedUsd ?? 0));
   return {
     spentUsd,
     limitUsd: limits.dailyUsd,
@@ -43,15 +68,26 @@ export function budgetStatus(
 }
 
 /**
- * Throw if today's budget can't fund another run; otherwise return the status. Its
- * `nextRunCapUsd` = min(perRun, remaining) must be passed to the run so it can't overshoot.
+ * Reserve budget for one run: throws BudgetExceededError if today's remaining budget (minus
+ * other in-flight reservations) can't fund a run; otherwise holds `nextRunCapUsd` =
+ * min(perRun, remaining) until `release()`. Pass that cap as the run's `--max-budget-usd`.
  */
-export function assertBudget(
+export function reserveBudget(
   db: Db,
+  ledger: BudgetLedger,
   limits: { dailyUsd: number; perRunUsd: number },
   now: Date = new Date(),
-): BudgetStatus {
-  const s = budgetStatus(db, limits, now);
+): BudgetReservation {
+  const s = budgetStatus(db, limits, now, ledger);
   if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd);
-  return s;
+  ledger.add(s.nextRunCapUsd);
+  let released = false;
+  return {
+    ...s,
+    release: () => {
+      if (released) return;
+      released = true;
+      ledger.remove(s.nextRunCapUsd);
+    },
+  };
 }

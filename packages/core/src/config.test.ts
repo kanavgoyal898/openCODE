@@ -41,6 +41,12 @@ describe('config', () => {
     expect(() => loadConfig(p)).toThrow(/pollIntervalSec/);
   });
 
+  it('rejects a per-run budget too small to run anything', () => {
+    const p = join(tmp(), 'config.json');
+    writeFileSync(p, JSON.stringify({ budget: { perRunUsd: 0.005 } }));
+    expect(() => loadConfig(p)).toThrow(/at least \$0\.01/);
+  });
+
   it('rejects malformed JSON', () => {
     const p = join(tmp(), 'config.json');
     writeFileSync(p, '{ nope');

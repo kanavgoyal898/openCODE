@@ -50,7 +50,7 @@ export const ConfigSchema = z.object({
       /** Hard cap on Claude spend per calendar day (local time). */
       dailyUsd: z.number().positive().default(5),
       /** Passed to `claude --max-budget-usd` for every run. */
-      perRunUsd: z.number().positive().default(1),
+      perRunUsd: z.number().min(0.01, 'perRunUsd must be at least $0.01').default(1),
     })
     .prefault({}),
   analysis: z

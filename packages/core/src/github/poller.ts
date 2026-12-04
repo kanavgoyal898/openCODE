@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { GhIssueSchema, GhPullSchema, normalizeIssue, type NormalizedItem } from './types.js';
+import { GhIssueSchema, GhPullSchema, normalizeIssue, parseGitHub, type NormalizedItem } from './types.js';
 
 /** Minimal slice of Octokit we depend on, so tests can inject a fake. */
 export interface RequestFn {
@@ -72,7 +72,11 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
     if (page === 1 && res.status === 304) return { status: 'not-modified', polledAt };
     if (page === 1) etag = typeof res.headers.etag === 'string' ? res.headers.etag : null;
 
-    const pageItems = z.array(GhIssueSchema).parse(res.data).map(normalizeIssue);
+    const pageItems = parseGitHub(
+      z.array(GhIssueSchema),
+      res.data,
+      `${input.owner}/${input.name} issues`,
+    ).map(normalizeIssue);
     const fresh = cutoff === null ? pageItems : pageItems.filter((i) => i.ghUpdatedAt.getTime() >= cutoff);
     items.push(...fresh);
 
@@ -96,7 +100,7 @@ export async function enrichPullRequest(
     repo: name,
     pull_number: item.number,
   });
-  const pr = GhPullSchema.parse(res.data);
+  const pr = parseGitHub(GhPullSchema, res.data, `${owner}/${name}#${item.number}`);
   return {
     ...item,
     headSha: pr.head.sha,

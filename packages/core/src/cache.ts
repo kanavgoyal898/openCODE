@@ -16,8 +16,8 @@ export interface CacheKeyInput {
     state: string;
     headSha: string | null;
   };
-  /** Comment identity + last edit time; reactions etc. don't affect it. */
-  comments: { id: number; updatedAt: string }[];
+  /** Comment identity (`kind:id`) + last edit time; reactions etc. don't affect it. */
+  comments: { key: string; updatedAt: string }[];
   profile: { commitSha: string; revision: number } | null;
   /** Bodies of the notes injected into the prompt. */
   notes: string[];
@@ -48,7 +48,7 @@ export function computeInputHash(input: CacheKeyInput): string {
     v: PROMPT_VERSION,
     ...input,
     item: { ...input.item, labels: [...input.item.labels].sort() },
-    comments: [...input.comments].sort((a, b) => a.id - b.id),
+    comments: [...input.comments].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
   };
   return sha256(JSON.stringify(canonical(normalized)));
 }
