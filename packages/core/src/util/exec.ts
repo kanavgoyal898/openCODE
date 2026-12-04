@@ -43,7 +43,9 @@ export function run(
         } else resolve(String(stdout));
       },
     );
-    // Always close stdin so commands that read it never hang waiting for input.
+    // Always close stdin so commands that read it never hang waiting for input. If the child
+    // exits without reading it, the write fails with EPIPE; the exit status already tells the story.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input ?? '');
   });
 }

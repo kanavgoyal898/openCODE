@@ -177,6 +177,9 @@ function spawnClaude(
       clearTimeout(timer);
       resolve({ code, stdout, stderr, timedOut });
     });
+    // A child that exits early (auth failure, crash) closes stdin: ignore EPIPE, the exit
+    // code / missing envelope is reported instead of crashing the process.
+    child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
 }

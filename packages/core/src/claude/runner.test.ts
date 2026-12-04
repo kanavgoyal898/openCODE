@@ -22,6 +22,7 @@ const fake = join(dir, 'claude');
 writeFileSync(
   fake,
   `#!/usr/bin/env node
+if (process.env.FAKE_MODE === 'early-exit') process.exit(3); // never reads stdin
 let input = '';
 process.stdin.on('data', (d) => (input += d)).on('end', () => {
   const argv = process.argv.slice(2);
@@ -124,6 +125,15 @@ describe('runClaude', () => {
   it('surfaces CLI-reported errors with their cost', async () => {
     const err = await runClaude({ ...base, env: withMode('error') }).catch((e) => e);
     expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'error_max_budget_usd', costUsd: 0.01 });
+  });
+
+  it('survives a child that exits without reading a large prompt (EPIPE)', async () => {
+    const err = await runClaude({
+      ...base,
+      prompt: 'x'.repeat(1024 * 1024),
+      env: withMode('early-exit'),
+    }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'no_output' });
   });
 
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
