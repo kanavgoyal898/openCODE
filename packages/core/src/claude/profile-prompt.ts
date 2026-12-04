@@ -66,14 +66,25 @@ ${files}${more}
 </changed_files>`;
 }
 
+/**
+ * Inline code span that is safe for any content: the fence is one backtick longer than the
+ * longest backtick run inside, so no escaping is needed (CommonMark code spans are literal).
+ */
+export function codeSpan(text: string): string {
+  const oneLine = text.replace(/\s*\n\s*/g, ' ');
+  const longest = Math.max(0, ...(oneLine.match(/`+/g) ?? []).map((r) => r.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = longest > 0 || oneLine.startsWith(' ') || oneLine.endsWith(' ') ? ' ' : '';
+  return `${fence}${pad}${oneLine}${pad}${fence}`;
+}
+
 /** Render the structured profile as Markdown (the stored, user-editable form). */
 export function renderProfileMd(
   p: ProfileOutput,
   meta: { owner: string; name: string; commitSha: string },
 ): string {
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join('\n') : '_None noted._');
-  const cmd = (label: string, c: string | null) =>
-    `| ${label} | ${c ? `\`${c.replace(/\|/g, '\\|')}\`` : '—'} |`;
+  const cmd = (label: string, c: string | null) => `- **${label}:** ${c ? codeSpan(c) : '—'}`;
   return `# ${meta.owner}/${meta.name}
 
 _Profile at \`${meta.commitSha.slice(0, 12)}\`. Edit freely: your edits are kept and used as context._
@@ -90,8 +101,6 @@ ${p.architecture}
 ${p.modules.length ? p.modules.map((m) => `- \`${m.path}\`: ${m.purpose}`).join('\n') : '_None noted._'}
 
 ## Commands
-| Task | Command |
-|---|---|
 ${cmd('Install', p.commands.install)}
 ${cmd('Build', p.commands.build)}
 ${cmd('Test', p.commands.test)}

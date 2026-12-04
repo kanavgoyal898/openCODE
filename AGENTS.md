@@ -64,7 +64,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 
 - **The PR title must be a valid Conventional Commit.** It becomes the squash-commit message and drives the changelog. CI (`pr-title`) enforces this. Dependabot PRs, which carry the `dependencies` label, are exempt.
 - Fill in `.github/pull_request_template.md`: summary, `Closes #n`, test evidence, and the checklist.
-- Required before merge: CI `ci` green, `pr-title` green, and all conversations resolved.
+- Required before merge: CI `ci` green, `pr-title` green, and all conversations resolved. **CodeQL alerts must be fixed, not dismissed.** Resolve the bot's review thread only after the alert has closed.
 - Merge method: **squash only**. The branch is deleted automatically after merge.
 - **Agents open PRs but never merge them** unless the user explicitly tells them to merge that PR.
 
