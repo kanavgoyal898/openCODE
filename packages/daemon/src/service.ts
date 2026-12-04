@@ -499,10 +499,11 @@ export class DaemonService {
           .strict(),
         ({ itemId, tier, restart }) =>
           this.analysisJob('implement', itemId, 'user', async () => {
+            const { repoId } = getItem(db, itemId);
             try {
               return await implementItem(this.analysisDeps, itemId, { tier, restart });
             } finally {
-              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+              this.emitter.notify('item.changed', { itemId, repoId });
             }
           }),
       ),
@@ -530,14 +531,16 @@ export class DaemonService {
             draft: z.boolean().default(false),
           })
           .strict(),
-        ({ itemId, bodyHash, draft }) =>
-          this.analysisJob('open-pr', itemId, 'user', async () => {
+        ({ itemId, bodyHash, draft }) => {
+          const { repoId } = getItem(db, itemId);
+          return this.analysisJob('open-pr', itemId, 'user', async () => {
             try {
               return await openPullRequest(this.analysisDeps, { itemId, bodyHash, draftPr: draft });
             } finally {
-              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+              this.emitter.notify('item.changed', { itemId, repoId });
             }
-          }),
+          });
+        },
       ),
 
       // ------------------------------------------------------------ analyses / cache

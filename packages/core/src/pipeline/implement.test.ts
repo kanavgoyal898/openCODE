@@ -166,6 +166,15 @@ describe('implementItem', () => {
     expect(currentImplementation(deps, item.id)).toBeNull(); // no stale record of a wiped worktree
   });
 
+  it('a mirror sync never prunes the local implementation branch', async () => {
+    plan();
+    const r = await implementItem(deps, item.id);
+    const mirror = deps.mirrorFor(repo);
+    await mirror.sync();
+    expect(await mirror.hasBranch('opencode/issue-7')).toBe(true);
+    expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);
+  });
+
   it('discards the worktree and branch', async () => {
     plan();
     const r = await implementItem(deps, item.id);
@@ -256,6 +265,7 @@ describe('openPullRequest', () => {
   let canPush: boolean;
   let existingPr: { number: number; html_url: string } | null;
   let failCreate: boolean;
+  let failFind: boolean;
   beforeEach(() => {
     remote = join(baseDir, 'remote.git');
     execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -263,6 +273,7 @@ describe('openPullRequest', () => {
     canPush = false;
     existingPr = null;
     failCreate = false;
+    failFind = false;
     const request: RequestFn = async (route, params) => {
       calls.push([route, params]);
       const ok = (data: unknown) => ({ status: 200, headers: {}, data });
@@ -270,7 +281,11 @@ describe('openPullRequest', () => {
       if (route === 'GET /repos/{owner}/{repo}')
         return ok({ default_branch: 'main', permissions: { push: canPush } });
       if (route === 'POST /repos/{owner}/{repo}/forks') return ok({ name: 'r', owner: { login: 'me' } });
-      if (route === 'GET /repos/{owner}/{repo}/pulls') return ok(existingPr ? [existingPr] : []);
+      if (route === 'GET /repos/{owner}/{repo}/pulls') {
+        if (failFind) throw new Error('network down');
+        return ok(existingPr ? [existingPr] : []);
+      }
+      if (route === 'PATCH /repos/{owner}/{repo}/pulls/{pull_number}') return ok(existingPr);
       if (route === 'POST /repos/{owner}/{repo}/pulls') {
         if (failCreate) throw Object.assign(new Error('timeout'), { status: 502 });
         return ok({ number: 42, html_url: 'https://github.com/o/r/pull/42' });
@@ -320,13 +335,82 @@ describe('openPullRequest', () => {
     expect(calls.some(([route]) => route.includes('/forks'))).toBe(false);
   });
 
-  it('reuses an existing open PR instead of opening a duplicate', async () => {
+  it('updates an existing open PR to the approved text instead of opening a duplicate', async () => {
     const { hash } = await ready();
     failCreate = true;
     existingPr = { number: 7, html_url: 'https://github.com/o/r/pull/7' };
     const pr = await openPullRequest(deps, { itemId: item.id, bodyHash: hash });
-    expect(pr.number).toBe(7);
+    expect(pr).toMatchObject({ number: 7, reused: true });
     expect(calls.some(([route]) => route === 'POST /repos/{owner}/{repo}/pulls')).toBe(false);
+    expect(calls.find(([route]) => route.startsWith('PATCH'))![1]).toMatchObject({
+      pull_number: 7,
+      title: 'fix: guard null config',
+      body: 'Fixes #7',
+    });
+  });
+
+  it('never overwrites a branch openCODE did not push', async () => {
+    const { hash } = await ready();
+    const other = join(baseDir, 'other');
+    execFileSync('git', ['clone', '-q', src, other]);
+    git(other, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+    git(other, 'push', '-q', remote, 'HEAD:refs/heads/opencode/issue-7');
+    const theirs = git(remote, 'rev-parse', 'refs/heads/opencode/issue-7');
+    await expect(openPullRequest(deps, { itemId: item.id, bodyHash: hash })).rejects.toThrow(/didn't push/);
+    expect(git(remote, 'rev-parse', 'refs/heads/opencode/issue-7')).toBe(theirs);
+  });
+
+  it('replaces its own earlier push after a restart', async () => {
+    const { hash } = await ready();
+    await openPullRequest(deps, { itemId: item.id, bodyHash: hash });
+    updateItem(h.db, item.id, { status: 'analyzed' });
+    edit = (cwd) => writeFileSync(join(cwd, 'src.js'), 'if (config != null) run(config)\n');
+    const again = await implementItem(deps, item.id, { restart: true });
+    existingPr = { number: 42, html_url: 'https://github.com/o/r/pull/42' };
+    const pr = await openPullRequest(deps, { itemId: item.id, bodyHash: draftBodyHash(again.prDraft!.body) });
+    expect(pr.reused).toBe(true);
+    expect(git(remote, 'rev-parse', 'refs/heads/opencode/issue-7')).toBe(again.output.commitSha);
+  });
+
+  it('keeps syncing the mirror after pushing the branch upstream', async () => {
+    const { r, hash } = await ready();
+    canPush = true;
+    // Push to the upstream itself, so the branch appears on origin.
+    deps = {
+      ...deps,
+      mirrorFor: (rp) =>
+        new RepoMirror(
+          { owner: rp.owner, name: rp.name },
+          { reposDir: join(baseDir, 'repos'), url: `file://${src}`, pushUrl: src },
+        ),
+    };
+    await openPullRequest(deps, { itemId: item.id, bodyHash: hash });
+    const mirror = deps.mirrorFor(repo);
+    await expect(mirror.sync()).resolves.toBe('main');
+    expect(await mirror.hasBranch('opencode/issue-7')).toBe(true);
+    expect(currentImplementation(deps, item.id)?.record.commitSha).toBe(r.output.commitSha);
+  });
+
+  it('records the PR even if the draft was edited meanwhile, and types lookup failures', async () => {
+    const { r, hash } = await ready();
+    const real = deps.request;
+    deps = {
+      ...deps,
+      request: async (route, params) => {
+        if (route === 'POST /repos/{owner}/{repo}/pulls')
+          updateDraftBody(h.db, r.prDraft!.id, 'fix: x\n\nnewer');
+        return real(route, params);
+      },
+    };
+    const pr = await openPullRequest(deps, { itemId: item.id, bodyHash: hash });
+    expect(pr.warning).toMatch(/edited while/);
+    expect(getItem(h.db, item.id).status).toBe('done');
+
+    updateItem(h.db, item.id, { status: 'analyzed' });
+    failFind = true;
+    await expect(
+      openPullRequest(deps, { itemId: item.id, bodyHash: draftBodyHash('fix: x\n\nnewer') }),
+    ).rejects.toMatchObject({ name: 'OpenPrError', message: expect.stringMatching(/network down/) });
   });
 
   it('refuses without an implementation, with a changed description, or on failure', async () => {

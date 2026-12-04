@@ -563,7 +563,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--draft', 'open it as a draft pull request')
     .option('-y, --yes', 'do not ask for confirmation (the description is still printed first)')
     .action(async (ref: string, o: { draft?: boolean; yes?: boolean }) => {
-      const { item } = await itemByRef(ref);
+      const { item, repo } = await itemByRef(ref);
+      if (item.kind === 'pr') {
+        throw new UsageError(
+          `${ref} is a pull request: push its implementation to that PR's branch yourself (see \`opencode changes ${ref}\`).`,
+        );
+      }
       const cur = await rpc<WImplementation | null>('implement.get', { itemId: item.id });
       if (!cur?.record.commitSha) {
         throw new UsageError(`Nothing to open for ${ref}. Run \`opencode implement ${ref}\` first.`);
@@ -572,7 +577,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (!d) throw new UsageError(`${ref} has no PR description draft; re-run the implementation.`);
       out(
         s.dim(
-          `Pull request from ${cur.record.branch} (${cur.record.commitSha.slice(0, 12)}) into ${ref.split('#')[0]}`,
+          `Pull request from ${cur.record.branch} (${cur.record.commitSha.slice(0, 12)}) into ${repo.owner}/${repo.name}`,
         ),
       );
       out(showDeceptiveChars(d.body));
@@ -583,12 +588,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         o.yes,
         'open a PR',
       );
-      const r = await rpc<{ url: string; forked: boolean }>('pr.open', {
+      const r = await rpc<{ url: string; forked: boolean; reused: boolean; warning?: string }>('pr.open', {
         itemId: item.id,
         bodyHash: draftBodyHash(d.body),
         draft: o.draft ?? false,
       });
-      out(`Opened${r.forked ? ' from your fork' : ''}: ${r.url}`);
+      out(`${r.reused ? 'Updated the open PR' : 'Opened'}${r.forked ? ' from your fork' : ''}: ${r.url}`);
+      if (r.warning) io.err(s.yellow(r.warning));
     });
   program
     .command('changes <item>')

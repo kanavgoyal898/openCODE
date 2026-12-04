@@ -42,6 +42,13 @@ function assertSafe(kind: string, value: string): void {
   }
 }
 
+/**
+ * Implementation branches (`opencode/*`) are local work: never fetched over or pruned by a sync,
+ * even after they are pushed to the upstream repo (which would otherwise also make every fetch
+ * fail while the branch is checked out in its worktree).
+ */
+const IMPLEMENT_REFSPEC = '^refs/heads/opencode/*';
+
 /** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
 const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
 
@@ -103,7 +110,13 @@ export class RepoMirror {
           },
         );
         await this.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*']);
+        await this.git(['config', '--add', 'remote.origin.fetch', IMPLEMENT_REFSPEC]);
       } else {
+        // Older mirrors lack the exclusion: add it before fetching.
+        const specs = await this.git(['config', '--get-all', 'remote.origin.fetch']).catch(() => '');
+        if (!specs.split('\n').includes(IMPLEMENT_REFSPEC)) {
+          await this.git(['config', '--add', 'remote.origin.fetch', IMPLEMENT_REFSPEC]);
+        }
         await this.git(['fetch', '--prune', '--quiet', 'origin']);
       }
       lastFetch.set(this.gitDir, Date.now());
@@ -226,13 +239,30 @@ export class RepoMirror {
    * they have push access). Called only for an approved PR. Force is scoped to openCODE's own
    * `opencode/*` branches, so a restarted implementation can replace an earlier push.
    */
-  async push(target: { owner: string; name: string }, sha: string, branch: string): Promise<void> {
-    assertSafe('owner', target.owner);
-    assertSafe('repo name', target.name);
+  async push(
+    target: { owner: string; name: string },
+    sha: string,
+    branch: string,
+    /** The remote tip we expect to replace (null: the branch must not exist). Checked atomically. */
+    expectedRemote: string | null,
+  ): Promise<void> {
+    const url = this.targetUrl(target);
     if (!/^opencode\/(issue|pr)-\d+$/.test(branch)) throw new Error(`Refusing to push branch ${branch}`);
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`Invalid commit ${sha}`);
-    const url = this.pushUrl ?? `https://github.com/${target.owner}/${target.name}.git`;
-    await this.git(['push', '--quiet', '--force', url, `${sha}:refs/heads/${branch}`]);
+    const lease = `--force-with-lease=refs/heads/${branch}:${expectedRemote ?? ''}`;
+    await this.git(['push', '--quiet', lease, url, `${sha}:refs/heads/${branch}`]);
+  }
+
+  /** The tip of `branch` on github.com/<owner>/<name>, or null if it doesn't exist there. */
+  async remoteBranchSha(target: { owner: string; name: string }, branch: string): Promise<string | null> {
+    const out = await this.git(['ls-remote', this.targetUrl(target), `refs/heads/${branch}`]);
+    return /^([0-9a-f]{40})\s/.exec(out)?.[1] ?? null;
+  }
+
+  private targetUrl(target: { owner: string; name: string }): string {
+    assertSafe('owner', target.owner);
+    assertSafe('repo name', target.name);
+    return this.pushUrl ?? `https://github.com/${target.owner}/${target.name}.git`;
   }
 
   /** Whether a local branch exists in the mirror. */

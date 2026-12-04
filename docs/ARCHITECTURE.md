@@ -198,6 +198,8 @@ This implements ADR 0002.
 
 ## Repo mirrors (`packages/core/src/repos/mirror.ts`)
 
+The mirror fetches `+refs/heads/*:refs/heads/*` but excludes `^refs/heads/opencode/*`. Implementation branches are local work: a sync never prunes them, and pushing one upstream doesn't make later fetches fail while it is checked out. Older mirrors get the exclusion added on their next sync.
+
 Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, blobless partial clone**, so file contents are fetched only when a worktree needs them. Analysis runs in detached worktrees under `wt/<label>/`, for example `analysis` or `pr-42`, and these are force-reset and cleaned before every reuse. They never run in the user's own checkout. PR heads are fetched into `refs/pull/<n>/head`. `changedFiles`, `diffStat` and `commitCount` support incremental profile refresh. Owner, name and label are validated against path traversal. HTTPS credentials come from `gh auth git-credential` and are never stored.
 
 ## Claude runner (`packages/core/src/claude/runner.ts`)
@@ -286,9 +288,9 @@ Each stage works the same way:
 
 1. **Preconditions.** The item is an issue with a committed implementation and an open `pr` draft. The client sends `draftBodyHash` of the description it showed, and the draft's first line becomes the title.
 2. **Target.** `GET /user` and `GET /repos/{owner}/{repo}` tell openCODE whether the user can push upstream. If not, `POST …/forks` returns the user's fork, creating it if needed.
-3. **Push.** `RepoMirror.push` pushes the commit to `opencode/<kind>-<n>` with the user's `gh` credentials. Only `opencode/*` branches can be pushed (forced, so a restarted implementation replaces an earlier push). A new fork gets a few retries while it becomes pushable.
-4. **Open.** An open PR for the same head is reused. Otherwise `POST …/pulls` creates one (`retries: 0`, `maintainer_can_modify` for forks, optionally as a draft). If the create fails, openCODE checks once more for an existing PR before reporting an error.
-5. **Record.** The events are `repo.forked`, `pr.opening`, then `pr.opened` or `pr.open_failed`. The draft is marked posted with the PR URL, and the item becomes `done`.
+3. **Push.** `RepoMirror.push` pushes the commit to `opencode/<kind>-<n>` with the user's `gh` credentials. Only `opencode/*` branches can be pushed. The push uses `--force-with-lease` against the remote tip, and that tip must be absent or a commit openCODE pushed before (`pr.pushed` events), so another person's branch of the same name is never overwritten. A restarted implementation does replace openCODE's own earlier push. A new fork gets a few retries while it becomes pushable.
+4. **Open.** An open PR for the same head is reused, and its title and body are updated to the approved text. Otherwise `POST …/pulls` creates one (`retries: 0`, `maintainer_can_modify` for forks, optionally as a draft). If the create fails, openCODE checks once more for an existing PR before reporting an error.
+5. **Record.** The events are `repo.forked`, `pr.opening`, `pr.pushed`, then `pr.opened` or `pr.open_failed`. Every failure becomes a typed `OpenPrError`. Once the PR exists, it is always recorded and the item becomes `done`. If the draft was edited meanwhile, it stays open and the user is warned.
 
 PR items are out of scope here: their implementation builds on the PR's own branch, which belongs to its author.
 

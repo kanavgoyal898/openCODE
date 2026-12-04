@@ -505,7 +505,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     if (!ok) return;
     const r = await progress(`openCODE: opening a pull request on ${ref}…`, () =>
-      rpc<{ url: string }>('pr.open', {
+      rpc<{ url: string; reused: boolean; warning?: string }>('pr.open', {
         itemId: n.item.id,
         bodyHash: draftBodyHash(d.body),
         draft: ok === 'Open as Draft PR',
@@ -516,8 +516,9 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     }
     refreshAll();
+    if (r.warning) void vscode.window.showWarningMessage(`openCODE: ${r.warning}`);
     const open = await vscode.window.showInformationMessage(
-      `Pull request opened on ${ref}.`,
+      r.reused ? `Updated the open pull request on ${ref}.` : `Pull request opened on ${ref}.`,
       'Open on GitHub',
     );
     if (open) await vscode.env.openExternal(vscode.Uri.parse(r.url));
