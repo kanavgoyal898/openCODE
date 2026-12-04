@@ -1,6 +1,7 @@
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
 import { join } from 'node:path';
 import { NotFoundError } from '@opencode/core';
 import {
@@ -10,6 +11,7 @@ import {
   RpcClient,
   RpcError,
   RpcErrorCode,
+  RpcTimeoutError,
 } from '@opencode/core/rpc';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -84,8 +86,39 @@ describe('RpcServer + RpcClient', () => {
     expect(await c.call('ctx')).toBe('cli/0.1.0');
   });
 
-  it('creates an owner-only socket', () => {
+  it('creates an owner-only socket in an owner-only directory, even if the dir existed', async () => {
     expect(statSync(sock).mode & 0o777).toBe(0o600);
+    await server.close();
+    chmodSync(dirname(sock), 0o755);
+    await start();
+    expect(statSync(dirname(sock)).mode & 0o777).toBe(0o700);
+  });
+
+  it('survives a close listener that throws', async () => {
+    const c = await client();
+    c.onClose(() => {
+      throw new Error('listener bug');
+    });
+    const closed = new Promise<void>((r) => c.onClose(() => r()));
+    await server.close();
+    await closed; // no uncaught exception, later listeners still run
+  });
+
+  it('drops a connection that sends an oversized message, without further replies', async () => {
+    const replies = await new Promise<string>((resolve) => {
+      const s = connect(sock);
+      let buf = '';
+      s.on('data', (d) => (buf += d.toString()));
+      s.on('close', () => resolve(buf));
+      s.on('error', () => {});
+      s.on('connect', () => {
+        const chunk = 'x'.repeat(1024 * 1024);
+        for (let i = 0; i < 40; i++) s.write(chunk);
+        s.end();
+      });
+    });
+    expect(replies.split('\n').filter(Boolean)).toHaveLength(1);
+    expect(JSON.parse(replies.split('\n')[0]!).error.message).toMatch(/too large/);
   });
 
   it('requires hello first and rejects other protocol versions', async () => {
@@ -150,7 +183,9 @@ describe('RpcServer + RpcClient', () => {
 
   it('times out a call on request, and rejects pending calls when the daemon goes away', async () => {
     const c = await client();
-    await expect(c.call('sleep', { ms: 200, v: 'x' }, { timeoutMs: 20 })).rejects.toThrow(/timed out/);
+    await expect(c.call('sleep', { ms: 200, v: 'x' }, { timeoutMs: 20 })).rejects.toBeInstanceOf(
+      RpcTimeoutError,
+    );
     const pending = c.call('sleep', { ms: 5000, v: 'x' });
     const closed = new Promise<void>((r) => c.onClose(() => r()));
     await server.close();
@@ -164,6 +199,31 @@ describe('socket lifecycle', () => {
   it('refuses to start over a live daemon', async () => {
     const second = new RpcServer(handlers, { daemonVersion: 'x' });
     await expect(second.listen(sock)).rejects.toBeInstanceOf(DaemonAlreadyRunningError);
+  });
+
+  it('is exclusive at startup: of two concurrent starts exactly one wins', async () => {
+    await server.close();
+    const a = new RpcServer(handlers, { daemonVersion: 'a' });
+    const b = new RpcServer(handlers, { daemonVersion: 'b' });
+    const results = await Promise.allSettled([a.listen(sock), b.listen(sock)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+      reason: expect.any(DaemonAlreadyRunningError),
+    });
+    await a.close();
+    await b.close();
+    await start(); // the loser's close() must not have removed the winner's lock or socket
+  });
+
+  it('takes over a stale lock whose pid is gone, or that is old with nobody listening', async () => {
+    await server.close();
+    writeFileSync(`${sock}.lock`, '999999999');
+    await start();
+    await server.close();
+    writeFileSync(`${sock}.lock`, String(process.ppid)); // live pid (pid reuse), but old and no listener
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${sock}.lock`, old, old);
+    await start();
   });
 
   it('replaces a stale socket file left by a crashed daemon', async () => {

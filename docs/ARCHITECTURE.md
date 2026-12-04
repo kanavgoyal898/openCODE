@@ -130,11 +130,12 @@ This implements ADR 0002.
 
 - **Transport:** JSON-RPC 2.0, one JSON message per line (NDJSON), over `~/.opencode/opencode.sock`.
   - The server makes the parent directory 0700 and the socket 0600.
-  - If another daemon is live on the socket, it refuses to start. A stale socket file left by a crash is removed.
+  - Startup is exclusive. The daemon first takes an `O_EXCL` lock file, `opencode.sock.lock`, holding its pid and a random token, so two daemons started at once can't both bind. A lock is stale if its pid is dead, or if it is older than 30 s and nothing listens on the socket (pid reuse). A stale lock or socket file left by a crash is removed. On shutdown the daemon removes the socket only while it still holds the lock.
+  - The umask is 077 while binding, so the socket is never briefly accessible to others.
   - Each message is capped at 32 MiB. A subscriber with more than 8 MiB of unread notifications is dropped.
 - **Handshake:** every connection must call `hello {protocolVersion, client}` first, and the server returns `{protocolVersion, daemonVersion, pid}`. When `PROTOCOL_VERSION` differs, the call fails with code `-32004` and tells the user to restart the daemon or update the client. Bump `PROTOCOL_VERSION` on any incompatible change to methods, params or results.
 - **Events:** `subscribe` / `unsubscribe` switch a connection's notifications on or off. The server pushes them with `server.notify(method, params)`.
-- **Concurrency:** requests on one connection run concurrently and are matched by id, so a long `plan` never blocks a quick `items.list`. Client calls have no timeout by default, because analyses can take minutes; a timeout can be set per call.
+- **Concurrency:** requests on one connection run concurrently and are matched by id, so a long `plan` never blocks a quick `items.list`. Client calls have no timeout by default, because analyses can take minutes. A timeout can be set per call, and an expired timeout raises `RpcTimeoutError`, distinct from daemon errors.
 - **Errors:** the client never sees a stack trace.
 
   | Daemon-side error                                                         | RPC code                                                          |

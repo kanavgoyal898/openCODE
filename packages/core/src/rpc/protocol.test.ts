@@ -19,8 +19,18 @@ describe('LineDecoder', () => {
   it('returns several messages from one chunk and skips blank lines', () => {
     expect(new LineDecoder().push('{"a":1}\n\n{"b":2}\n{"c"')).toEqual(['{"a":1}', '{"b":2}']);
   });
-  it('rejects an oversized line', () => {
+  it('rejects an oversized line, partial or complete', () => {
     expect(() => new LineDecoder(10).push('x'.repeat(11))).toThrow(RpcError);
+    expect(() => new LineDecoder(10).push(`${'x'.repeat(11)}\n`)).toThrow(RpcError);
+    expect(new LineDecoder(10).push(`${'x'.repeat(10)}\n`)).toHaveLength(1);
+  });
+  it('handles a large message in many small chunks in linear time', () => {
+    const d = new LineDecoder();
+    const big = 'y'.repeat(20 * 1024 * 1024);
+    const t = Date.now();
+    for (let i = 0; i < big.length; i += 16 * 1024) d.push(big.slice(i, i + 16 * 1024));
+    expect(d.push('\n')[0]).toHaveLength(big.length);
+    expect(Date.now() - t).toBeLessThan(2000);
   });
 });
 
@@ -52,7 +62,15 @@ describe('@opencode/core/rpc purity', () => {
       if (seen.has(file)) return;
       seen.add(file);
       const src = readFileSync(join(dir, file), 'utf8');
-      for (const m of src.matchAll(/^\s*(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/gm)) {
+      const specs = [
+        ...src.matchAll(/^\s*(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/gm), // import x from '…'
+        ...src.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm), // side-effect import '…'
+        ...src.matchAll(/\b(?:import|require)\s*\(\s*['"`]([^'"`]+)['"`]/g), // import('…') / require('…')
+      ];
+      expect(src, `${file} uses a non-literal dynamic import`).not.toMatch(
+        /\b(?:import|require)\s*\(\s*[^'"`\s]/,
+      );
+      for (const m of specs) {
         const spec = m[1]!;
         if (spec.startsWith('node:')) continue;
         expect(spec, `${file} imports ${spec}`).toMatch(/^\.\/[\w-]+\.js$/);

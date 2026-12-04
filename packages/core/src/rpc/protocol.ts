@@ -116,21 +116,39 @@ export function classify(
 }
 
 /**
- * Splits a byte stream into newline-delimited messages. `push` returns complete lines; throws
- * if a single line exceeds `maxBytes` (the caller should drop the connection).
+ * Splits a byte stream into newline-delimited messages. Linear time: only each new chunk is
+ * scanned, and the partial line is kept as a list of pieces (no re-splitting of a growing
+ * buffer). `push` returns complete lines and throws if any line, complete or partial, exceeds
+ * `maxBytes` (the caller should drop the connection).
  */
 export class LineDecoder {
-  private buf = '';
+  private parts: string[] = [];
+  private partLen = 0;
   private readonly decoder = new TextDecoder();
   constructor(private readonly maxBytes = MAX_MESSAGE_BYTES) {}
 
   push(chunk: Uint8Array | string): string[] {
-    this.buf += typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true });
-    const lines = this.buf.split('\n');
-    this.buf = lines.pop() ?? '';
-    // Approximation in UTF-16 units; good enough as a memory guard.
-    if (this.buf.length > this.maxBytes) throw new RpcError(RpcErrorCode.InvalidRequest, 'Message too large');
-    return lines.filter((l) => l.trim() !== '');
+    const text = typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true });
+    const out: string[] = [];
+    let start = 0;
+    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', start)) {
+      this.append(text.slice(start, nl));
+      const line = this.parts.join('');
+      this.parts = [];
+      this.partLen = 0;
+      if (line.trim() !== '') out.push(line);
+      start = nl + 1;
+    }
+    this.append(text.slice(start));
+    return out;
+  }
+
+  private append(piece: string): void {
+    if (!piece) return;
+    this.partLen += piece.length;
+    // Measured in UTF-16 units; good enough as a memory guard.
+    if (this.partLen > this.maxBytes) throw new RpcError(RpcErrorCode.InvalidRequest, 'Message too large');
+    this.parts.push(piece);
   }
 }
 

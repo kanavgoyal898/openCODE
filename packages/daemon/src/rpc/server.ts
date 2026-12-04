@@ -1,5 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import {
   classify,
@@ -8,11 +19,11 @@ import {
   PROTOCOL_VERSION,
   RpcError,
   RpcErrorCode,
-  type HelloParams,
   type HelloResult,
   type RpcId,
   type RpcResponse,
 } from '@opencode/core/rpc';
+import { z } from 'zod';
 
 export interface RequestContext {
   /** Unique per connection (for logs). */
@@ -63,25 +74,89 @@ export class RpcServer {
     this.log = opts.log ?? (() => {});
   }
 
-  /** Start listening. Removes a stale socket file; refuses if another daemon is live on it. */
+  /**
+   * Start listening. Startup is exclusive: an `O_EXCL` lock file (`<socket>.lock`, holding our
+   * pid) is taken first, so two daemons starting together can't both unlink-and-bind. A stale
+   * lock (dead pid, or old with nobody listening) and a stale socket file are cleaned up.
+   */
   async listen(socketPath: string): Promise<void> {
-    mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 });
-    if (existsSync(socketPath)) {
-      if (await isLive(socketPath)) throw new DaemonAlreadyRunningError(socketPath);
-      unlinkSync(socketPath);
+    const dir = dirname(socketPath);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700); // mkdir's mode is ignored for an existing dir and masked by umask
+    await this.acquireLock(`${socketPath}.lock`, socketPath);
+    try {
+      if (existsSync(socketPath)) {
+        if (await isLive(socketPath)) throw new DaemonAlreadyRunningError(socketPath);
+        unlinkSync(socketPath);
+      }
+      const server = createServer((socket) => this.accept(socket));
+      // Owner-only from the moment it exists: the socket grants full control of the user's
+      // repos and Claude budget.
+      const oldMask = process.umask(0o077);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(socketPath, () => {
+            server.off('error', reject);
+            resolve();
+          });
+        });
+      } finally {
+        process.umask(oldMask);
+      }
+      chmodSync(socketPath, 0o600);
+      this.server = server;
+      this.socketPath = socketPath;
+    } catch (err) {
+      this.releaseLock();
+      throw err;
     }
-    const server = createServer((socket) => this.accept(socket));
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socketPath, () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
-    // Owner-only: the socket grants full control of the user's repos and Claude budget.
-    chmodSync(socketPath, 0o600);
-    this.server = server;
-    this.socketPath = socketPath;
+  }
+
+  private lockPath: string | null = null;
+  /** Identifies this server's lock (pids alone are shared by servers in one process). */
+  private readonly lockToken = randomUUID();
+
+  /** Do we still hold the lock (and so own the socket file)? */
+  private ownsLock(): boolean {
+    if (!this.lockPath) return false;
+    try {
+      return readFileSync(this.lockPath, 'utf8').trim() === `${process.pid} ${this.lockToken}`;
+    } catch {
+      return false;
+    }
+  }
+
+  private async acquireLock(lockPath: string, socketPath: string): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(lockPath, 'wx', 0o600);
+        writeSync(fd, `${process.pid} ${this.lockToken}`);
+        closeSync(fd);
+        this.lockPath = lockPath;
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      if (!(await isStaleLock(lockPath, socketPath))) throw new DaemonAlreadyRunningError(socketPath);
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // someone else cleaned it up; retry
+      }
+    }
+    throw new DaemonAlreadyRunningError(socketPath);
+  }
+
+  private releaseLock(): void {
+    const lock = this.lockPath;
+    this.lockPath = null;
+    if (!lock) return;
+    try {
+      if (readFileSync(lock, 'utf8').trim() === `${process.pid} ${this.lockToken}`) unlinkSync(lock);
+    } catch {
+      // already gone
+    }
   }
 
   /** Send a notification to every subscribed connection. */
@@ -109,13 +184,18 @@ export class RpcServer {
     const server = this.server;
     this.server = null;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (this.socketPath && existsSync(this.socketPath)) {
+    // Only remove the socket while we still hold the lock: if another daemon has taken over,
+    // the file at this path is its socket, not ours. (The exclusive lock is what makes takeover
+    // impossible in normal operation; note libuv also unlinks a pipe path when its server closes.)
+    if (this.socketPath && this.ownsLock()) {
       try {
         unlinkSync(this.socketPath);
       } catch {
         // already gone
       }
     }
+    this.socketPath = null;
+    this.releaseLock();
   }
 
   private accept(socket: Socket): void {
@@ -128,7 +208,13 @@ export class RpcServer {
         lines = decoder.push(chunk);
       } catch {
         this.reply(conn, { jsonrpc: '2.0', id: null, error: tooLarge() });
+        // Stop reading entirely; later chunks of the same message must not be processed.
+        // Discard the rest (closing with unread input would reset the connection and lose the
+        // reply), finish once the client stops sending, and force-close if it never does.
+        socket.removeAllListeners('data');
+        socket.on('data', () => {});
         socket.end();
+        setTimeout(() => socket.destroy(), 5000).unref();
         return;
       }
       for (const line of lines) void this.onLine(conn, line);
@@ -193,10 +279,14 @@ export class RpcServer {
   }
 
   private hello(conn: Conn, params: unknown): HelloResult {
-    const p = params as Partial<HelloParams> | undefined;
-    if (!p || typeof p.protocolVersion !== 'number' || typeof p.client !== 'string') {
-      throw new RpcError(RpcErrorCode.InvalidParams, 'hello needs { protocolVersion, client }');
+    const parsed = HelloParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcError(
+        RpcErrorCode.InvalidParams,
+        'hello needs { protocolVersion: number, client: string }',
+      );
     }
+    const p = parsed.data;
     if (p.protocolVersion !== PROTOCOL_VERSION) {
       throw new RpcError(
         RpcErrorCode.Protocol,
@@ -215,9 +305,11 @@ export class RpcServer {
   }
 
   private reply(conn: Conn, msg: RpcResponse): void {
-    if (!conn.socket.destroyed) conn.socket.write(encode(msg));
+    if (!conn.socket.destroyed && !conn.socket.writableEnded) conn.socket.write(encode(msg));
   }
 }
+
+const HelloParamsSchema = z.object({ protocolVersion: z.number().int(), client: z.string().min(1) });
 
 const tooLarge = () => ({ code: RpcErrorCode.InvalidRequest, message: 'Message too large' });
 
@@ -227,6 +319,32 @@ function defaultMapError(err: unknown): RpcError {
   return new RpcError(RpcErrorCode.Internal, 'Internal error (see the daemon log)', {
     type: err instanceof Error ? err.name : 'Error',
   });
+}
+
+/**
+ * A lock is stale if its pid is gone, or if it is older than 30 s and nothing listens on the
+ * socket (covers pid reuse after a crash/reboot; a starting daemon binds well within 30 s).
+ */
+async function isStaleLock(lockPath: string, socketPath: string): Promise<boolean> {
+  let pid: number;
+  let ageMs: number;
+  try {
+    pid = Number(readFileSync(lockPath, 'utf8').trim().split(' ')[0]);
+    ageMs = Date.now() - statSync(lockPath).mtimeMs;
+  } catch {
+    return true;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || !pidAlive(pid)) return true;
+  return ageMs > 30_000 && !(await isLive(socketPath));
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 /** Is something accepting connections on this socket path? */

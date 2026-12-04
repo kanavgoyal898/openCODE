@@ -5,7 +5,6 @@ import {
   LineDecoder,
   PROTOCOL_VERSION,
   RpcError,
-  RpcErrorCode,
   type HelloResult,
   type RpcErrorObject,
   type RpcId,
@@ -21,6 +20,17 @@ export class DaemonUnavailableError extends Error {
     super(
       `openCODE daemon is not running (no listener on ${socketPath}). Start it with \`opencode daemon start\`.`,
     );
+  }
+}
+
+/** A call exceeded its client-side `timeoutMs` (the daemon may still be working on it). */
+export class RpcTimeoutError extends Error {
+  override name = 'RpcTimeoutError';
+  constructor(
+    readonly method: string,
+    readonly timeoutMs: number,
+  ) {
+    super(`Call ${method} timed out after ${timeoutMs} ms`);
   }
 }
 
@@ -121,7 +131,7 @@ export class RpcClient {
       if (opts.timeoutMs !== undefined) {
         p.timer = setTimeout(() => {
           this.pending.delete(id);
-          reject(new RpcError(RpcErrorCode.Internal, `Call ${method} timed out after ${opts.timeoutMs} ms`));
+          reject(new RpcTimeoutError(method, opts.timeoutMs!));
         }, opts.timeoutMs);
       }
       this.pending.set(id, p);
@@ -194,6 +204,12 @@ export class RpcClient {
       p.reject(reason);
     }
     this.pending.clear();
-    for (const fn of this.closeListeners) fn(err);
+    for (const fn of this.closeListeners) {
+      try {
+        fn(err);
+      } catch {
+        // runs from socket events: a listener's bug must not become an uncaught exception
+      }
+    }
   }
 }
