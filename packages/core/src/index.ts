@@ -19,6 +19,7 @@ export * from './claude/analysis-prompts.js';
 export * from './cache.js';
 export * from './budget.js';
 export * from './github/thread.js';
+export * from './github/actions.js';
 export * from './store/errors.js';
 export * from './store/repos.js';
 export * from './store/items.js';

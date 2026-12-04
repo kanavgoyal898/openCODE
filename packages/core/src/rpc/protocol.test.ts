@@ -83,6 +83,7 @@ describe('@opencode/core/rpc purity', () => {
       '../paths.ts',
       '../version.ts',
       'client.ts',
+      'drafts.ts',
       'index.ts',
       'protocol.ts',
     ]);

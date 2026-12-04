@@ -184,7 +184,7 @@ This implements ADR 0002.
   | Items                            | `items.list/get/update/delete/track {repoId, number}`                                                    |
   | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                    |
   | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                  |
-  | Drafts                           | `drafts.list/get/update/discard/delete`                                                                  |
+  | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                             |
   | Notes                            | `notes.list/add/update/delete`                                                                           |
   | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                             |
   | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                  |
@@ -255,6 +255,14 @@ Each stage works the same way:
 
 **Measured live** on PR #12 of this repo (fresh DB): profile **$0.138**, triage **$0.003** (Haiku) and plan **$0.092** (Sonnet). The plan produced a comment draft and a review with 3 line comments, for **$0.23** in total. Repeat runs cost **$0**.
 
+## Posting drafts (`packages/core/src/github/actions.ts`)
+
+`postDraft` is the **only code path that writes to GitHub** (§6.1). It runs only when the user explicitly approves a draft, through `drafts.post` from `opencode draft post` or the VS Code **Approve & Post** CodeLens.
+
+- **Exactly the reviewed text.** The client sends `draftBodyHash(body)` of the text it showed the user (`@opencode/core/rpc`). The daemon refuses the post if the stored body no longer matches. `markDraftPosted` also requires the posted body to equal the stored one.
+- **Comment or review.** A `comment` draft becomes an issue or PR comment. A `review` draft becomes a PR review with `event: COMMENT`; openCODE never approves or requests changes. `pr` drafts are used when opening a PR (step 7c).
+- **No silent double posts.** The request is sent with `retries: 0`. The daemon allows one in-flight post per draft. Every attempt is logged in `events`: `draft.posting`, then `draft.posted` or `draft.post_failed` with an `ambiguous` flag. Unless the last attempt was a definite rejection (4xx), a new post is refused until the user passes `force`, so the user checks GitHub first. This covers a crash mid-post, a network error, a 5xx, and a post that succeeded but couldn't be recorded on the draft.
+
 ## Item flow
 
 1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.
@@ -282,5 +290,8 @@ Each stage works the same way:
 4. ✅ Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
 5. ✅ CLI commands (`packages/cli`: a thin RPC client that never loads SQLite and starts the daemon on demand; see the README). `daemon install` (launchd/systemd) follows with step 8.
 6. ✅ VS Code extension (`packages/vscode`, bundled with esbuild): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
-7. Approval actions: post comment/review, implement in worktree, open PR.
+7. Approval actions:
+   7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, VS Code **Approve & Post**).
+   7b. Implement in a worktree.
+   7c. Open a PR.
 8. README with setup instructions and `vsce package` for a local `.vsix` install.

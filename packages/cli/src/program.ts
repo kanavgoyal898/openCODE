@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
-import { PROTOCOL_VERSION, type RpcClient } from '@opencode/core/rpc';
+import { draftBodyHash, PROTOCOL_VERSION, type RpcClient } from '@opencode/core/rpc';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { DaemonControl } from './daemon.js';
 import { describeError } from './errors.js';
@@ -123,9 +123,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         s.dim(ago(i.ghUpdatedAt)),
       ];
     });
-  const confirm = async (question: string, yes: boolean | undefined) => {
+  const confirm = async (question: string, yes: boolean | undefined, what = 'delete') => {
     if (yes) return;
-    if (!io.isTTY) throw new UsageError('Refusing to delete without confirmation; pass --yes.');
+    if (!io.isTTY) throw new UsageError(`Refusing to ${what} without confirmation; pass --yes.`);
     if (!(await io.confirm(question))) throw new UsageError('Cancelled.');
   };
   const showPlanResult = (res: {
@@ -597,6 +597,29 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .action(async (id: number) => {
       await rpc('drafts.discard', { id });
       out('Discarded.');
+    });
+  draft
+    .command('post')
+    .argument('<id>', 'draft id', int)
+    .description('approve a draft and post it to GitHub (a comment, or a review on a PR)')
+    .option('-y, --yes', 'post without asking (the text is still printed first)')
+    .option('--force', 'post even though an earlier attempt may already have reached GitHub')
+    .action(async (id: number, o: { yes?: boolean; force?: boolean }) => {
+      const d = await rpc<WDraft>('drafts.get', { id });
+      const { item, repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
+      const ref = `${repo.owner}/${repo.name}#${item.number}`;
+      const what = d.type === 'review' ? 'a review' : 'a comment';
+      out(s.dim(`Draft #${d.id} → ${what} on ${ref}${item.state === 'open' ? '' : ` (${item.state})`}`));
+      out(d.body);
+      out('');
+      await confirm(`Post this publicly to ${ref} on GitHub?`, o.yes, 'post');
+      // The hash pins the exact text shown above: if it changed meanwhile, nothing is posted.
+      const r = await rpc<{ url: string }>('drafts.post', {
+        id,
+        bodyHash: draftBodyHash(d.body),
+        force: o.force ?? false,
+      });
+      out(`Posted: ${r.url}`);
     });
   draft
     .command('rm')

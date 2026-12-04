@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  createDraft,
+  getDraft,
   normalizeIssue,
   upsertItem,
   defaultConfig,
@@ -17,7 +19,7 @@ import {
   type RequestFn,
   type runClaude,
 } from '@opencode/core';
-import { RpcClient, RpcErrorCode } from '@opencode/core/rpc';
+import { draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapError } from './rpc/errors.js';
 import { RpcServer } from './rpc/server.js';
@@ -54,8 +56,18 @@ const issue = (number: number, updated: string, over: Partial<GhIssue> = {}): Gh
   ...over,
 });
 
+const posts: [string, Record<string, unknown>][] = [];
 const request: RequestFn = async (route, params) => {
   if (ghFail) throw ghFail;
+  if (route.startsWith('POST ')) {
+    posts.push([route, params]);
+    await new Promise((r) => setTimeout(r, 20)); // let a concurrent second call race
+    return {
+      status: 201,
+      headers: {},
+      data: { html_url: `https://github.com/Octo/Repo/issues/1#c${posts.length}` },
+    };
+  }
   if (route === 'GET /repos/{owner}/{repo}') {
     return {
       status: 200,
@@ -226,6 +238,29 @@ describe('repos.add + polling', () => {
     );
     const details = (await call('items.get', { id: item.id })) as { drafts: { body: string }[] };
     expect(details.drafts.map((d) => d.body)).toEqual(['On it']);
+  });
+
+  it('posts an approved draft once (drafts.post), and only the reviewed text', async () => {
+    posts.length = 0;
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const item = listItems(h.db).find((i) => i.repoId === repo.id)!;
+    const draft = createDraft(h.db, { itemId: item.id, type: 'comment', body: 'On it' });
+    await expect(
+      call('drafts.post', { id: draft.id, bodyHash: draftBodyHash('Other text') }),
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+    });
+    const hash = draftBodyHash('On it');
+    const [a, b] = await Promise.allSettled([
+      call('drafts.post', { id: draft.id, bodyHash: hash }),
+      call('drafts.post', { id: draft.id, bodyHash: hash }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual(['fulfilled', 'rejected']);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]![1]).toMatchObject({ body: 'On it', issue_number: item.number });
+    expect(getDraft(h.db, draft.id)).toMatchObject({ status: 'posted' });
+    expect(events.map((e) => e[0])).toContain('item.changed');
   });
 
   it('leaves OS notifications to VS Code when a client is subscribed', async () => {

@@ -24,7 +24,16 @@ const issues = [
   { number: 1, title: 'Crash on start', state: 'open', updated_at: '2026-01-01T00:00:00Z' },
   { number: 2, title: 'Docs typo', state: 'open', updated_at: '2026-01-02T00:00:00Z' },
 ];
+const posted: Record<string, unknown>[] = [];
 const request: RequestFn = async (route, params) => {
+  if (route.startsWith('POST ')) {
+    posted.push(params);
+    return {
+      status: 201,
+      headers: {},
+      data: { html_url: 'https://github.com/octo/repo/issues/1#issuecomment-9' },
+    };
+  }
   if (route === 'GET /repos/{owner}/{repo}') {
     return {
       status: 200,
@@ -229,6 +238,26 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     );
     expect((await cli('remove octo/repo --yes')).out).toContain('Removed octo/repo');
     expect((await cli('db import ' + file)).out).toMatch(/Imported: 1 repos, 0 profiles, 2 items/);
+  });
+
+  it('posts a draft only after confirmation, exactly as shown', async () => {
+    posted.length = 0;
+    await cli('add octo/repo');
+    await settle();
+    const draftId = /Draft #(\d+)/.exec((await cli('plan octo/repo#1')).out)![1];
+    const refused = await cli(`draft post ${draftId}`); // not a TTY, no --yes
+    expect(refused).toMatchObject({ code: 1, err: expect.stringContaining('--yes') });
+    expect(refused.out).toContain('a comment on octo/repo#1');
+    expect((await cli(`draft post ${draftId}`, { isTTY: true, confirm: async () => false })).err).toContain(
+      'Cancelled',
+    );
+    expect(posted).toHaveLength(0);
+
+    const ok = await cli(`draft post ${draftId}`, { isTTY: true, confirm: async () => true });
+    expect(ok.out).toContain('Posted: https://github.com/octo/repo/issues/1#issuecomment-9');
+    expect(posted).toEqual([expect.objectContaining({ body: 'I can take this.', issue_number: 1 })]);
+    expect((await cli(`draft post ${draftId} --yes`)).err).toMatch(/already posted/);
+    expect((await cli('drafts --status posted')).out).toContain(`#${draftId}`);
   });
 
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {
