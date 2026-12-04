@@ -1,0 +1,45 @@
+import { and, gte, sum } from 'drizzle-orm';
+import type { Db } from '../db/client.js';
+import { events } from '../db/schema.js';
+
+export type EventType =
+  | 'claude.run'
+  | 'claude.run_failed'
+  | 'profile.built'
+  | 'profile.refreshed'
+  | 'profile.user_edited'
+  | 'profile.deleted'
+  | (string & {});
+
+export interface NewEvent {
+  type: EventType;
+  repoId?: number | null;
+  itemId?: number | null;
+  detail?: Record<string, unknown>;
+  costUsd?: number;
+}
+
+/** Append to the audit/spend log. Never throws away cost: failed runs are recorded too. */
+export function recordEvent(db: Db, e: NewEvent) {
+  return db
+    .insert(events)
+    .values({
+      type: e.type,
+      repoId: e.repoId ?? null,
+      itemId: e.itemId ?? null,
+      detail: e.detail ?? {},
+      costUsd: e.costUsd ?? 0,
+    })
+    .returning()
+    .get();
+}
+
+/** Total Claude spend (USD) recorded since `since`. */
+export function spendSince(db: Db, since: Date): number {
+  const row = db
+    .select({ total: sum(events.costUsd) })
+    .from(events)
+    .where(and(gte(events.createdAt, since)))
+    .get();
+  return Number(row?.total ?? 0);
+}
