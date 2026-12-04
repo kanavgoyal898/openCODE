@@ -18,6 +18,8 @@ import {
   enrichPullRequest,
   ensureProfile,
   exportDb,
+  findItem,
+  findRepo,
   getAnalysis,
   getDraft,
   getItem,
@@ -352,6 +354,11 @@ export class DaemonService {
       // ------------------------------------------------------------ repos
       'repos.list': h(none, () => listRepos(db)),
       'repos.get': h(RepoRef, ({ id }) => getRepo(db, id)),
+      /** Case-insensitive lookup by name; null when not watched. */
+      'repos.find': h(
+        z.object({ owner: z.string().min(1), name: z.string().min(1) }).strict(),
+        ({ owner, name }) => findRepo(db, owner, name) ?? null,
+      ),
       'repos.add': h(CreateRepoSchema.strict(), async (input) => {
         // Verify it exists (and use GitHub's canonical casing) before watching it.
         const res = await this.o.request('GET /repos/{owner}/{repo}', {
@@ -396,6 +403,10 @@ export class DaemonService {
 
       // ------------------------------------------------------------ items
       'items.list': h(ListItemsSchema, (q) => listItems(db, q)),
+      'items.find': h(
+        z.object({ repoId: Id, number: z.number().int().positive() }).strict(),
+        ({ repoId, number }) => findItem(db, repoId, number) ?? null,
+      ),
       'items.get': h(z.object({ id: Id }).strict(), ({ id }) => {
         const item = getItem(db, id);
         return {
