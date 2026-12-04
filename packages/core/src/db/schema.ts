@@ -129,6 +129,8 @@ export const drafts = sqliteTable(
     analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
     type: text('type', { enum: DRAFT_TYPES }).notNull(),
     body: text('body').notNull(),
+    /** Set when the user edited the body; re-plans never replace such a draft. */
+    userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
     status: text('status', { enum: DRAFT_STATUSES }).notNull().default('draft'),
     githubUrl: text('github_url'),
     postedAt: integer('posted_at', { mode: 'timestamp_ms' }),

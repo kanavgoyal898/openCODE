@@ -94,6 +94,11 @@ export class RepoMirror {
     return this.resolve(`refs/pull/${number}/head`);
   }
 
+  /** Best common ancestor of two commits (the base a PR's changes are measured against). */
+  async mergeBase(a: string, b: string): Promise<string> {
+    return (await this.git(['merge-base', a, b])).trim();
+  }
+
   /** Changed paths between two commits (for incremental profile refresh). */
   async changedFiles(from: string, to: string): Promise<string[]> {
     const out = await this.git(['diff', '--name-only', `${from}..${to}`]);

@@ -106,6 +106,15 @@ const escapeAttr = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
+ * Zero-width and other invisible format characters (ZWSP, ZWNJ, ZWJ, word joiner, BOM, soft
+ * hyphen, bidi controls) are removed from untrusted text so they can't hide a tag from `fence`
+ * (e.g. `</it\u200bem>`) or smuggle invisible instructions.
+ */
+export function stripInvisible(text: string): string {
+  return text.replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '');
+}
+
+/**
  * Wrap untrusted text in a tag, neutralising anything inside that looks like an opening or
  * closing tag of the same name (`</item>`, `< /item>`, `<\/item>`, `<ITEM>` …) so the content
  * can't "escape" its block and pose as instructions or as another block.
@@ -115,7 +124,10 @@ export function fence(
   text: string,
   attrs: Record<string, string | number | boolean | null | undefined> = {},
 ): string {
-  const safe = text.replace(new RegExp(`<[\\s/\\\\]*${escapeRe(tag)}`, 'gi'), (m) => `‹${m.slice(1)}`);
+  const safe = stripInvisible(text).replace(
+    new RegExp(`<[\\s/\\\\]*${escapeRe(tag)}`, 'gi'),
+    (m) => `‹${m.slice(1)}`,
+  );
   const attrText = Object.entries(attrs)
     .filter(([, v]) => v !== undefined && v !== null && v !== false)
     .map(([k, v]) => ` ${k}="${escapeAttr(String(v))}"`)

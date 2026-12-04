@@ -44,6 +44,11 @@ describe('fence', () => {
     expect(out.match(/<[\s/\\]*item/gi)).toHaveLength(2); // only the real opening and closing tags
     for (const s of ['‹/item>', '‹ /item>', '‹\\/item>', '‹/ ITEM>', '‹item>']) expect(out).toContain(s);
   });
+  it('strips invisible characters that could hide a tag', () => {
+    const out = fence('item', 'x </it\u200bem> y \u202Eevil\u202C <\uFEFF/item>');
+    expect(out.match(/<[\s/\\]*item/gi)).toHaveLength(2);
+    expect(out).not.toMatch(/[\u200B\u202E\uFEFF]/);
+  });
   it('escapes attribute values', () => {
     expect(fence('comment', 'x', { author: 'a" onload="b', bot: true, line: null })).toBe(
       '<comment author="a&quot; onload=&quot;b" bot="true">\nx\n</comment>',

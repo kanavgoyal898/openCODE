@@ -1,0 +1,1 @@
+ALTER TABLE `drafts` ADD `user_edited` integer DEFAULT false NOT NULL;

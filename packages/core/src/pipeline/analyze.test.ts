@@ -1,0 +1,336 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BudgetExceededError, BudgetLedger } from '../budget.js';
+import {
+  PlanOutputSchema,
+  TriageOutputSchema,
+  type PlanOutput,
+  type TriageOutput,
+} from '../claude/analysis-prompts.js';
+import { ProfileOutputSchema, type ProfileOutput } from '../claude/profile-prompt.js';
+import { ClaudeRunError, type ClaudeRunOptions, type runClaude } from '../claude/runner.js';
+import { defaultConfig, type Config } from '../config.js';
+import { openDb, type DbHandle } from '../db/client.js';
+import { events } from '../db/schema.js';
+import { ghIssue } from '../github/fixtures.js';
+import type { RequestFn } from '../github/poller.js';
+import { normalizeIssue } from '../github/types.js';
+import { RepoMirror } from '../repos/mirror.js';
+import { listAnalyses } from '../store/analyses.js';
+import { listDrafts, updateDraftBody } from '../store/drafts.js';
+import { recordEvent } from '../store/events.js';
+import { getItem, updateItem, upsertItem } from '../store/items.js';
+import { addNote } from '../store/notes.js';
+import { createRepo, updateRepo, type Repo } from '../store/repos.js';
+import {
+  AnalysisError,
+  modelFor,
+  planItem,
+  processItem,
+  refineItem,
+  triageItem,
+  type AnalysisDeps,
+} from './analyze.js';
+
+// ---------------------------------------------------------------- fixtures
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
+
+const profileOut: ProfileOutput = {
+  summary: 'Demo',
+  languages: ['TS'],
+  architecture: 'one file',
+  modules: [],
+  commands: { install: null, build: null, test: 'npm test', lint: null },
+  conventions: [],
+  contributing: [],
+  gotchas: [],
+};
+let triageOut: TriageOutput;
+let planOut: PlanOutput;
+
+let h: DbHandle;
+let src: string;
+let reposDir: string;
+let repo: Repo;
+let deps: AnalysisDeps;
+let config: Config;
+let runner: ReturnType<typeof vi.fn<typeof runClaude>>;
+let ghComments: unknown[];
+let session = 0;
+
+function commit(file: string, content: string) {
+  writeFileSync(join(src, file), content);
+  git(src, 'add', file);
+  git(src, 'commit', '-qm', `edit ${file}`);
+  return git(src, 'rev-parse', 'HEAD');
+}
+
+const request: RequestFn = async (route) => ({
+  status: 200,
+  headers: {},
+  data: route.includes('/issues/{issue_number}/comments') ? ghComments : [],
+});
+
+beforeEach(() => {
+  const base = mkdtempSync(join(tmpdir(), 'opencode-analyze-'));
+  src = join(base, 'src');
+  reposDir = join(base, 'repos');
+  mkdirSync(src);
+  execFileSync('git', ['init', '-q', '-b', 'main', src]);
+  git(src, 'config', 'uploadpack.allowFilter', 'true');
+  commit('README.md', '# demo');
+
+  h = openDb(':memory:');
+  repo = createRepo(h.db, { owner: 'o', name: 'r' });
+  config = { ...defaultConfig(), budget: { dailyUsd: 1, perRunUsd: 0.3 } };
+  ghComments = [];
+  triageOut = {
+    relevant: true,
+    category: 'bug',
+    difficulty: 'easy',
+    summary: 'A crash',
+    needsComment: true,
+    reason: 'actionable',
+  };
+  planOut = {
+    summary: 'Fix it',
+    rootCause: null,
+    affectedFiles: [{ path: 'README.md', why: 'docs' }],
+    steps: ['Do it'],
+    risks: [],
+    testPlan: ['npm test'],
+    effort: 'S',
+    openQuestions: [],
+    commentDraft: 'I can take this one.',
+    reviewDraft: null,
+  };
+  runner = vi.fn<typeof runClaude>().mockImplementation(async (opts: ClaudeRunOptions<unknown>) => {
+    const data =
+      opts.schema === TriageOutputSchema
+        ? triageOut
+        : opts.schema === ProfileOutputSchema
+          ? profileOut
+          : planOut;
+    expect([TriageOutputSchema, ProfileOutputSchema, PlanOutputSchema]).toContain(opts.schema);
+    return {
+      sessionId: `s${++session}`,
+      text: '',
+      data: structuredClone(data) as never,
+      costUsd: 0.05,
+      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      numTurns: 1,
+      durationMs: 1,
+      permissionDenials: 0,
+      attempts: 1,
+    };
+  });
+  deps = {
+    db: h.db,
+    request,
+    config,
+    ledger: new BudgetLedger(),
+    mirrorFor: (r) => new RepoMirror({ owner: r.owner, name: r.name }, { reposDir, url: `file://${src}` }),
+    runner,
+  };
+});
+afterEach(() => h.close());
+
+const addIssue = (over: Parameters<typeof ghIssue>[0]) =>
+  upsertItem(h.db, repo.id, normalizeIssue(ghIssue(over))).item;
+const comment = (id: number, body: string, at = '2030-01-01T00:00:00Z') => ({
+  id,
+  body,
+  created_at: at,
+  updated_at: at,
+  user: { login: 'maint', type: 'User' },
+  author_association: 'OWNER',
+});
+const callsFor = (schema: unknown) => runner.mock.calls.filter((c) => c[0].schema === schema);
+
+// ---------------------------------------------------------------- tests
+
+describe('triageItem', () => {
+  it('runs once, then serves the cache for identical input; re-runs when the thread changes', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const first = await triageItem(deps, item.id);
+    expect(first).toMatchObject({ cached: false, costUsd: 0.05, output: { relevant: true } });
+    expect(callsFor(TriageOutputSchema)[0]![0]).toMatchObject({ model: 'haiku', maxBudgetUsd: 0.3 });
+    expect(getItem(h.db, item.id).status).toBe('triaged');
+
+    expect(callsFor(ProfileOutputSchema)).toHaveLength(1); // profile built once, before triage
+    expect(await triageItem(deps, item.id)).toMatchObject({ cached: true, costUsd: 0 });
+    expect(callsFor(TriageOutputSchema)).toHaveLength(1);
+
+    ghComments = [comment(10, 'Here are logs')];
+    expect((await triageItem(deps, item.id)).cached).toBe(false);
+    expect(callsFor(TriageOutputSchema)).toHaveLength(2);
+    expect(callsFor(ProfileOutputSchema)).toHaveLength(1);
+    expect(callsFor(TriageOutputSchema)[1]![0].prompt).toContain('Here are logs');
+  });
+
+  it('refuses to run when the daily budget is spent, without calling Claude', async () => {
+    const item = addIssue({ number: 1 });
+    recordEvent(h.db, { type: 'claude.run', costUsd: 1 });
+    await expect(triageItem(deps, item.id)).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('records the cost of failed runs and releases the budget hold', async () => {
+    const item = addIssue({ number: 1 });
+    runner.mockRejectedValueOnce(new ClaudeRunError('boom', 'error_during_execution', 0.02, 's'));
+    await expect(triageItem(deps, item.id)).rejects.toThrow('boom');
+    expect(
+      h.db
+        .select()
+        .from(events)
+        .all()
+        .map((e) => [e.type, e.costUsd]),
+    ).toEqual([['claude.run_failed', 0.02]]);
+    expect(deps.ledger.reservedUsd).toBe(0);
+  });
+});
+
+describe('planItem', () => {
+  it('builds the repo profile first, plans with notes in context, creates drafts, then caches', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    addNote(h.db, { repoId: repo.id, body: 'Maintainers want tests' });
+    const res = await planItem(deps, item.id);
+    expect(callsFor(ProfileOutputSchema)).toHaveLength(1);
+    const call = callsFor(PlanOutputSchema)[0]![0];
+    expect(call.model).toBe('sonnet');
+    expect(call.prompt).toContain('Maintainers want tests');
+    expect(call.prompt).toContain('# o/r'); // the stored profile
+    expect(call.cwd).toContain(join('wt', 'analysis'));
+    expect(res.analysis.outputMd).toContain('# Plan: o/r#1');
+    expect(res.drafts.map((d) => [d.type, d.body])).toEqual([['comment', 'I can take this one.']]);
+    expect(getItem(h.db, item.id).status).toBe('analyzed');
+
+    const again = await planItem(deps, item.id);
+    expect(again).toMatchObject({ cached: true, drafts: [] });
+    expect(callsFor(PlanOutputSchema)).toHaveLength(1);
+    expect(callsFor(ProfileOutputSchema)).toHaveLength(1); // profile reused
+  });
+
+  it('uses the deep tier and per-repo model overrides', async () => {
+    const item = addIssue({ number: 1 });
+    updateRepo(h.db, repo.id, { settings: { models: { deep: 'claude-opus-5-5' } } });
+    await planItem(deps, item.id, { tier: 'deep' });
+    expect(callsFor(PlanOutputSchema)[0]![0].model).toBe('claude-opus-5-5');
+    expect(modelFor({ ...repo, settings: {} }, config, 'deep')).toBe('opus');
+  });
+
+  it('keeps a user-edited draft on re-plan, but supersedes untouched ones', async () => {
+    const item = addIssue({ number: 1 });
+    await planItem(deps, item.id);
+    const [d1] = listDrafts(h.db, { itemId: item.id });
+    // New input (comment) => re-plan; the untouched draft is superseded.
+    ghComments = [comment(1, 'any update?')];
+    planOut.commentDraft = 'Second version';
+    await planItem(deps, item.id);
+    expect(listDrafts(h.db, { itemId: item.id }).map((d) => [d.id === d1!.id, d.status, d.body])).toEqual([
+      [false, 'draft', 'Second version'],
+      [true, 'discarded', 'I can take this one.'],
+    ]);
+    // The user edits the current draft; a further re-plan must not replace it.
+    const current = listDrafts(h.db, { itemId: item.id, status: 'draft' })[0]!;
+    updateDraftBody(h.db, current.id, 'My own words');
+    ghComments = [comment(1, 'any update?'), comment(2, 'ping')];
+    planOut.commentDraft = 'Third version';
+    await planItem(deps, item.id);
+    expect(listDrafts(h.db, { itemId: item.id, status: 'draft' }).map((d) => d.body)).toEqual([
+      'My own words',
+    ]);
+  });
+
+  it('analyses PRs at the PR head against the merge base and drafts a review', async () => {
+    const base = git(src, 'rev-parse', 'HEAD');
+    git(src, 'switch', '-qc', 'feature');
+    const head = commit('feature.ts', 'export const x = 1;\n');
+    git(src, 'update-ref', 'refs/pull/2/head', head);
+    git(src, 'switch', '-q', 'main');
+    const pr = addIssue({ number: 2, pull_request: {} });
+    planOut.reviewDraft = {
+      verdict: 'request_changes',
+      summary: 'Needs a test',
+      comments: [{ path: 'feature.ts', line: 1, body: 'Add a test' }],
+    };
+    const res = await planItem(deps, pr.id);
+    const call = callsFor(PlanOutputSchema)[0]![0];
+    expect(call.cwd).toContain(join('wt', 'pr-2'));
+    expect(call.prompt).toContain(`git diff ${base.slice(0, 12)}...HEAD`);
+    expect(call.prompt).toContain('feature.ts');
+    expect(res.drafts.map((d) => d.type).sort()).toEqual(['comment', 'review']);
+    expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
+  });
+});
+
+describe('refineItem', () => {
+  it('resumes the plan session with the request and new comments', async () => {
+    const item = addIssue({ number: 1 });
+    await expect(refineItem(deps, item.id, 'smaller please')).rejects.toBeInstanceOf(AnalysisError);
+    const plan = await planItem(deps, item.id);
+    ghComments = [comment(5, 'Prefer option B', '2999-01-01T00:00:00Z')];
+    const res = await refineItem(deps, item.id, 'make it smaller');
+    const call = runner.mock.calls.at(-1)![0];
+    expect(call.resumeSessionId).toBe(plan.analysis.claudeSessionId);
+    expect(call.prompt).toContain('make it smaller');
+    expect(call.prompt).toContain('Prefer option B');
+    expect(res.analysis.stage).toBe('refine');
+    // Same request again: cached.
+    expect((await refineItem(deps, item.id, 'make it smaller')).cached).toBe(true);
+    await expect(refineItem(deps, item.id, '  ')).rejects.toThrow(/empty/);
+  });
+});
+
+describe('processItem', () => {
+  it('skips closed and merged items without spending anything', async () => {
+    const item = addIssue({ number: 1, state: 'closed' });
+    expect(await processItem(deps, item.id)).toEqual({ action: 'filtered', reason: 'item is closed' });
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('builds the profile before triage so triage cache keys stay stable', async () => {
+    const item = addIssue({ number: 1 });
+    await processItem(deps, item.id);
+    runner.mockClear();
+    await processItem(deps, item.id); // nothing changed
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('filters bots for free and marks them ignored', async () => {
+    const item = addIssue({ number: 1, user: { login: 'renovate[bot]', type: 'Bot' } });
+    expect(await processItem(deps, item.id)).toMatchObject({ action: 'filtered' });
+    expect(getItem(h.db, item.id).status).toBe('ignored');
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('plans relevant items, stops after triage for irrelevant ones or in lazy mode', async () => {
+    const a = addIssue({ number: 1 });
+    expect((await processItem(deps, a.id)).action).toBe('planned');
+
+    triageOut.relevant = false;
+    const b = addIssue({ number: 2 });
+    expect((await processItem(deps, b.id)).action).toBe('triaged');
+
+    triageOut.relevant = true;
+    updateRepo(h.db, repo.id, { settings: { lazy: true } });
+    const c = addIssue({ number: 3 });
+    expect((await processItem(deps, c.id)).action).toBe('triaged');
+    expect(listAnalyses(h.db, c.id).map((x) => x.stage)).toEqual(['triage']);
+  });
+
+  it('never overrides a status the user set', async () => {
+    const item = addIssue({ number: 1 });
+    updateItem(h.db, item.id, { status: 'done' });
+    await processItem(deps, item.id);
+    expect(getItem(h.db, item.id).status).toBe('done');
+  });
+});

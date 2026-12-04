@@ -66,7 +66,7 @@ function updateOpen(db: Db, id: number, set: Partial<typeof drafts.$inferInsert>
 
 /** Edit an unposted draft (e.g. saved from the editor). */
 export function updateDraftBody(db: Db, id: number, body: string): Draft {
-  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body) });
+  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body), userEdited: true });
 }
 
 export function discardDraft(db: Db, id: number): Draft {

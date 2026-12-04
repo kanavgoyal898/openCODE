@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
@@ -29,6 +29,27 @@ export function latestAnalysis(db: Db, itemId: number, stage: AnalysisStage): An
     .select()
     .from(analyses)
     .where(and(eq(analyses.itemId, itemId), eq(analyses.stage, stage)))
+    .orderBy(desc(analyses.id))
+    .get();
+}
+
+/** Newest analysis of the given stages, optionally strictly older than `beforeId`. */
+export function latestAnalysisOf(
+  db: Db,
+  itemId: number,
+  stages: AnalysisStage[],
+  beforeId?: number,
+): Analysis | undefined {
+  return db
+    .select()
+    .from(analyses)
+    .where(
+      and(
+        eq(analyses.itemId, itemId),
+        inArray(analyses.stage, stages),
+        beforeId === undefined ? undefined : lt(analyses.id, beforeId),
+      ),
+    )
     .orderBy(desc(analyses.id))
     .get();
 }
