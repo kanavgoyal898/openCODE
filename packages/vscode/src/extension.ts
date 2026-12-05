@@ -19,6 +19,8 @@ import {
   matchesFilter,
   offlineNode,
   parseFilter,
+  filteredRepoChildren,
+  kindChildren,
   repoChildren,
   statusText,
   view,
@@ -856,29 +858,44 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
           const triage = await this.triageFor(all);
           const hits = all.filter((i) => matchesFilter(i, triage[i.id], this.filter!.parsed));
           return hits.length
-            ? hits.map((item): Node => ({ type: 'item', repo: node.repo, item, triage: triage[item.id] }))
+            ? filteredRepoChildren(node.repo, hits, triage)
             : [{ type: 'message', key: `${node.repo.id}:nomatch`, text: 'No matching items' }];
         }
-        const [items, counts] = await Promise.all([
-          this.rpc<WireItem[]>('items.list', {
-            repoId: node.repo.id,
-            status: [...ACTIVE_STATUSES],
-            limit: 200,
-          }),
-          this.countsFor(node.repo.id), // fresh, so group counts agree with the items listed now
-        ]);
-        return repoChildren(node.repo, items, { triage: await this.triageFor(items), counts });
+        // Fresh counts, so the tab counts agree with what the tabs list now.
+        return repoChildren(node.repo, await this.countsFor(node.repo.id));
+      }
+      if (node.type === 'kind') {
+        if (node.matches) {
+          return node.matches.map((item): Node => ({
+            type: 'item',
+            repo: node.repo,
+            item,
+            triage: node.triage?.[item.id],
+          }));
+        }
+        const items = await this.rpc<WireItem[]>('items.list', {
+          repoId: node.repo.id,
+          kind: node.kind,
+          status: [...ACTIVE_STATUSES],
+          limit: 200,
+        });
+        // Group counts come from the same snapshot as the tab's own counts (fetched by the repo).
+        return kindChildren(node.repo, node.kind, items, {
+          triage: await this.triageFor(items),
+          counts: node.counts,
+        });
       }
       if (node.type === 'group') {
         const items = await this.rpc<WireItem[]>('items.list', {
           repoId: node.repo.id,
+          kind: node.kind,
           status: GROUPS[node.group].statuses,
           limit: 200,
         });
         const triage = await this.triageFor(items);
         return items.length
           ? items.map((item): Node => ({ type: 'item', repo: node.repo, item, triage: triage[item.id] }))
-          : [{ type: 'message', key: `${node.repo.id}:${node.group}:empty`, text: 'Empty' }];
+          : [{ type: 'message', key: `${node.repo.id}:${node.kind}:${node.group}:empty`, text: 'Empty' }];
       }
       return [];
     } catch (err) {

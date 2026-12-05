@@ -158,9 +158,17 @@ describe('sidebar summaries', () => {
     updateItem(h.db, ids[1]!, { status: 'backlog' });
     updateItem(h.db, ids[2]!, { status: 'analyzed', seen: true });
     updateItem(h.db, ids[3]!, { status: 'done' });
+    upsertItem(h.db, repo.id, item({ number: 5, pull_request: { merged_at: null } }));
+    // Closed on GitHub but still in the backlog: not open (GitHub's count), whatever the status.
+    upsertItem(h.db, repo.id, item({ number: 2, state: 'closed', updated_at: '2026-12-02T00:00:00Z' }));
     expect(countItems(h.db, repo.id)).toEqual({
-      byStatus: { new: 1, backlog: 1, analyzed: 1, done: 1 },
-      unseen: 1,
+      byStatus: { new: 2, backlog: 1, analyzed: 1, done: 1 },
+      unseen: 2,
+      open: 4,
+      byKind: {
+        issue: { byStatus: { new: 1, backlog: 1, analyzed: 1, done: 1 }, unseen: 1, open: 3 },
+        pr: { byStatus: { new: 1 }, unseen: 1, open: 1 },
+      },
     });
   });
 });
