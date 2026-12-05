@@ -191,9 +191,9 @@ export function deleteItem(db: Db, id: number): Item {
   return must(db.delete(items).where(eq(items.id, id)).returning().get(), 'item', id);
 }
 
-/** Item counts per status for a repo, plus how many open items are unseen. */
 type ItemStatus = (typeof ITEM_STATUSES)[number];
 
+/** Item counts per status for a repo, plus how many open items are unseen. */
 export function countItems(
   db: Db,
   repoId: number,

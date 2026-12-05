@@ -1,4 +1,5 @@
 import { and, ne, desc, eq, inArray, lt } from 'drizzle-orm';
+import { TriageOutputSchema } from '../claude/analysis-prompts.js';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
@@ -131,20 +132,10 @@ export function latestTriageByItem(db: Db, itemIds: readonly number[]): Record<n
     .all();
   for (const { itemId, output } of rows) {
     if (itemId in out) continue; // newest first: keep the latest
-    const o = output as Partial<TriageSummary> | null;
-    if (
-      o &&
-      typeof o.relevant === 'boolean' &&
-      typeof o.category === 'string' &&
-      typeof o.difficulty === 'string'
-    ) {
-      out[itemId] = {
-        relevant: o.relevant,
-        category: o.category,
-        difficulty: o.difficulty,
-        summary: typeof o.summary === 'string' ? o.summary : '',
-        reason: typeof o.reason === 'string' ? o.reason : '',
-      };
+    const parsed = TriageOutputSchema.safeParse(output); // stored Claude output: validate (AGENTS.md §5)
+    if (parsed.success) {
+      const { relevant, category, difficulty, summary, reason } = parsed.data;
+      out[itemId] = { relevant, category, difficulty, summary, reason };
     }
   }
   return out;

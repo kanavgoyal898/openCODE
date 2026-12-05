@@ -70,6 +70,8 @@ describe('tree model', () => {
     expect(v.tooltipMarkdown).not.toContain('[x](command:evil)');
     expect(v.tooltipMarkdown).toContain('\\[x\\]\\(command:evil\\)');
     expect(escapeMarkdown('a_b <c>')).toBe('a\\_b \\<c\\>');
+    const labelled = view({ type: 'item', repo, item: { ...item, labels: ['$(warning) x'] } }, NOW);
+    expect(labelled.tooltipMarkdown).toContain(String.raw`\$\(warning\) x`);
   });
 
   it('shows repo and group counts', () => {
@@ -130,5 +132,8 @@ describe('tree model', () => {
     expect(matchesFilter(item, undefined, parseFilter('is:relevant'))).toBe(false); // never triaged
     expect(match('label:"good first"', { ...item, labels: ['good first issue'] })).toBe(true);
     expect(parseFilter('weird:thing').text).toEqual(['weird:thing']);
+    // is:unseen means the same as the badge: open work only, not untouched backlog.
+    expect(match('is:unseen', { ...item, status: 'backlog' })).toBe(false);
+    expect(match('difficulty:easy', item, { ...triage, difficulty: 'Easy' })).toBe(true);
   });
 });

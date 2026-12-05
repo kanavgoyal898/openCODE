@@ -141,12 +141,14 @@ describe('sidebar summaries', () => {
       difficulty,
       summary: 's',
       reason: 'r',
+      needsComment: false,
     });
     saveAnalysis(h.db, { itemId: a.id, stage: 'triage', inputHash: '1', output: t(false, 'hard') });
     saveAnalysis(h.db, { itemId: a.id, stage: 'triage', inputHash: '2', output: t(true, 'easy') });
     saveAnalysis(h.db, { itemId: b.id, stage: 'triage', inputHash: '3', output: { garbage: true } });
     saveAnalysis(h.db, { itemId: c.id, stage: 'plan', inputHash: '4', output: t(true, 'easy') });
-    expect(latestTriageByItem(h.db, [a.id, b.id, c.id])).toEqual({ [a.id]: t(true, 'easy') });
+    const { needsComment: _n, ...want } = t(true, 'easy');
+    expect(latestTriageByItem(h.db, [a.id, b.id, c.id])).toEqual({ [a.id]: want });
     expect(latestTriageByItem(h.db, [])).toEqual({});
   });
 

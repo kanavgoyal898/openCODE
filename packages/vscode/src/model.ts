@@ -175,7 +175,7 @@ export function view(node: Node, now = Date.now()): NodeView {
         `**#${i.number} ${escapeMarkdown(i.title)}**`,
         `$(${i.kind === 'pr' ? 'git-pull-request' : 'issues'}) ${kindName} by ${escapeMarkdown(i.author ?? 'unknown')} · ${escapeMarkdown(i.state)}` +
           (i.ghUpdatedAt ? ` · updated ${shortAge(i.ghUpdatedAt, now)} ago` : ''),
-        i.labels.length ? `$(tag) ${i.labels.map((l) => `\`${l.replaceAll('`', "'")}\``).join(' ')}` : '',
+        i.labels.length ? `$(tag) ${i.labels.map(escapeMarkdown).join(' · ')}` : '',
         t
           ? `---\n\n**Triage:** ${t.relevant ? 'relevant' : 'not relevant'} · ${escapeMarkdown(t.category)} · ${escapeMarkdown(t.difficulty)}` +
             (t.summary ? `\n\n${escapeMarkdown(t.summary)}` : '') +
@@ -295,7 +295,8 @@ export function matchesFilter(item: WireItem, triage: TriageSummary | undefined,
     switch (v) {
       case 'unseen':
       case 'new':
-        return !item.seen;
+        // Same definition as the badge and counts: open work you haven't looked at.
+        return !item.seen && (ACTIVE_STATUSES as readonly string[]).includes(item.status);
       case 'starred':
         return item.starred;
       case 'relevant':
@@ -326,7 +327,7 @@ export function matchesFilter(item: WireItem, triage: TriageSummary | undefined,
     f.is.every(is) &&
     f.labels.every((l) => labels.some((x) => x.includes(l))) &&
     f.statuses.every((st) => item.status === st) &&
-    f.difficulties.every((d) => triage?.difficulty === d) &&
+    f.difficulties.every((d) => triage?.difficulty.toLowerCase() === d) &&
     f.categories.every((c) => triage?.category.toLowerCase() === c) &&
     f.authors.every((a) => (item.author ?? '').toLowerCase() === a) &&
     f.numbers.every((n) => item.number === n) &&
