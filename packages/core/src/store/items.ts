@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
@@ -189,4 +189,26 @@ export function advanceItemStatus(
 /** Deletes the item and (via FK cascade) its analyses, drafts and notes. */
 export function deleteItem(db: Db, id: number): Item {
   return must(db.delete(items).where(eq(items.id, id)).returning().get(), 'item', id);
+}
+
+/** Item counts per status for a repo, plus how many open items are unseen. */
+type ItemStatus = (typeof ITEM_STATUSES)[number];
+
+export function countItems(
+  db: Db,
+  repoId: number,
+): { byStatus: Partial<Record<ItemStatus, number>>; unseen: number } {
+  const rows = db
+    .select({ status: items.status, seen: items.seen, n: sql<number>`count(*)` })
+    .from(items)
+    .where(eq(items.repoId, repoId))
+    .groupBy(items.status, items.seen)
+    .all();
+  const byStatus: Partial<Record<ItemStatus, number>> = {};
+  let unseen = 0;
+  for (const r of rows) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + r.n;
+    if (!r.seen && r.status !== 'backlog' && r.status !== 'done' && r.status !== 'ignored') unseen += r.n;
+  }
+  return { byStatus, unseen };
 }

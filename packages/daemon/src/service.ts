@@ -23,6 +23,8 @@ import {
   getAnalysis,
   getDraft,
   getItem,
+  countItems,
+  latestTriageByItem,
   getProfile,
   getRepo,
   GhIssueSchema,
@@ -445,6 +447,14 @@ export class DaemonService {
           drafts: listDrafts(db, { itemId: id }),
           notes: listNotes(db, { repoId: item.repoId, itemId: id }),
         };
+      }),
+      // Sidebar helpers (new methods, so older clients are unaffected).
+      'items.triage': h(z.object({ itemIds: z.array(Id).max(1000) }).strict(), ({ itemIds }) =>
+        latestTriageByItem(db, itemIds),
+      ),
+      'items.counts': h(z.object({ repoId: Id }).strict(), ({ repoId }) => {
+        getRepo(db, repoId); // NotFoundError for unknown repos
+        return countItems(db, repoId);
       }),
       'items.update': h(z.object({ id: Id, patch: UpdateItemSchema }).strict(), ({ id, patch }) => {
         const item = updateItem(db, id, patch);

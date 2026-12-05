@@ -106,3 +106,46 @@ export function clearAnalysisCache(
   const where = opts.includeUserEdited ? scoped : and(scoped, eq(analyses.userEdited, false));
   return db.delete(analyses).where(where).run().changes;
 }
+
+/** What the sidebar shows for a triaged item (from its latest triage run). */
+export interface TriageSummary {
+  relevant: boolean;
+  category: string;
+  difficulty: string;
+  summary: string;
+  reason: string;
+}
+
+/**
+ * Latest triage result per item, for many items at once (one query). Items never triaged, or
+ * whose triage output doesn't have the expected shape, are left out.
+ */
+export function latestTriageByItem(db: Db, itemIds: readonly number[]): Record<number, TriageSummary> {
+  const out: Record<number, TriageSummary> = {};
+  if (!itemIds.length) return out;
+  const rows = db
+    .select({ itemId: analyses.itemId, output: analyses.output })
+    .from(analyses)
+    .where(and(inArray(analyses.itemId, [...itemIds]), eq(analyses.stage, 'triage')))
+    .orderBy(desc(analyses.id))
+    .all();
+  for (const { itemId, output } of rows) {
+    if (itemId in out) continue; // newest first: keep the latest
+    const o = output as Partial<TriageSummary> | null;
+    if (
+      o &&
+      typeof o.relevant === 'boolean' &&
+      typeof o.category === 'string' &&
+      typeof o.difficulty === 'string'
+    ) {
+      out[itemId] = {
+        relevant: o.relevant,
+        category: o.category,
+        difficulty: o.difficulty,
+        summary: typeof o.summary === 'string' ? o.summary : '',
+        reason: typeof o.reason === 'string' ? o.reason : '',
+      };
+    }
+  }
+  return out;
+}

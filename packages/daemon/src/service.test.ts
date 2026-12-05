@@ -263,6 +263,18 @@ describe('repos.add + polling', () => {
     expect(events.map((e) => e[0])).toContain('item.changed');
   });
 
+  it('serves sidebar summaries (items.triage, items.counts)', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const counts = (await call('items.counts', { repoId: repo.id })) as { byStatus: Record<string, number> };
+    expect(Object.values(counts.byStatus).reduce((a, b) => a + b, 0)).toBe(listItems(h.db).length);
+    expect(await call('items.triage', { itemIds: [] })).toEqual({});
+    await expect(async () => call('items.counts', { repoId: 9999 })).rejects.toMatchObject({
+      name: 'NotFoundError',
+    });
+    await expect(async () => call('items.triage', { itemIds: [1], extra: 1 })).rejects.toThrow();
+  });
+
   it('announces user edits to plans, drafts and notes so open views refresh', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
