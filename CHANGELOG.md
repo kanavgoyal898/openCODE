@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/kanavgoyal898/openCODE/compare/v1.2.0...v1.3.0) (2026-12-05)
+
+
+### Features
+
+* separate issues and pull requests and show GitHub labels ([#32](https://github.com/kanavgoyal898/openCODE/issues/32)) ([8196ff7](https://github.com/kanavgoyal898/openCODE/commit/8196ff7b2bfc24a8eaf2e8446e86da362b501e0f))
+
 ## [1.2.0](https://github.com/kanavgoyal898/openCODE/compare/v1.1.0...v1.2.0) (2026-12-05)
 
 
