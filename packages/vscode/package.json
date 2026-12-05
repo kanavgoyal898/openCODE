@@ -1,7 +1,7 @@
 {
   "name": "@opencode/vscode",
   "displayName": "openCODE",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Watch GitHub repos; Claude Code triages new issues and PRs, plans the work and drafts comments, before you write code (draft-only).",
   "license": "MIT",

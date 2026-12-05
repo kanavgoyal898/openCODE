@@ -1,6 +1,6 @@
 {
   "name": "@opencode/daemon",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Background daemon: polling, job queue, RPC",
   "license": "MIT",
