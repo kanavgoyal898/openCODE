@@ -7,23 +7,102 @@
 
 **Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
 
-> **Status: early development.** The core, the daemon, the CLI and the VS Code extension work. Approved drafts can be posted to GitHub, approved plans can be implemented in a local worktree, and an approved implementation can be opened as a PR. openCODE isn't published to npm or the Marketplace yet: install it from a checkout ([Install](#install)).
+openCODE is a local tool for open-source contributors and maintainers. You tell it which GitHub repositories to watch. When an issue or pull request is opened or updated, it alerts you and runs the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) in headless mode against a local copy of the repository. For each item you get:
+
+- a summary of what is being asked or changed;
+- a plan of action: root-cause hypothesis, affected files, steps, risks and a test plan;
+- a draft comment or PR review, ready to edit.
+
+Nothing is posted to GitHub and no code is written until you approve it. When you do approve, openCODE can post your edited draft, implement the approved plan in an isolated git worktree, and open the pull request for you.
+
+You use it from **VS Code** (a sidebar, editable plans and drafts, notifications) or from the **`opencode` CLI**. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping.
+
+> **Status: 1.0.** It isn't published to npm or the VS Code Marketplace yet; install it from a checkout ([Install](#install)).
+
+## Contents
+
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Using the CLI](#using-the-cli)
+- [Using the VS Code extension](#using-the-vs-code-extension)
+- [Configuration](#configuration)
+- [For developers](#for-developers)
+  - [Repository tour](#repository-tour)
+  - [Setting up a development environment](#setting-up-a-development-environment)
+  - [Running from source without touching your real data](#running-from-source-without-touching-your-real-data)
+  - [Everyday commands](#everyday-commands)
+  - [Testing](#testing)
+  - [Debugging](#debugging)
+  - [Making common changes](#making-common-changes)
+  - [Safety rules you must not break](#safety-rules-you-must-not-break)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## What it does
 
-- **Tracks** issues and PRs on the repositories you choose (ETag-efficient polling, with filters for labels, bots and keywords).
+- **Tracks** issues and PRs on the repositories you choose. Polling is ETag-based, so an unchanged repo costs no GitHub rate limit. Filters cover labels, bots, draft PRs and keywords.
 - **Alerts** you through VS Code notifications, or OS notifications when VS Code is closed.
-- **Analyses** each item with the Claude Code CLI against a local mirror of the repo: summary, root-cause hypothesis, affected files, a step-by-step plan, risks, a test plan, and a draft comment or review.
+- **Analyses** each item with the Claude Code CLI against a local mirror of the repo. You get a summary, a root-cause hypothesis, affected files, a step-by-step plan, risks, a test plan, and a draft comment or review.
 - **Draft-only.** Nothing is posted and no code is written until you approve it. Approved implementations run in an isolated git worktree, and a PR is opened only when you approve that too.
-- **Saves credits** with a persistent per-repo store. A repo "profile" is built once and refreshed incrementally. Analyses are cached by content hash. Follow-ups resume the Claude session. Model tiers (Haiku → Sonnet → Opus) and a daily budget cap keep spending down.
-- **Lets you own the data.** You get full CRUD over repos, profiles, items, analyses, drafts and notes from both the VS Code extension and the CLI, plus JSON export and import.
+- **Saves credits** with a persistent per-repo store:
+  - A repo "profile" is built once and refreshed incrementally.
+  - Analyses are cached by content hash, so asking again for the same thing costs $0.
+  - Follow-ups resume the Claude session.
+  - Model tiers (Haiku for triage, Sonnet for plans, Opus only on request) and a daily budget cap keep spending down.
+- **Lets you own the data.** You get full create/read/update/delete over repos, profiles, items, analyses, drafts and notes from both the extension and the CLI, plus JSON export and import. Your edits are never silently overwritten.
+
+## How it works
+
+```
+ ┌──────────────┐   JSON-RPC over a unix socket    ┌──────────────────────────────────────────┐
+ │ VS Code      │◀────────────────────────────────▶│ opencode daemon (one per machine)        │
+ │ extension    │   ~/.opencode/opencode.sock      │                                          │
+ └──────────────┘                                  │  scheduler ── polls GitHub (Octokit)     │
+ ┌──────────────┐                                  │  job queue ── runs `claude -p` analyses  │
+ │ opencode CLI │◀────────────────────────────────▶│  store ────── SQLite ~/.opencode/*.db    │
+ └──────────────┘                                  │  mirrors ──── git clones + worktrees     │
+                                                   └───────────┬──────────────┬───────────────┘
+                                                               │              │
+                                                     GitHub API (gh auth)   Claude Code CLI
+```
+
+- **The daemon owns all state** ([ADR 0002](docs/adr/0002-daemon-owns-state.md)). The VS Code extension and the CLI are thin clients: they never open the database themselves. This keeps native modules such as `better-sqlite3` out of VS Code's Electron runtime, and it guarantees exactly one poller. The daemon starts on demand the first time either client needs it.
+- **Claude runs through the Claude Code CLI** (`claude -p --output-format json`), using your existing Claude login ([ADR 0003](docs/adr/0003-claude-cli-headless-draft-only.md)). openCODE never sees an API key. Analysis runs get read-only tools only.
+- **GitHub access** uses the token from `gh auth token` (or `GITHUB_TOKEN`) at runtime. It is never stored or logged.
+
+### The life of one item
+
+1. **Poll.** Every `pollIntervalSec` (default 5 minutes), the scheduler asks GitHub for issues and PRs updated since the last poll. When you first add a repo, the items already open go to the **backlog** without being analysed, so a big repo doesn't use up credits on day one.
+2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call.
+3. **Triage (cheap).** A short Haiku run decides whether the item is relevant and estimates its category and difficulty.
+4. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
+5. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
+6. **Alert.** The daemon notifies connected clients. VS Code shows a notification and updates the sidebar and status bar.
+7. **You decide:**
+   - edit the draft and **post** it;
+   - **refine** the plan with your own instructions;
+   - **implement** it, which runs Claude with edit tools in an isolated worktree and commits locally;
+   - **open a PR** from the result;
+   - **ignore** the item.
+
+Each step that touches GitHub asks you to confirm the exact text first and is recorded in an audit log.
+
+The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the reasons behind key decisions are in [docs/adr/](docs/adr/).
 
 ## Requirements
 
-- Node.js 24+
-- [GitHub CLI](https://cli.github.com/), authenticated (`gh auth login`)
-- [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in (`claude`)
-- VS Code 1.95+ (for the extension)
+| Tool                                                                  | Why                                                      | Check              |
+| --------------------------------------------------------------------- | -------------------------------------------------------- | ------------------ |
+| [Node.js 24+](https://nodejs.org/) (see `.nvmrc`)                     | Runs the daemon and the CLI                              | `node -v`          |
+| [GitHub CLI](https://cli.github.com/), authenticated                  | Provides the GitHub token at runtime and git credentials | `gh auth status`   |
+| [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in | Does the analysis (`claude -p`)                          | `claude --version` |
+| git 2.40+                                                             | Repo mirrors and worktrees                               | `git --version`    |
+| [VS Code](https://code.visualstudio.com/) 1.95+ (optional)            | For the extension                                        | `code --version`   |
+
+macOS and Linux are fully supported. The daemon uses a unix socket, and `opencode daemon install` supports launchd and systemd.
 
 ## Install
 
@@ -39,20 +118,18 @@ code --install-extension opencode-*.vsix # the VS Code extension
 opencode daemon install                  # optional: start the daemon at login
 ```
 
-Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar.
+If `code` isn't on your PATH, install the `.vsix` from VS Code instead: open the Command Palette and run **Extensions: Install from VSIX…**.
 
-- **The daemon** starts on demand whenever the CLI or the extension needs it. `opencode daemon install` instead runs it at login: launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux. It restarts the daemon if it crashes, but `opencode daemon stop` still stops it. The service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move, and remove the service with `opencode daemon uninstall`. Tokens are never written into the service file; the daemon asks `gh` at runtime.
+Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar. Claude spend is capped at $5 a day by default. To lower the cap before you add a busy repository, run, for example, `opencode config set budget.dailyUsd 2`.
+
+- **The daemon** starts on demand whenever the CLI or the extension needs it. `opencode daemon install` instead runs it at login:
+  - **Service:** launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux.
+  - **Restarts:** it restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
+  - **PATH:** the service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move.
+  - **Removing it:** `opencode daemon uninstall`.
+  - **Tokens:** never written into the service file; the daemon asks `gh` at runtime.
 - **Upgrading:** `git pull && npm ci && npm run package`, reinstall the `.vsix`, then `opencode daemon restart`. With the service installed, `daemon start` and `daemon restart` go through launchd/systemd, so the daemon stays supervised.
-- **Data** lives in `~/.opencode` (set `OPENCODE_HOME` to move it, and the extension's `opencode.home` to match).
-
-## Development
-
-```bash
-npm ci
-npm run check       # lint + format check + build + tests (what CI runs)
-```
-
-To try the extension without installing it, open the repo in VS Code and press **F5**.
+- **Data** lives in `~/.opencode`. To move it, set `OPENCODE_HOME`, and set the extension's `opencode.home` to match.
 
 ## Using the CLI
 
@@ -97,9 +174,219 @@ Install the `.vsix` (see [Install](#install)), or press **F5** in a checkout to 
 - **Notifications.** When a new relevant item has been analysed, a notification offers **Open Plan** and **Ignore**. Turn these off with `opencode.notifications`.
 - **Settings:** `opencode.cliPath`, `opencode.home` (must match the daemon's `OPENCODE_HOME`) and `opencode.notifications`.
 
+## Configuration
+
+Settings live in `~/.opencode/config.json`. The file is validated on load, and missing keys get defaults. Change settings with `opencode config set <key> <value>`, or edit the file and run `opencode daemon restart`.
+
+| Key                                             | Default                     | Meaning                                                                                                                                               |
+| ----------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                                                                            |
+| `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                                                                       |
+| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They run again after a daemon restart, or when the item has new activity |
+| `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                  |
+| `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run                                                                                                               |
+| `analysis.lazy`                                 | `false`                     | Plan only when you open an item. Triage still runs                                                                                                    |
+| `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                               |
+| `notifications.os` / `notifications.vscode`     | `true`                      | Where alerts appear                                                                                                                                   |
+| `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                               |
+
+Per-repo overrides (labels, poll interval, lazy mode, pause, models) are set with `opencode repo set` or **Edit Repository** in VS Code. A repo override only replaces the keys you set, so later changes to the global defaults still reach that repo.
+
+## For developers
+
+This section is for people who want to change openCODE itself. If you only want to use it, the sections above are enough.
+
+### Repository tour
+
+openCODE is a TypeScript monorepo using npm workspaces: strict mode, ESM with `NodeNext` (relative imports end in `.js`), built with `tsc -b` project references.
+
+```
+packages/
+  core/       The shared library. Everything that is logic lives here.
+    src/config.ts            config.json schema (zod) and loading
+    src/paths.ts             where ~/.opencode files live (OPENCODE_HOME override)
+    src/db/                  SQLite schema (drizzle) and openDb(), which runs migrations
+    drizzle/                 generated SQL migrations (never edit a merged one)
+    src/store/               the ONLY code that touches the DB: one module per table,
+                             plus transfer.ts (JSON export/import)
+    src/github/              Octokit client, poller, filters, thread fetch, posting (actions.ts)
+    src/repos/mirror.ts      bare blobless clones and git worktrees per repo
+    src/claude/              the `claude -p` runner, prompts and zod output schemas
+    src/pipeline/            profile, analyze (triage/plan/refine), implement, open-pr
+    src/cache.ts, budget.ts  input-hash cache keys and the daily spend guard
+    src/rpc/                 the RPC protocol shared with clients. Imports only `node:` modules,
+                             because the VS Code extension bundles it (a test enforces this)
+  daemon/     The long-running process.
+    src/main.ts              wiring: config, DB, GitHub, Claude, RPC server
+    src/service.ts           every RPC method, with zod param schemas
+    src/queue.ts             the persistent job queue (survives restarts)
+    src/rpc/                 the unix-socket JSON-RPC server and error mapping
+    src/notify.ts            OS notifications
+  cli/        The `opencode` binary (commander). A thin RPC client.
+    src/program.ts           all commands
+    src/daemon.ts            starting, stopping and connecting to the daemon
+    src/service.ts           `daemon install`: launchd plist and systemd unit
+  vscode/     The VS Code extension. A thin RPC client, bundled with esbuild.
+    src/extension.ts         tree view, commands, CodeLenses, status bar, notifications
+    src/connection.ts        RPC connection with reconnect and backoff
+    src/docs.ts, uris.ts     `opencode:` virtual documents (plans, drafts, profiles)
+    scripts/package.mjs      builds the .vsix
+docs/
+  ARCHITECTURE.md            the living design document
+  adr/                       architecture decision records
+.github/                     CI, CodeQL, PR-title check, release-please, issue and PR templates
+AGENTS.md                    conventions for every contributor, human or AI (the source of truth)
+```
+
+Dependencies only point one way: `cli` and `daemon` depend on `core`. `vscode` depends only on `@opencode/core/rpc`, never on `@opencode/core` itself, because it must not load native modules. ESLint enforces this.
+
+### Setting up a development environment
+
+```bash
+git clone https://github.com/kanavgoyal898/openCODE.git
+cd openCODE
+nvm use                 # or otherwise switch to Node 24 (.nvmrc)
+npm ci                  # installs all workspaces; builds better-sqlite3 for your Node
+npm run check           # lint + format check + build + tests: exactly what CI runs
+```
+
+If `npm run check` passes, your environment is ready. Recommended VS Code extensions are ESLint, Prettier and Vitest.
+
+### Running from source without touching your real data
+
+Everything openCODE stores is under one directory, `~/.opencode` by default. Point `OPENCODE_HOME` at a scratch directory while you develop, so experiments never touch your real database, mirrors or config:
+
+```bash
+npm run build
+export OPENCODE_HOME="$HOME/.opencode-dev"  # a separate home for development; delete it any time
+node packages/cli/dist/bin.js daemon start
+node packages/cli/dist/bin.js add octocat/Hello-World
+node packages/cli/dist/bin.js status
+node packages/cli/dist/bin.js daemon logs
+node packages/cli/dist/bin.js daemon stop
+```
+
+**The CLI from source.** Run `node packages/cli/dist/bin.js` (alias it as `ocd` if you like). The installed `opencode` from `npm install -g ./packages/cli` is a symlink to this checkout, so after `npm run build` it runs your latest code too.
+
+**The daemon from source.** `daemon start` launches `packages/daemon/dist/bin.js`. After changing daemon or core code, rebuild and then run `daemon restart`. The running daemon keeps the old code until then.
+
+**The extension.** Open the repo in VS Code and press **F5**. This builds everything and opens an **Extension Development Host** with the extension loaded from source. In that window, set `opencode.home` to the same directory as `OPENCODE_HOME`, and, if the installed `opencode` isn't this checkout, set `opencode.cliPath` to `/path/to/openCODE/packages/cli/dist/bin.js`. After the first build, run `chmod +x packages/cli/dist/bin.js` once; `tsc` doesn't set the executable bit, and `npm install -g ./packages/cli` is what normally sets it. Reload the window (⌘R / Ctrl+R) after rebuilding.
+
+**Watch mode.** `npx tsc -b -w` rebuilds TypeScript as you edit. The extension bundle is rebuilt by `npm run build`, or by `npm run bundle -w @opencode/vscode`.
+
+> Analysing real repositories calls Claude and costs money. Use a small repo (your own, or `octocat/Hello-World`), and keep `budget.dailyUsd` low in your dev home.
+
+### Everyday commands
+
+| Task                         | Command                                                    |
+| ---------------------------- | ---------------------------------------------------------- |
+| Install dependencies         | `npm ci`                                                   |
+| Build everything             | `npm run build` (`tsc -b`, then the extension bundle)      |
+| Type-check only              | `npm run typecheck`                                        |
+| Lint                         | `npm run lint`                                             |
+| Format / check formatting    | `npm run format` / `npm run format:check`                  |
+| All tests                    | `npm test`                                                 |
+| One test file                | `npx vitest run packages/core/src/cache.test.ts`           |
+| Tests matching a name        | `npx vitest run -t "posts the edited draft"`               |
+| Everything CI runs           | `npm run check` (**run before every commit**)              |
+| Build the `.vsix`            | `npm run package`                                          |
+| Check what the `.vsix` holds | `npm run package:check -w @opencode/vscode`                |
+| New DB migration             | `npm run db:generate -w @opencode/core -- --name <change>` |
+| Clean build output           | `npm run clean`                                            |
+
+### Testing
+
+- Tests are [vitest](https://vitest.dev/) files next to the code (`foo.ts` → `foo.test.ts`).
+- **Never call the real GitHub or Claude in tests.** Inject a fake: the GitHub `request` function and the Claude runner are both dependencies you can replace. See `packages/core/src/pipeline/analyze.test.ts` and `implement.test.ts` for the patterns.
+- **Git is real but local.** Mirror and implementation tests create temporary repos, with a local bare repo standing in for the push target.
+- **Every test uses its own `OPENCODE_HOME`** in a temp directory. Tests never touch `~/.opencode`.
+- **End-to-end CLI tests** (`packages/cli/src/program.test.ts`) run a real daemon service in-process with fake GitHub and Claude, and drive it through the CLI. They import the daemon from its built `dist`, so run `npx tsc -b` first if they fail mysteriously.
+- **Extension tests** cover the parts that don't need VS Code itself: tree model, URIs, the RPC connection (against a fake daemon), and that every command in `package.json` is registered.
+- New logic ships with tests, and a bug fix ships with a regression test.
+
+### Debugging
+
+| What                   | Where                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- |
+| Daemon log             | `opencode daemon logs` (or `$OPENCODE_HOME/logs/daemon.log`)                                            |
+| Daemon startup crashes | `$OPENCODE_HOME/logs/daemon.out` (stdout/stderr of the detached process)                                |
+| Extension log          | VS Code → Output panel → **openCODE** (or the command **openCODE: Show Log**)                           |
+| Extension breakpoints  | **F5**, then set breakpoints in `packages/vscode/src`; source maps are enabled                          |
+| The database           | `opencode db path`, then open it with `sqlite3` or any SQLite browser (read-only while the daemon runs) |
+| A full snapshot        | `opencode db export > snapshot.json`                                                                    |
+| What's queued          | `opencode status`                                                                                       |
+| What Claude cost       | `opencode cost`, `opencode history <ref>`                                                               |
+
+To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME=… node --inspect packages/daemon/dist/bin.js`. Then attach VS Code's debugger, or Chrome via `chrome://inspect`.
+
+### Making common changes
+
+**Add a CLI command.** Add it in `packages/cli/src/program.ts`. If it needs new data, add an RPC method first (below). Then add a case to `program.test.ts` and a line to the CLI table in this README.
+
+**Add an RPC method.**
+
+1. Add the handler with a strict zod param schema in `packages/daemon/src/service.ts`. Logic belongs in `core`; the handler should only call it.
+2. If a core error should reach users as a specific RPC error, map it in `packages/daemon/src/rpc/errors.ts`.
+3. A new method is compatible with older clients. Changing params or results of an existing method, **including adding a param**, is not, so bump `PROTOCOL_VERSION` in `packages/core/src/rpc/protocol.ts`.
+4. Document it in the method table in `docs/ARCHITECTURE.md`.
+
+**Change the database schema.**
+
+1. Edit `packages/core/src/db/schema.ts`.
+2. Run `npm run db:generate -w @opencode/core -- --name <change>`, and commit the generated SQL and `drizzle/meta`.
+3. Add any new column to the export schemas in `packages/core/src/store/transfer.ts`. A test fails if they diverge.
+4. Never edit a migration that has been merged; add a new one. Migrations run automatically when the daemon opens the DB.
+
+**Change a Claude prompt or output schema.** Prompts and zod schemas live in `packages/core/src/claude/`. Output is validated, and invalid output is retried once. Cached analyses are keyed by `packages/core/src/cache.ts`. **Bump `PROMPT_VERSION`** there whenever prompt wording or an output schema changes, or users keep getting cached results from the old prompt. Extend `CacheKeyInput` only when a new kind of input goes into the prompt.
+
+**Add an extension command.** Register it in `packages/vscode/src/extension.ts`, and declare it under `contributes.commands` (and `menus`, if it appears in one) in `packages/vscode/package.json`. `manifest.test.ts` fails if the two disagree. The extension may import only from `@opencode/core/rpc`.
+
+**Make a design decision.** If it is significant, write an ADR in `docs/adr/NNNN-title.md` using the template in ADR 0001, and update `docs/ARCHITECTURE.md`.
+
+### Safety rules you must not break
+
+These are product guarantees (AGENTS.md §6). Reviews and tests check them:
+
+1. **Draft-only by default.** Nothing is posted to GitHub and no code is written without an explicit approval action by the user. Every post is recorded in the `events` table.
+2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
+3. **Credit discipline.** Check the cache before calling Claude, respect the daily budget, and use the cheapest adequate model.
+4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
+5. **Never log or persist GitHub tokens.**
+
+## Troubleshooting
+
+**`opencode` runs some other program, or a Python traceback appears.** Another tool named `opencode` is earlier on your PATH, or your shell cached its location. Run `which -a opencode`. If openCODE's copy is listed first, run `rehash` (zsh) or `hash -r` (bash), or open a new terminal. Otherwise, remove or rename the other tool.
+
+**"Method not found" or a protocol-version error after upgrading.** The running daemon is older than your CLI or extension. Run `opencode daemon restart`.
+
+**VS Code says the daemon is offline.** The extension starts the daemon through the `opencode` CLI. Check that `opencode status` works in a terminal. If the CLI isn't on VS Code's PATH, set `opencode.cliPath`. If you use a custom `OPENCODE_HOME`, set `opencode.home` to match. Details are in the **openCODE** output channel.
+
+**`better-sqlite3` errors ("was compiled against a different Node.js version").** You switched Node versions after installing. Run `npm rebuild better-sqlite3`, or `npm ci`, under Node 24.
+
+**Nothing is analysed.** Check:
+
+- `opencode cost`: the daily budget may be used up;
+- `opencode repos`: the repo may be paused or lazy;
+- `opencode status`: jobs may be queued;
+- `opencode daemon logs`: for errors.
+
+Existing open items go to the backlog on purpose. Run `opencode plan <ref>` to analyse one.
+
+**GitHub errors (401/404).** Run `gh auth status`. For private repos, your `gh` login needs access to them.
+
+**The first plan on a large repo is slow.** The first analysis clones a mirror of the repository and builds its profile. Later runs reuse both.
+
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). AI agents must follow [AGENTS.md](AGENTS.md). In short: branch from `main`, use Conventional Commits, open a PR, and the PR is squash-merged once CI is green.
+Contributions are welcome. Before you start:
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [AGENTS.md](AGENTS.md) for the full conventions. AGENTS.md applies to humans and AI agents alike.
+2. Open or pick an issue using the issue forms, and discuss the approach first for anything non-trivial.
+3. Branch from `main` as `<type>/<short-description>`, for example `fix/poller-etag`.
+4. Use [Conventional Commits](https://www.conventionalcommits.org/), for example `feat(core): cache analyses by content hash`. The PR title must be one too, because it becomes the squash commit and the changelog entry.
+5. Run `npm run check`, open a PR using the template, and make sure CI and CodeQL are green.
+
+Releases are automated by release-please: never edit `CHANGELOG.md` or version fields by hand. Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
