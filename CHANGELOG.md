@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/kanavgoyal898/openCODE/compare/v1.3.0...v1.4.0) (2026-12-05)
+
+
+### Features
+
+* add the openCODE logo and a Next.js landing page ([#34](https://github.com/kanavgoyal898/openCODE/issues/34)) ([76a17e9](https://github.com/kanavgoyal898/openCODE/commit/76a17e952cf1086e4988a601b744eff3aee10fd9))
+
 ## [1.3.0](https://github.com/kanavgoyal898/openCODE/compare/v1.2.0...v1.3.0) (2026-12-05)
 
 
