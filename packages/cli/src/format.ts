@@ -18,7 +18,27 @@ export type Styles = ReturnType<typeof styles>;
 /** Visible width (ignores ANSI escapes). */
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 export const stripAnsi = (s: string) => s.replace(ANSI, '');
-const width = (s: string) => stripAnsi(s).length;
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const graphemes = (s: string) => Array.from(segmenter.segment(s), (x) => x.segment);
+/** Terminal columns of one grapheme: wide (CJK, fullwidth, emoji) = 2, combining marks = 0. */
+function cellWidth(g: string): number {
+  const cp = g.codePointAt(0)!;
+  if (/\p{Extended_Pictographic}/u.test(g) && (g.length > 1 || cp >= 0x1f000)) return 2;
+  if (/^\p{M}+$/u.test(g)) return 0;
+  return (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+    ? 2
+    : 1;
+}
+/** Visible width in terminal columns (ignores ANSI escapes). */
+export const width = (s: string) => graphemes(stripAnsi(s)).reduce((n, g) => n + cellWidth(g), 0);
 
 /**
  * Left-aligned columns separated by two spaces; the last column is never padded. With
@@ -44,17 +64,32 @@ export function table(rows: string[][], header?: string[], opts: { maxWidth?: nu
     .join('\n');
 }
 
+/** One line of at most `max` terminal columns, cut on grapheme boundaries. */
 export function truncate(s: string, max: number): string {
   const one = s.replace(/\s+/g, ' ').trim();
-  return one.length <= max ? one : `${one.slice(0, max - 1)}…`;
+  if (width(one) <= max) return one;
+  let out = '';
+  let w = 0;
+  for (const g of graphemes(one)) {
+    const cw = cellWidth(g);
+    if (w + cw > max - 1) break;
+    out += g;
+    w += cw;
+  }
+  return `${out}…`;
 }
+
+const seconds = (date: Date | string, now: number) => {
+  const t = new Date(date).getTime();
+  return Number.isNaN(t) ? null : Math.max(0, Math.round((now - t) / 1000));
+};
 
 export const usd = (n: number) => `$${n.toFixed(n !== 0 && n < 0.01 ? 4 : 2)}`;
 
 /** Compact age for tables: "45s", "3m", "2h", "5d", "4mo", "2y". */
 export function age(date: Date | string | null | undefined, now = Date.now()): string {
-  if (!date) return '—';
-  const s = Math.max(0, Math.round((now - new Date(date).getTime()) / 1000));
+  const s = date ? seconds(date, now) : null;
+  if (s === null) return '—';
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
@@ -73,36 +108,41 @@ export function terminalMarkdown(md: string, c: Styles, enabled: boolean): strin
   return md
     .split('\n')
     .map((line) => {
-      if (/^\s*```/.test(line)) {
+      if (/^\s*(```|~~~)/.test(line)) {
         inFence = !inFence;
         return c.dim(line);
       }
       if (inFence) return c.cyan(line);
       const h = /^(#{1,6})\s+(.*)$/.exec(line);
       if (h) return c.bold(h[1]!.length <= 2 ? h[2]!.toUpperCase() : h[2]!);
-      // Code spans are taken out first, so nothing inside them is treated as emphasis or a link.
-      return line
-        .split(/(`[^`]+`)/)
-        .map((part, i) =>
-          i % 2
-            ? c.cyan(part.slice(1, -1))
-            : part
-                .replace(
-                  /\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
-                  (_, t: string, u: string) => `${t} \uE000${u}\uE001`,
-                )
-                .replace(/\*\*([^*]+)\*\*/g, (_, x: string) => c.bold(x))
-                .replace(/\uE000([^\uE001]*)\uE001/g, (_, u: string) => c.dim(`(${u})`)),
-        )
-        .join('');
+      // Code spans (any backtick run, closed by the same run) are taken out first, so nothing
+      // inside them is treated as emphasis or a link.
+      let out = '';
+      let last = 0;
+      for (const m of line.matchAll(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g)) {
+        out += inline(line.slice(last, m.index), c) + c.cyan(m[2]!.trim());
+        last = m.index + m[0].length;
+      }
+      return out + inline(line.slice(last), c);
     })
     .join('\n');
 }
 
+/** Links as "text (url)" (URLs may hold balanced parentheses) and **bold**, outside code spans. */
+function inline(text: string, c: Styles): string {
+  return text
+    .replace(
+      /\[([^\]]+)\]\((https?:(?:[^()\s]|\([^()\s]*\))+)\)/g,
+      (_, t: string, u: string) => `${t} \uE000${u}\uE001`,
+    )
+    .replace(/\*\*([^*]+)\*\*/g, (_, x: string) => c.bold(x))
+    .replace(/\uE000([^\uE001]*)\uE001/g, (_, u: string) => c.dim(`(${u})`));
+}
+
 /** "3m ago", "2h ago", "5d ago". */
 export function ago(date: Date | string | null | undefined, now = Date.now()): string {
-  if (!date) return '—';
-  const s = Math.max(0, Math.round((now - new Date(date).getTime()) / 1000));
+  const s = date ? seconds(date, now) : null;
+  if (s === null) return '—';
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;

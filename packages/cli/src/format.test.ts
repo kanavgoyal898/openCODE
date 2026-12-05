@@ -44,4 +44,22 @@ describe('format', () => {
     const out = stripAnsi(terminalMarkdown(md, c, true));
     expect(out).toBe('STEPS\nRun npm test and ship docs (https://e.com)');
   });
+  it('handles review edge cases: widths, invalid dates, fences and code spans', () => {
+    expect(age('not a date')).toBe('—');
+    expect(ago('not a date')).toBe('—');
+    expect(stripAnsi(table([['修复崩溃', 'x']]))).toBe('修复崩溃  x');
+    expect(truncate('ab🚀🚀cd', 4)).toBe('ab…'); // never splits the emoji
+    expect(truncate('修复崩溃问题', 5)).toBe('修复…');
+    const c = styles(true);
+    const md = [
+      '~~~',
+      '**not bold**',
+      '~~~',
+      'use ``a `b` c`` and [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) **x**',
+    ].join('\n');
+    const out = terminalMarkdown(md, c, true);
+    expect(out).toContain(c.cyan('**not bold**'));
+    expect(out).toContain(c.cyan('a `b` c'));
+    expect(stripAnsi(out)).toContain('wiki (https://en.wikipedia.org/wiki/Foo_(bar)) x');
+  });
 });

@@ -2,7 +2,15 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
-import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
+import {
+  TriageOutputSchema,
+  type Analysis,
+  type Draft,
+  type Item,
+  type Note,
+  type Repo,
+  type RepoProfile,
+} from '@opencode/core';
 import {
   draftBodyHash,
   PROTOCOL_VERSION,
@@ -154,6 +162,18 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
 
   // ------------------------------------------------------------ rendering helpers
 
+  /**
+   * Text from GitHub or Claude, made safe for a terminal: control characters (escape sequences,
+   * carriage returns) and bidi overrides become visible `\u{…}` escapes, so they can't restyle,
+   * hide or overwrite other output.
+   */
+  const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
+  const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+  /** Stored triage output, validated (older or malformed rows are skipped, not trusted). */
+  const triageOf = (output: unknown): TriageView | undefined => {
+    const parsed = TriageOutputSchema.partial().safeParse(output);
+    return parsed.success ? parsed.data : undefined;
+  };
   /** Same colours as the VS Code sidebar: orange-ish new, blue analysed, purple in progress, green done. */
   const statusColor = (st: string) =>
     st === 'new' || st === 'triaged'
@@ -170,7 +190,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   const triageText = (t: TriageView | undefined) => {
     if (!t) return '';
     if (t.relevant === false) return s.dim('not relevant');
-    return [t.category, t.difficulty && difficultyColor(t.difficulty)].filter(Boolean).join(' · ');
+    return [t.category && line1(t.category), t.difficulty && difficultyColor(line1(t.difficulty))]
+      .filter(Boolean)
+      .join(' · ');
   };
   const marks = (i: WItem) =>
     (i.seen || !INBOX_STATUSES.has(i.status) ? ' ' : s.yellow('●')) + (i.starred ? s.yellow('★') : ' ');
@@ -179,12 +201,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const out: Record<number, TriageView> = {};
     for (let i = 0; i < items.length; i += 1000) {
       try {
-        Object.assign(
-          out,
-          await rpc<Record<number, TriageView>>('items.triage', {
-            itemIds: items.slice(i, i + 1000).map((x) => x.id),
-          }),
-        );
+        const got = await rpc<Record<number, unknown>>('items.triage', {
+          itemIds: items.slice(i, i + 1000).map((x) => x.id),
+        });
+        for (const [id, t] of Object.entries(got)) {
+          const v = triageOf(t);
+          if (v) out[Number(id)] = v;
+        }
       } catch (err) {
         if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return out;
         throw err;
@@ -203,7 +226,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           statusColor(i.status),
           triageText(triage[i.id]),
           s.dim(age(i.ghUpdatedAt)),
-          i.title.replace(/\s+/g, ' ').trim(),
+          line1(i.title),
         ];
       }),
       ['', 'ITEM', 'KIND', 'STATUS', 'TRIAGE', 'UPDATED', 'TITLE'].map((h) => s.dim(h)),
@@ -222,37 +245,38 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     };
     const indent = (text: string) => text.split('\n').map((l) => (l ? `  ${l}` : l));
     const { item } = d;
-    lines.push(`${s.cyan(`${d.repo.owner}/${d.repo.name}#${item.number}`)}: ${s.bold(item.title)}`);
+    lines.push(`${s.cyan(`${d.repo.owner}/${d.repo.name}#${item.number}`)}: ${s.bold(line1(item.title))}`);
     lines.push(
       [
         item.kind === 'pr' ? 'Pull request' : 'Issue',
         item.state,
         statusColor(item.status) + (item.starred ? ` ${s.yellow('★')}` : ''),
-        item.author ? `by ${item.author}` : '',
+        item.author ? `by ${line1(item.author)}` : '',
         item.ghUpdatedAt ? `updated ${ago(item.ghUpdatedAt)}` : '',
       ]
         .filter(Boolean)
         .join(s.dim(' · ')),
     );
-    if (item.labels.length) lines.push(s.dim(`labels: ${item.labels.join(', ')}`));
-    if (item.htmlUrl) lines.push(s.dim(item.htmlUrl));
+    if (item.labels.length) lines.push(s.dim(`labels: ${item.labels.map(line1).join(', ')}`));
+    if (item.htmlUrl) lines.push(s.dim(line1(item.htmlUrl)));
 
     const triage = d.analyses.find((a) => a.stage === 'triage');
-    if (triage) {
-      const t = triage.output as TriageView;
+    const t = triage && triageOf(triage.output);
+    if (triage && t) {
       section(
         'Triage',
         [t.relevant === false ? 'not relevant' : 'relevant', triage.model, usd(triage.costUsd)].join(' · '),
       );
       const badges = triageText(t);
       if (badges) lines.push(`  ${badges}`);
-      if (t.summary) lines.push(`  ${t.summary}`);
-      if (t.reason) lines.push(s.dim(`  ${t.reason}`));
+      if (t.summary) lines.push(`  ${line1(t.summary)}`);
+      if (t.reason) lines.push(s.dim(`  ${line1(t.reason)}`));
     }
 
     const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
     if (plan) {
-      const effort = (plan.output as { effort?: string } | null)?.effort;
+      const rawEffort = (plan.output as { effort?: unknown } | null)?.effort;
+      const effort = typeof rawEffort === 'string' ? line1(rawEffort) : undefined;
       section(
         'Plan',
         [
@@ -265,7 +289,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           .filter(Boolean)
           .join(' · '),
       );
-      lines.push(...indent(terminalMarkdown((plan.outputMd ?? '').trim(), s, color)));
+      lines.push(...indent(terminalMarkdown(clean((plan.outputMd ?? '').trim()), s, color)));
     } else {
       section('Plan');
       lines.push(s.dim(`  No plan yet. Run \`opencode plan ${ref}\`.`));
@@ -278,11 +302,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           : impl.tests?.passed === false
             ? s.red('tests failed')
             : s.dim('tests not run');
-      section('Implementation', impl.branch);
+      section('Implementation', line1(impl.branch));
       lines.push(
         `  ${impl.commitSha ? `commit ${impl.commitSha.slice(0, 7)}` : s.yellow('nothing committed')} · ${tests}`,
       );
-      if (impl.summary) lines.push(`  ${impl.summary}`);
+      if (impl.summary) lines.push(`  ${line1(impl.summary)}`);
     }
 
     const open = d.drafts.filter((x) => x.status === 'draft');
@@ -291,13 +315,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       section('Drafts', closed ? `${closed} posted or discarded` : '');
       for (const x of open) {
         lines.push(
-          `  ${s.cyan(`#${x.id}`)} ${x.type}${x.userEdited ? s.dim(' (edited)') : ''}: ${truncate(x.body, 80)}`,
+          `  ${s.cyan(`#${x.id}`)} ${x.type}${x.userEdited ? s.dim(' (edited)') : ''}: ${truncate(line1(x.body), 80)}`,
         );
       }
     }
     if (d.notes.length) {
       section('Notes');
-      for (const n of d.notes) lines.push(`  ${s.cyan(`#${n.id}`)} ${n.body}`);
+      for (const n of d.notes) lines.push(`  ${s.cyan(`#${n.id}`)} ${line1(n.body)}`);
     }
 
     const next: string[] = [];
@@ -305,8 +329,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     else {
       const comment = open.find((x) => x.type !== 'pr');
       if (comment) next.push(`opencode draft post ${comment.id}`);
-      if (!impl && item.kind === 'issue' && item.status !== 'done') next.push(`opencode implement ${ref}`);
-      if (impl?.commitSha && item.kind === 'issue' && item.status !== 'done') next.push(`opencode pr ${ref}`);
+      // Same preconditions as the implement pipeline, so Next never suggests a command that fails.
+      const workable =
+        item.kind === 'issue' && item.state === 'open' && item.status !== 'done' && item.status !== 'ignored';
+      if (!impl && workable && plan.outputMd?.trim()) next.push(`opencode implement ${ref}`);
+      if (impl?.commitSha && workable) next.push(`opencode pr ${ref}`);
       if (impl) next.push(`opencode changes ${ref}`);
     }
     if (next.length) {
@@ -503,11 +530,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (!repos.length) return out('No repositories yet. Add one with `opencode add owner/name`.');
       const counts = await Promise.all(
         repos.map((r) =>
+          // Counts are extra: a repo removed meanwhile or a slow call leaves its row without them.
           rpc<{ byStatus: Record<string, number>; unseen: number }>('items.counts', { repoId: r.id }).catch(
-            (err: unknown) => {
-              if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return null;
-              throw err;
-            },
+            () => null,
           ),
         ),
       );
@@ -656,7 +681,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (o.json) return json(d);
       const implementation = await rpc<{ record: ImplementationView } | null>('implement.get', {
         itemId: item.id,
-      }).catch(() => null);
+      }).catch((err: unknown) => {
+        // Only an older daemon without the method means "no implementation"; anything else is real.
+        if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return null;
+        throw err;
+      });
       out(showCard(d, implementation?.record ?? null, formatRef(parseItemRef(ref))));
     });
   program

@@ -335,6 +335,20 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('inbox')).out).not.toContain('●'); // opened by `show`
   });
 
+  it('show never suggests a command that would fail, and neutralises terminal escapes', async () => {
+    await cli('add octo/repo');
+    await settle();
+    await cli('plan octo/repo#1');
+    expect((await cli('show octo/repo#1')).out).toContain('opencode implement octo/repo#1');
+    await cli('ignore octo/repo#1');
+    expect((await cli('show octo/repo#1')).out).not.toContain('opencode implement');
+
+    await cli(`note add octo/repo#1 "fake\x1b[2K\x1b[1Aline\rover"`);
+    const out = (await cli('show octo/repo#1')).out;
+    expect(out.includes('\x1b') || out.includes('\r')).toBe(false);
+    expect(out).toContain('fake\\u{1b}[2K\\u{1b}[1Aline over');
+  });
+
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {
     await cli('add octo/repo');
     await settle();
