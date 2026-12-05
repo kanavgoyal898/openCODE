@@ -204,7 +204,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     });
     await settle();
     expect((await cli('inbox')).out).toContain('Nothing here');
-    expect((await cli('backlog')).out).toMatch(/octo\/repo#2\s+issue\s+backlog\s+Docs typo/);
+    const backlog = (await cli('backlog')).out;
+    expect(backlog).toMatch(/ITEM\s+KIND\s+STATUS\s+TRIAGE\s+UPDATED\s+TITLE/);
+    expect(backlog).toMatch(/octo\/repo#2\s+issue\s+backlog\s+\d+(s|m|h|d|mo|y)\s+Docs typo/);
+    expect(backlog).toContain('2 items');
+    expect((await cli('backlog --help')).out).toContain('●  unseen');
 
     const plan = await cli('plan octo/repo#1');
     expect(plan.code).toBe(0);
@@ -223,10 +227,15 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const show = await cli('show octo/repo#1');
     expect(show.out).toContain('octo/repo#1: Crash on start');
     expect(show.out).toContain('My own words');
+    expect(show.out).toMatch(/Plan {2}.*sonnet · \$0\.05/);
+    expect(show.out).toMatch(
+      new RegExp(`Next\\n {2}opencode draft post ${draftId}\\n {2}opencode implement octo/repo#1`),
+    );
 
     expect((await cli('history octo/repo#1')).out).toMatch(/plan\s+sonnet\s+\$0\.05/);
     expect((await cli('cost')).out).toMatch(/Today: \$0\.10 of \$5\.00/); // profile + plan
     expect((await cli('inbox')).out).toMatch(/octo\/repo#1\s+issue\s+analyzed/);
+    expect((await cli('repos')).out).toMatch(/octo\/repo\s+watching\s+0 new\s+1 active\s+1 backlog/);
   });
 
   it('edits the plan and profile through the editor and keeps them', async () => {
@@ -248,9 +257,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(JSON.parse(readFileSync(control.paths.config, 'utf8')).budget.dailyUsd).toBe(2.5);
     expect((await cli('config set pollIntervalSec 5')).code).toBe(1); // validated by the daemon
     expect((await cli('repo set octo/repo --pause --labels bug,ui')).out).toContain('Updated');
-    expect((await cli('repos')).out).toMatch(/octo\/repo\s+paused\s+labels: bug,ui/);
+    expect((await cli('repos')).out).toMatch(/octo\/repo\s+paused\s.*labels: bug,ui/);
     await cli('set octo/repo#2 --status ignored --star');
-    expect((await cli('items --status ignored')).out).toMatch(/#2\s+issue\s+ignored ★/);
+    expect((await cli('items --status ignored')).out).toMatch(/★\s+octo\/repo#2\s+issue\s+ignored/);
   });
 
   it('exports, refuses destructive actions without confirmation, then removes', async () => {
@@ -309,6 +318,21 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(posted.at(-1)).toMatchObject({ title: 'docs: note the fix', head: 'me:opencode/issue-1' });
     expect((await cli('changes octo/repo#1 --discard --yes')).out).toBe('Discarded.');
     expect((await cli('changes octo/repo#1')).err).toMatch(/No implementation/);
+  });
+
+  it('shows triage badges in lists and a triage section in the card', async () => {
+    await cli('add octo/repo');
+    await settle();
+    expect((await cli('triage octo/repo#1')).code).toBe(0);
+    await cli('set octo/repo#1 --status new');
+    expect((await cli('inbox')).out).toMatch(
+      /●\s+octo\/repo#1\s+issue\s+new\s+bug · easy\s+\S+\s+Crash on start/,
+    );
+    const show = (await cli('show octo/repo#1')).out;
+    expect(show).toMatch(/Triage {2}relevant · haiku · \$/);
+    expect(show).toContain('  bug · easy');
+    expect(show).toMatch(/Next\n {2}opencode plan octo\/repo#1$/);
+    expect((await cli('inbox')).out).not.toContain('●'); // opened by `show`
   });
 
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {

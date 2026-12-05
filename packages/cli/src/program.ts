@@ -3,7 +3,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { Analysis, Draft, Item, Note, Repo, RepoProfile } from '@opencode/core';
-import { draftBodyHash, PROTOCOL_VERSION, showDeceptiveChars, type RpcClient } from '@opencode/core/rpc';
+import {
+  draftBodyHash,
+  PROTOCOL_VERSION,
+  RpcError,
+  RpcErrorCode,
+  showDeceptiveChars,
+  type RpcClient,
+} from '@opencode/core/rpc';
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { DaemonControl } from './daemon.js';
 import {
@@ -15,7 +22,7 @@ import {
   type ServiceHost,
 } from './service.js';
 import { describeError } from './errors.js';
-import { ago, styles, table, truncate, usd, type Styles } from './format.js';
+import { age, ago, styles, table, terminalMarkdown, truncate, usd, type Styles } from './format.js';
 import type { Io } from './io.js';
 import {
   formatRef,
@@ -56,6 +63,33 @@ const ITEM_STATUSES = [
   'done',
   'ignored',
 ];
+/** Shown under `opencode inbox --help` (and backlog/items). */
+const LIST_HELP = `
+Columns:
+  ●  unseen (you haven't opened it)   ★  starred
+  STATUS   backlog → new → triaged → analyzed → approved → implementing → done (or ignored)
+  TRIAGE   Claude's quick read: category · difficulty (easy, medium, hard), or "not relevant"
+  UPDATED  time since the last change on GitHub
+
+Open one with \`opencode show owner/name#123\`.`;
+
+/** Triage fields the CLI shows (validated loosely: older rows may lack some). */
+interface TriageView {
+  relevant?: boolean;
+  category?: string;
+  difficulty?: string;
+  summary?: string;
+  reason?: string;
+}
+
+/** The parts of `implement.get` the CLI shows. */
+interface ImplementationView {
+  branch: string;
+  commitSha: string | null;
+  summary?: string;
+  tests?: { passed: boolean | null } | null;
+}
+
 /** What `inbox` shows by default: things that need a look. */
 const INBOX_STATUSES = new Set(['new', 'triaged', 'analyzed', 'approved', 'implementing']);
 
@@ -75,7 +109,8 @@ const csv = (v: string) =>
  * started on demand); output goes through `io` so tests can drive the CLI in-process.
  */
 export function buildProgram(io: Io, opts: CliOptions): { program: Command; done: () => void } {
-  const s: Styles = styles(io.isTTY && !io.env.NO_COLOR);
+  const color = io.isTTY && !io.env.NO_COLOR;
+  const s: Styles = styles(color);
   const control = opts.control ?? new DaemonControl({ client: `cli/${opts.version}`, env: io.env });
   let client: RpcClient | null = null;
   const rpc = async <T = unknown>(method: string, params?: unknown): Promise<T> => {
@@ -119,25 +154,167 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
 
   // ------------------------------------------------------------ rendering helpers
 
+  /** Same colours as the VS Code sidebar: orange-ish new, blue analysed, purple in progress, green done. */
   const statusColor = (st: string) =>
-    st === 'analyzed'
-      ? s.green(st)
-      : st === 'new'
-        ? s.yellow(st)
-        : st === 'ignored' || st === 'backlog'
-          ? s.dim(st)
-          : st;
-  const itemRows = (items: WItem[], repos: Map<number, WRepo>) =>
-    items.map((i) => {
-      const repo = repos.get(i.repoId);
-      return [
-        s.cyan(`${repo ? `${repo.owner}/${repo.name}` : '?'}#${i.number}`),
-        i.kind === 'pr' ? 'PR' : 'issue',
-        statusColor(i.status) + (i.starred ? ' ★' : ''),
-        truncate(i.title, 70),
-        s.dim(ago(i.ghUpdatedAt)),
-      ];
-    });
+    st === 'new' || st === 'triaged'
+      ? s.yellow(st)
+      : st === 'analyzed'
+        ? s.blue(st)
+        : st === 'approved' || st === 'implementing'
+          ? s.magenta(st)
+          : st === 'done'
+            ? s.green(st)
+            : s.dim(st);
+  const difficultyColor = (d: string) =>
+    d === 'easy' ? s.green(d) : d === 'medium' ? s.yellow(d) : d === 'hard' ? s.red(d) : d;
+  const triageText = (t: TriageView | undefined) => {
+    if (!t) return '';
+    if (t.relevant === false) return s.dim('not relevant');
+    return [t.category, t.difficulty && difficultyColor(t.difficulty)].filter(Boolean).join(' · ');
+  };
+  const marks = (i: WItem) =>
+    (i.seen || !INBOX_STATUSES.has(i.status) ? ' ' : s.yellow('●')) + (i.starred ? s.yellow('★') : ' ');
+  /** Latest triage per item; empty if the daemon is older than `items.triage`. */
+  const triageFor = async (items: WItem[]): Promise<Record<number, TriageView>> => {
+    const out: Record<number, TriageView> = {};
+    for (let i = 0; i < items.length; i += 1000) {
+      try {
+        Object.assign(
+          out,
+          await rpc<Record<number, TriageView>>('items.triage', {
+            itemIds: items.slice(i, i + 1000).map((x) => x.id),
+          }),
+        );
+      } catch (err) {
+        if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return out;
+        throw err;
+      }
+    }
+    return out;
+  };
+  const itemTable = (items: WItem[], repos: Map<number, WRepo>, triage: Record<number, TriageView>) =>
+    table(
+      items.map((i) => {
+        const repo = repos.get(i.repoId);
+        return [
+          marks(i),
+          s.cyan(`${repo ? `${repo.owner}/${repo.name}` : '?'}#${i.number}`),
+          i.kind === 'pr' ? 'PR' : 'issue',
+          statusColor(i.status),
+          triageText(triage[i.id]),
+          s.dim(age(i.ghUpdatedAt)),
+          i.title.replace(/\s+/g, ' ').trim(),
+        ];
+      }),
+      ['', 'ITEM', 'KIND', 'STATUS', 'TRIAGE', 'UPDATED', 'TITLE'].map((h) => s.dim(h)),
+      { maxWidth: io.columns },
+    );
+  /** The `opencode show` card: header, triage, plan, implementation, drafts, notes, next steps. */
+  const showCard = (
+    d: { item: WItem; repo: WRepo; analyses: WAnalysis[]; drafts: WDraft[]; notes: WNote[] },
+    impl: ImplementationView | null,
+    ref: string,
+  ): string => {
+    const lines: string[] = [];
+    const section = (title: string, meta = '') => {
+      lines.push('');
+      lines.push(`${s.bold(title)}${meta ? `  ${s.dim(meta)}` : ''}`);
+    };
+    const indent = (text: string) => text.split('\n').map((l) => (l ? `  ${l}` : l));
+    const { item } = d;
+    lines.push(`${s.cyan(`${d.repo.owner}/${d.repo.name}#${item.number}`)}: ${s.bold(item.title)}`);
+    lines.push(
+      [
+        item.kind === 'pr' ? 'Pull request' : 'Issue',
+        item.state,
+        statusColor(item.status) + (item.starred ? ` ${s.yellow('★')}` : ''),
+        item.author ? `by ${item.author}` : '',
+        item.ghUpdatedAt ? `updated ${ago(item.ghUpdatedAt)}` : '',
+      ]
+        .filter(Boolean)
+        .join(s.dim(' · ')),
+    );
+    if (item.labels.length) lines.push(s.dim(`labels: ${item.labels.join(', ')}`));
+    if (item.htmlUrl) lines.push(s.dim(item.htmlUrl));
+
+    const triage = d.analyses.find((a) => a.stage === 'triage');
+    if (triage) {
+      const t = triage.output as TriageView;
+      section(
+        'Triage',
+        [t.relevant === false ? 'not relevant' : 'relevant', triage.model, usd(triage.costUsd)].join(' · '),
+      );
+      const badges = triageText(t);
+      if (badges) lines.push(`  ${badges}`);
+      if (t.summary) lines.push(`  ${t.summary}`);
+      if (t.reason) lines.push(s.dim(`  ${t.reason}`));
+    }
+
+    const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+    if (plan) {
+      const effort = (plan.output as { effort?: string } | null)?.effort;
+      section(
+        'Plan',
+        [
+          effort && `effort ${effort}`,
+          plan.model,
+          usd(plan.costUsd),
+          ago(plan.createdAt),
+          plan.userEdited && 'edited by you',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+      lines.push(...indent(terminalMarkdown((plan.outputMd ?? '').trim(), s, color)));
+    } else {
+      section('Plan');
+      lines.push(s.dim(`  No plan yet. Run \`opencode plan ${ref}\`.`));
+    }
+
+    if (impl) {
+      const tests =
+        impl.tests?.passed === true
+          ? s.green('tests passed')
+          : impl.tests?.passed === false
+            ? s.red('tests failed')
+            : s.dim('tests not run');
+      section('Implementation', impl.branch);
+      lines.push(
+        `  ${impl.commitSha ? `commit ${impl.commitSha.slice(0, 7)}` : s.yellow('nothing committed')} · ${tests}`,
+      );
+      if (impl.summary) lines.push(`  ${impl.summary}`);
+    }
+
+    const open = d.drafts.filter((x) => x.status === 'draft');
+    const closed = d.drafts.length - open.length;
+    if (open.length || closed) {
+      section('Drafts', closed ? `${closed} posted or discarded` : '');
+      for (const x of open) {
+        lines.push(
+          `  ${s.cyan(`#${x.id}`)} ${x.type}${x.userEdited ? s.dim(' (edited)') : ''}: ${truncate(x.body, 80)}`,
+        );
+      }
+    }
+    if (d.notes.length) {
+      section('Notes');
+      for (const n of d.notes) lines.push(`  ${s.cyan(`#${n.id}`)} ${n.body}`);
+    }
+
+    const next: string[] = [];
+    if (!plan) next.push(`opencode plan ${ref}`);
+    else {
+      const comment = open.find((x) => x.type !== 'pr');
+      if (comment) next.push(`opencode draft post ${comment.id}`);
+      if (!impl && item.kind === 'issue' && item.status !== 'done') next.push(`opencode implement ${ref}`);
+      if (impl?.commitSha && item.kind === 'issue' && item.status !== 'done') next.push(`opencode pr ${ref}`);
+      if (impl) next.push(`opencode changes ${ref}`);
+    }
+    if (next.length) {
+      section('Next');
+      for (const n of next) lines.push(`  ${n}`);
+    }
+    return lines.join('\n');
+  };
   const confirm = async (question: string, yes: boolean | undefined, what = 'delete') => {
     if (yes) return;
     if (!io.isTTY) throw new UsageError(`Refusing to ${what} without confirmation; pass --yes.`);
@@ -324,15 +501,39 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const repos = await rpc<WRepo[]>('repos.list');
       if (o.json) return json(repos);
       if (!repos.length) return out('No repositories yet. Add one with `opencode add owner/name`.');
+      const counts = await Promise.all(
+        repos.map((r) =>
+          rpc<{ byStatus: Record<string, number>; unseen: number }>('items.counts', { repoId: r.id }).catch(
+            (err: unknown) => {
+              if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return null;
+              throw err;
+            },
+          ),
+        ),
+      );
       out(
         table(
-          repos.map((r) => [
-            s.bold(`${r.owner}/${r.name}`),
-            r.settings.paused ? s.yellow('paused') : 'active',
-            r.settings.lazy ? 'lazy' : '',
-            r.filters.labels?.length ? `labels: ${r.filters.labels.join(',')}` : '',
-            s.dim(`polled ${ago(r.lastPolledAt)}`),
-          ]),
+          repos.map((r, i) => {
+            const c = counts[i];
+            const active = c
+              ? [...INBOX_STATUSES].reduce((n, st) => n + (c.byStatus[st] ?? 0), 0)
+              : undefined;
+            return [
+              s.bold(`${r.owner}/${r.name}`),
+              r.settings.paused ? s.yellow('paused') : s.green('watching'),
+              c ? (c.unseen ? s.yellow(`${c.unseen} new`) : s.dim('0 new')) : '',
+              active === undefined ? '' : `${active} active`,
+              c ? s.dim(`${c.byStatus.backlog ?? 0} backlog`) : '',
+              s.dim(`polled ${ago(r.lastPolledAt)}`),
+              [
+                r.settings.lazy ? 'lazy' : '',
+                r.filters.labels?.length ? `labels: ${r.filters.labels.join(',')}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            ];
+          }),
+          ['REPO', 'STATE', 'NEW', 'ACTIVE', 'BACKLOG', 'POLLED', 'OPTIONS'].map((h) => s.dim(h)),
         ),
       );
     });
@@ -423,9 +624,17 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           });
           if (o.json) return json(items);
           if (!items.length) return out(s.dim('Nothing here.'));
-          out(table(itemRows(items, repos)));
+          out(itemTable(items, repos, await triageFor(items)));
+          const unseen = items.filter((i) => i.seen === false && INBOX_STATUSES.has(i.status)).length;
+          const more = items.length === o.limit ? ` · showing the first ${o.limit} (use --limit)` : '';
+          out(
+            s.dim(
+              `\n${items.length} item${items.length === 1 ? '' : 's'}${unseen ? ` · ${unseen} unseen` : ''}${more} · --help explains the columns`,
+            ),
+          );
         },
-      );
+      )
+      .addHelpText('after', LIST_HELP);
   listCmd('inbox', 'items that need a look (new, triaged, analysed, in progress)', INBOX_STATUSES);
   listCmd('backlog', 'items that were already open when the repo was added', new Set(['backlog']));
   listCmd('items', 'all items, any status', null);
@@ -445,41 +654,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       }>('items.get', { id: item.id });
       if (!d.item.seen) await rpc('items.update', { id: item.id, patch: { seen: true } });
       if (o.json) return json(d);
-      const triage = d.analyses.find((a) => a.stage === 'triage');
-      const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
-      out(s.bold(`${d.repo.owner}/${d.repo.name}#${d.item.number}: ${d.item.title}`));
-      out(
-        s.dim(
-          `${d.item.kind === 'pr' ? 'Pull request' : 'Issue'} · ${d.item.state} · ${d.item.status} · ${d.item.htmlUrl ?? ''}`,
-        ),
-      );
-      if (triage) {
-        const t = triage.output as {
-          category: string;
-          difficulty: string;
-          relevant: boolean;
-          summary: string;
-        };
-        out();
-        out(
-          `${s.bold('Triage')} (${t.category}, ${t.difficulty}${t.relevant ? '' : ', not relevant'}): ${t.summary}`,
-        );
-      }
-      out();
-      if (plan) out(plan.outputMd ?? '');
-      else out(s.dim(`No plan yet. Run \`opencode plan ${formatRef(parseItemRef(ref))}\`.`));
-      const open = d.drafts.filter((x) => x.status === 'draft');
-      if (open.length) {
-        out();
-        out(s.bold('Drafts'));
-        for (const x of open)
-          out(`  #${x.id} ${x.type}${x.userEdited ? ' (edited)' : ''}: ${truncate(x.body, 80)}`);
-      }
-      if (d.notes.length) {
-        out();
-        out(s.bold('Notes'));
-        for (const n of d.notes) out(`  #${n.id} ${n.body}`);
-      }
+      const implementation = await rpc<{ record: ImplementationView } | null>('implement.get', {
+        itemId: item.id,
+      }).catch(() => null);
+      out(showCard(d, implementation?.record ?? null, formatRef(parseItemRef(ref))));
     });
   program
     .command('track <item>')
