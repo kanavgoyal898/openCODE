@@ -376,7 +376,7 @@
     "package:check": "node scripts/package.mjs --dry-run"
   },
   "dependencies": {
-    "@opencode/core": "0.0.0"
+    "@opencode/core": "*"
   },
   "devDependencies": {
     "@types/vscode": "~1.95.0",

@@ -17,8 +17,8 @@
     "dist"
   ],
   "dependencies": {
-    "@opencode/core": "0.0.0",
-    "@opencode/daemon": "0.0.0",
+    "@opencode/core": "*",
+    "@opencode/daemon": "*",
     "commander": "^15.1.0"
   },
   "bin": {
