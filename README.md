@@ -156,6 +156,23 @@ opencode cost                          # today's Claude spend vs. the daily budg
 | Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm` |
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                   |
 
+What the output looks like:
+
+```text
+$ opencode inbox
+    ITEM                KIND   STATUS    TRIAGE        UPDATED  TITLE
+●★  facebook/react#123  issue  analyzed  bug · easy    2h       Crash when the config is empty
+●   facebook/react#130  PR     new                     15m      Fix the hydration warning
+    facebook/react#98   issue  triaged   not relevant  3d       Question about the roadmap
+
+3 items · 2 unseen · --help explains the columns
+```
+
+- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. **TRIAGE** is Claude's quick read (category and difficulty), and **UPDATED** is the time since the last change on GitHub. `opencode inbox --help` explains every column.
+- In a terminal, statuses use the same colours as the VS Code sidebar: yellow for new, blue for analysed, purple for approved or in progress, green for done. Difficulty is green, yellow or red. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour, and `--json` gives machine-readable output.
+- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, labels, link), the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**, the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
+- **`opencode repos`** shows each repo's unseen, active and backlog counts and when it was last polled.
+
 Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
 
 To implement an approved plan, run `opencode implement <ref>`. Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/<kind>-<n>`, and the result is committed locally. Nothing is pushed. Before it starts, openCODE asks you to confirm, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Review the result with `opencode changes <ref> --diff` (or open the worktree), and throw it away with `changes --discard`. A second run needs `--restart`. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).

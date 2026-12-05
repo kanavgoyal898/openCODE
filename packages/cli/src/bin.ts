@@ -10,6 +10,7 @@ const io: Io = {
   err: (t) => process.stderr.write(`${t}\n`),
   env: process.env,
   isTTY: Boolean(process.stdout.isTTY && process.stdin.isTTY),
+  columns: process.stdout.isTTY ? process.stdout.columns : undefined,
   confirm: async (q) => {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     try {
