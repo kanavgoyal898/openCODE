@@ -18,7 +18,7 @@
     "dist"
   ],
   "dependencies": {
-    "@opencode/core": "0.0.0",
+    "@opencode/core": "*",
     "zod": "^4.6.7"
   },
   "bin": {
