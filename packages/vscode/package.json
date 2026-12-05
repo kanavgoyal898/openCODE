@@ -424,7 +424,7 @@
     "@opencode/core": "*"
   },
   "devDependencies": {
-    "@types/vscode": "~1.95.0",
+    "@types/vscode": "~1.146.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2"
   }
