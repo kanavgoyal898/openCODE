@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0](https://github.com/kanavgoyal898/openCODE/compare/v1.1.0...v1.2.0) (2026-12-05)
+
+
+### Features
+
+* **cli:** coloured item tables, a show card and repo counts ([#30](https://github.com/kanavgoyal898/openCODE/issues/30)) ([fa9e3a7](https://github.com/kanavgoyal898/openCODE/commit/fa9e3a73f5abc270d901cf68da2f1eef6924490f))
+* **vscode:** richer sidebar with triage badges, counts and filtering ([#28](https://github.com/kanavgoyal898/openCODE/issues/28)) ([fdc7589](https://github.com/kanavgoyal898/openCODE/commit/fdc758997566238d2a6211b06b373c7b92fb67c1))
+
+
+### Bug Fixes
+
+* **daemon:** resume budget-held analyses when budget is available again ([#31](https://github.com/kanavgoyal898/openCODE/issues/31)) ([f58bc3b](https://github.com/kanavgoyal898/openCODE/commit/f58bc3b9119a11db3b2619041c20623cbccfe03a))
+
 ## [1.1.0](https://github.com/kanavgoyal898/openCODE/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
