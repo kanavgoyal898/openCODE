@@ -42,6 +42,8 @@ export type ItemKind = 'issue' | 'pr';
 export interface ItemCounts {
   byStatus: Partial<Record<string, number>>;
   unseen: number;
+  /** Open on GitHub: the number GitHub's tab shows. */
+  open?: number;
 }
 
 /** `items.counts` for a repo (`byKind` is missing from daemons before 1.3). */
@@ -55,7 +57,15 @@ export type Node =
    * "Issues" or "Pull requests" under a repo, like GitHub's two tabs. In filter mode `matches`
    * holds the already-filtered items to show.
    */
-  | { type: 'kind'; repo: WireRepo; kind: ItemKind; counts?: ItemCounts; matches?: WireItem[] }
+  | {
+      type: 'kind';
+      repo: WireRepo;
+      kind: ItemKind;
+      counts?: ItemCounts;
+      /** Filter mode: the matching items (and their triage) to list. */
+      matches?: WireItem[];
+      triage?: Record<number, TriageSummary>;
+    }
   | { type: 'group'; repo: WireRepo; kind: ItemKind; group: GroupKey; count?: number }
   | { type: 'item'; repo: WireRepo; item: WireItem; triage?: TriageSummary }
   /** `key` must be unique in the tree (VS Code rejects duplicate ids). */
@@ -93,7 +103,6 @@ export interface NodeView {
 
 const KIND_LABEL: Record<ItemKind, string> = { issue: 'Issues', pr: 'Pull requests' };
 const KIND_ICON: Record<ItemKind, string> = { issue: 'issues', pr: 'git-pull-request' };
-const CLOSED = ['done', 'ignored'];
 
 /** Status icons where the status matters more than the kind; otherwise the kind's icon. */
 const STATUS_ICON: Partial<Record<string, string>> = {
@@ -161,9 +170,7 @@ export function view(node: Node, now = Date.now()): NodeView {
     }
     case 'kind': {
       const c = node.counts;
-      const open = c
-        ? Object.entries(c.byStatus).reduce((n, [st, k]) => n + (CLOSED.includes(st) ? 0 : (k ?? 0)), 0)
-        : undefined;
+      const open = c?.open;
       const description = node.matches
         ? `${node.matches.length} match${node.matches.length === 1 ? '' : 'es'}`
         : [open !== undefined ? `${open} open` : '', c?.unseen ? `${c.unseen} new` : '']
@@ -259,10 +266,14 @@ export function repoChildren(repo: WireRepo, counts?: RepoCounts): Node[] {
 }
 
 /** In filter mode: one tab per kind that has matches (empty kinds are hidden). */
-export function filteredRepoChildren(repo: WireRepo, matches: WireItem[]): Node[] {
+export function filteredRepoChildren(
+  repo: WireRepo,
+  matches: WireItem[],
+  triage: Record<number, TriageSummary> = {},
+): Node[] {
   return (['issue', 'pr'] as const).flatMap((kind): Node[] => {
     const mine = matches.filter((i) => i.kind === kind);
-    return mine.length ? [{ type: 'kind', repo, kind, matches: mine }] : [];
+    return mine.length ? [{ type: 'kind', repo, kind, matches: mine, triage }] : [];
   });
 }
 

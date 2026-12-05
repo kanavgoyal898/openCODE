@@ -517,7 +517,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           rpc<{
             byStatus: Record<string, number>;
             unseen: number;
-            byKind?: Record<'issue' | 'pr', { byStatus: Record<string, number> }>;
+            byKind?: Record<'issue' | 'pr', { open?: number }>;
           }>('items.counts', { repoId: r.id }).catch(() => null),
         ),
       );
@@ -525,14 +525,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         table(
           repos.map((r, i) => {
             const c = counts[i];
-            // Open = everything not done or ignored, per kind (like GitHub's tab counts).
+            // Open on GitHub, per kind: the numbers on GitHub's Issues / Pull requests tabs.
             const open = (kind: 'issue' | 'pr') => {
-              const k = c?.byKind?.[kind];
-              if (!k) return '';
-              const n = Object.entries(k.byStatus).reduce(
-                (sum, [st, x]) => sum + (st === 'done' || st === 'ignored' ? 0 : x),
-                0,
-              );
+              const n = c?.byKind?.[kind]?.open;
+              if (n === undefined) return '';
               return `${n} ${kind === 'pr' ? (n === 1 ? 'PR' : 'PRs') : n === 1 ? 'issue' : 'issues'}`;
             };
             return [
@@ -614,7 +610,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       .addOption(new Option('--kind <kind>').choices(['issue', 'pr']))
       .option('--starred', 'only starred items')
       .option('--unseen', 'only items you have not opened')
-      .option('--limit <n>', 'maximum rows', int, 50)
+      .option('--limit <n>', 'maximum rows per section (issues, pull requests; total with --json)', int, 50)
       .option('--json')
       .action(
         async (

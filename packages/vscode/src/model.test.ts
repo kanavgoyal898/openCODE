@@ -84,8 +84,13 @@ describe('tree model', () => {
   });
 
   it('splits a repo into Issues and Pull requests tabs, like GitHub', () => {
-    const issueCounts = { byStatus: { new: 2, analyzed: 1, backlog: 40, done: 3, ignored: 1 }, unseen: 2 };
-    const prCounts = { byStatus: { new: 1, done: 2 }, unseen: 0 };
+    // 43 not done in openCODE, but only 41 still open on GitHub (GitHub's tab count wins).
+    const issueCounts = {
+      byStatus: { new: 2, analyzed: 1, backlog: 40, done: 3, ignored: 1 },
+      unseen: 2,
+      open: 41,
+    };
+    const prCounts = { byStatus: { new: 1, done: 2 }, unseen: 0, open: 1 };
     const counts = {
       byStatus: { new: 3, analyzed: 1, backlog: 40, done: 5, ignored: 1 },
       unseen: 2,
@@ -101,7 +106,7 @@ describe('tree model', () => {
         id: 'kind:1:issue',
         label: 'Issues',
         icon: 'issues',
-        description: '43 open · 2 new',
+        description: '41 open · 2 new',
         collapsible: 'expanded',
       },
       { id: 'kind:1:pr', label: 'Pull requests', icon: 'git-pull-request', description: '1 open' },
@@ -122,7 +127,9 @@ describe('tree model', () => {
 
   it('splits filter matches by kind and hides empty tabs', () => {
     const issue = { ...item, id: 6, kind: 'issue' as const };
-    expect(filteredRepoChildren(repo, [item, issue]).map((n) => view(n))).toMatchObject([
+    const tabs = filteredRepoChildren(repo, [item, issue], { 6: triage });
+    expect(tabs[0]).toMatchObject({ matches: [issue], triage: { 6: triage } }); // triage passed down
+    expect(tabs.map((n) => view(n))).toMatchObject([
       { label: 'Issues', description: '1 match' },
       { label: 'Pull requests', description: '1 match' },
     ]);

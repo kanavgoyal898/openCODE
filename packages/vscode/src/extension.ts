@@ -858,7 +858,7 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
           const triage = await this.triageFor(all);
           const hits = all.filter((i) => matchesFilter(i, triage[i.id], this.filter!.parsed));
           return hits.length
-            ? filteredRepoChildren(node.repo, hits)
+            ? filteredRepoChildren(node.repo, hits, triage)
             : [{ type: 'message', key: `${node.repo.id}:nomatch`, text: 'No matching items' }];
         }
         // Fresh counts, so the tab counts agree with what the tabs list now.
@@ -866,26 +866,23 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
       }
       if (node.type === 'kind') {
         if (node.matches) {
-          const triage = await this.triageFor(node.matches);
           return node.matches.map((item): Node => ({
             type: 'item',
             repo: node.repo,
             item,
-            triage: triage[item.id],
+            triage: node.triage?.[item.id],
           }));
         }
-        const [items, counts] = await Promise.all([
-          this.rpc<WireItem[]>('items.list', {
-            repoId: node.repo.id,
-            kind: node.kind,
-            status: [...ACTIVE_STATUSES],
-            limit: 200,
-          }),
-          this.countsFor(node.repo.id),
-        ]);
+        const items = await this.rpc<WireItem[]>('items.list', {
+          repoId: node.repo.id,
+          kind: node.kind,
+          status: [...ACTIVE_STATUSES],
+          limit: 200,
+        });
+        // Group counts come from the same snapshot as the tab's own counts (fetched by the repo).
         return kindChildren(node.repo, node.kind, items, {
           triage: await this.triageFor(items),
-          counts: counts?.byKind?.[node.kind],
+          counts: node.counts,
         });
       }
       if (node.type === 'group') {
