@@ -361,6 +361,49 @@ describe('repos.add + polling', () => {
     expect(listItems(h.db).filter((i) => i.status === 'backlog')).toHaveLength(0);
   });
 
+  it('resumes analyses held by the daily budget once money is available again', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    expect(svc.resumeHeld()).toBe(0); // nothing held: no-op
+
+    // A $0.01 cap runs out during the first analysis, so the rest is held, not dropped.
+    await call('config.update', { patch: { budget: { dailyUsd: 0.01 } } });
+    etag++;
+    ghIssues.push(issue(3, new Date().toISOString(), { title: 'New crash' }));
+    await svc.pollOnce(repo.id);
+    await settle();
+    const held = listItems(h.db).find((i) => i.number === 3)!;
+    expect(held).toMatchObject({ status: 'new', queuedAt: expect.any(Date) });
+    expect(svc.resumeHeld()).toBe(0); // still out of budget
+
+    // The cap is raised (the same check passes after midnight, when today's spend resets),
+    // but a paused repo spends nothing: its items stay held until it is resumed.
+    await call('config.update', { patch: { budget: { dailyUsd: 5 } } });
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: true } } });
+    expect(svc.resumeHeld()).toBe(0);
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: null } } });
+    expect(svc.resumeHeld()).toBe(1);
+    await settle();
+    expect(getItem(h.db, held.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
+    expect(svc.resumeHeld()).toBe(0); // resumed once, not on every tick
+  });
+
+  it('resumes held work at the next local day', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    // A $0.01 cap runs out during the first analysis (the profile build), so the rest is held.
+    await call('config.update', { patch: { budget: { dailyUsd: 0.01 } } });
+    etag++;
+    ghIssues.push(issue(4, new Date().toISOString()));
+    await svc.pollOnce(repo.id);
+    await settle();
+    expect(listItems(h.db).find((i) => i.number === 4)!.status).toBe('new');
+    expect(svc.resumeHeld()).toBe(0);
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 30); // DST-safe
+    expect(svc.resumeHeld(tomorrow)).toBe(1);
+  });
+
   it('backs off after poll failures instead of retrying every tick', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
