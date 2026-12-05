@@ -6,6 +6,7 @@
   "description": "Watch GitHub repos; Claude Code triages new issues and PRs, plans the work and drafts comments, before you write code (draft-only).",
   "license": "MIT",
   "publisher": "kanavgoyal898",
+  "icon": "media/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/kanavgoyal898/openCODE"
@@ -28,7 +29,7 @@
         {
           "id": "opencode",
           "title": "openCODE",
-          "icon": "$(eye)"
+          "icon": "media/activity.svg"
         }
       ]
     },
