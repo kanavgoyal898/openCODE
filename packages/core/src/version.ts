@@ -1,2 +1,2 @@
 /** Package version, kept in sync by release-please. */
-export const VERSION_STRING = '0.0.0'; // x-release-please-version
+export const VERSION_STRING = '1.0.0'; // x-release-please-version
