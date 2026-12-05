@@ -7,6 +7,7 @@ import {
   deleteAnalysis,
   findCachedAnalysis,
   latestAnalysis,
+  latestTriageByItem,
   listAnalyses,
   saveAnalysis,
   updateAnalysisByUser,
@@ -20,7 +21,7 @@ import {
   updateDraftBody,
 } from './drafts.js';
 import { ConflictError, NotFoundError } from './errors.js';
-import { deleteItem, findItem, getItem, listItems, updateItem, upsertItem } from './items.js';
+import { countItems, deleteItem, findItem, getItem, listItems, updateItem, upsertItem } from './items.js';
 import { addNote, deleteNote, listNotes, updateNote } from './notes.js';
 import {
   createRepo,
@@ -125,6 +126,42 @@ describe('items', () => {
     expect(listAnalyses(h.db, it1.id)).toEqual([]);
     expect(listDrafts(h.db)).toEqual([]);
     expect(listNotes(h.db, { repoId: repo.id }).map((n) => n.body)).toEqual(['repo-wide']);
+  });
+});
+
+describe('sidebar summaries', () => {
+  it('returns the latest well-formed triage per item in one call', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const a = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const b = upsertItem(h.db, repo.id, item({ number: 2 })).item;
+    const c = upsertItem(h.db, repo.id, item({ number: 3 })).item;
+    const t = (relevant: boolean, difficulty: string) => ({
+      relevant,
+      category: 'bug',
+      difficulty,
+      summary: 's',
+      reason: 'r',
+      needsComment: false,
+    });
+    saveAnalysis(h.db, { itemId: a.id, stage: 'triage', inputHash: '1', output: t(false, 'hard') });
+    saveAnalysis(h.db, { itemId: a.id, stage: 'triage', inputHash: '2', output: t(true, 'easy') });
+    saveAnalysis(h.db, { itemId: b.id, stage: 'triage', inputHash: '3', output: { garbage: true } });
+    saveAnalysis(h.db, { itemId: c.id, stage: 'plan', inputHash: '4', output: t(true, 'easy') });
+    const { needsComment: _n, ...want } = t(true, 'easy');
+    expect(latestTriageByItem(h.db, [a.id, b.id, c.id])).toEqual({ [a.id]: want });
+    expect(latestTriageByItem(h.db, [])).toEqual({});
+  });
+
+  it('counts items by status and unseen open work', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const ids = [1, 2, 3, 4].map((n) => upsertItem(h.db, repo.id, item({ number: n })).item.id);
+    updateItem(h.db, ids[1]!, { status: 'backlog' });
+    updateItem(h.db, ids[2]!, { status: 'analyzed', seen: true });
+    updateItem(h.db, ids[3]!, { status: 'done' });
+    expect(countItems(h.db, repo.id)).toEqual({
+      byStatus: { new: 1, backlog: 1, analyzed: 1, done: 1 },
+      unseen: 1,
+    });
   });
 });
 

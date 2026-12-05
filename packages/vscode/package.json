@@ -55,13 +55,13 @@
       },
       {
         "command": "opencode.addRepo",
-        "title": "Add Repository…",
+        "title": "Add Repository\u2026",
         "category": "openCODE",
         "icon": "$(add)"
       },
       {
         "command": "opencode.removeRepo",
-        "title": "Remove Repository…",
+        "title": "Remove Repository\u2026",
         "category": "openCODE",
         "icon": "$(trash)"
       },
@@ -114,13 +114,13 @@
       },
       {
         "command": "opencode.refine",
-        "title": "Refine Plan…",
+        "title": "Refine Plan\u2026",
         "category": "openCODE",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.implement",
-        "title": "Implement (edits code in a worktree)…",
+        "title": "Implement (edits code in a worktree)\u2026",
         "category": "openCODE",
         "icon": "$(tools)"
       },
@@ -131,13 +131,13 @@
       },
       {
         "command": "opencode.openPr",
-        "title": "Open Pull Request…",
+        "title": "Open Pull Request\u2026",
         "category": "openCODE",
         "icon": "$(git-pull-request)"
       },
       {
         "command": "opencode.discardImplementation",
-        "title": "Discard Implementation…",
+        "title": "Discard Implementation\u2026",
         "category": "openCODE"
       },
       {
@@ -201,6 +201,18 @@
         "command": "opencode.showLog",
         "title": "Show Log",
         "category": "openCODE"
+      },
+      {
+        "command": "opencode.filter",
+        "title": "Filter Items\u2026",
+        "category": "openCODE",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "opencode.clearFilter",
+        "title": "Clear Filter",
+        "category": "openCODE",
+        "icon": "$(clear-all)"
       }
     ],
     "menus": {
@@ -227,6 +239,16 @@
         {
           "command": "opencode.showLog",
           "when": "view == opencode.items"
+        },
+        {
+          "command": "opencode.clearFilter",
+          "when": "view == opencode.items && opencode.filtered",
+          "group": "navigation@6"
+        },
+        {
+          "command": "opencode.filter",
+          "when": "view == opencode.items",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [
@@ -293,7 +315,7 @@
         {
           "command": "opencode.plan",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
-          "group": "inline"
+          "group": "inline@1"
         },
         {
           "command": "opencode.pollNow",
@@ -349,6 +371,11 @@
           "command": "opencode.openPr",
           "when": "view == opencode.items && viewItem =~ /^item\\.issue\\.implementing/",
           "group": "2_implement@3"
+        },
+        {
+          "command": "opencode.openOnGitHub",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "inline@2"
         }
       ],
       "commandPalette": [

@@ -23,12 +23,29 @@ export interface WireItem {
   htmlUrl: string | null;
   author: string | null;
   labels: string[];
+  /** Last activity on GitHub. */
+  ghUpdatedAt?: string | null;
+}
+
+/** Latest triage result for an item (`items.triage`). */
+export interface TriageSummary {
+  relevant: boolean;
+  category: string;
+  difficulty: string;
+  summary: string;
+  reason: string;
+}
+
+/** `items.counts` for a repo. */
+export interface RepoCounts {
+  byStatus: Partial<Record<string, number>>;
+  unseen: number;
 }
 
 export type Node =
-  | { type: 'repo'; repo: WireRepo }
-  | { type: 'group'; repo: WireRepo; group: GroupKey }
-  | { type: 'item'; repo: WireRepo; item: WireItem }
+  | { type: 'repo'; repo: WireRepo; counts?: RepoCounts }
+  | { type: 'group'; repo: WireRepo; group: GroupKey; count?: number }
+  | { type: 'item'; repo: WireRepo; item: WireItem; triage?: TriageSummary }
   /** `key` must be unique in the tree (VS Code rejects duplicate ids). */
   | { type: 'message'; key: string; text: string; command?: string };
 
@@ -50,38 +67,78 @@ export interface NodeView {
   label: string;
   description?: string;
   tooltip?: string;
+  /** Markdown hover card (untrusted text is escaped); preferred over `tooltip` when set. */
+  tooltipMarkdown?: string;
   /** Codicon id. */
   icon?: string;
+  /** Theme color id for the icon, e.g. `charts.orange`. */
+  iconColor?: string;
   contextValue?: string;
   collapsible: 'none' | 'collapsed' | 'expanded';
   /** Command run on click. */
   command?: { id: string; args: unknown[] };
 }
 
-const STATUS_ICON: Record<string, string> = {
-  new: 'circle-filled',
-  triaged: 'search',
-  analyzed: 'lightbulb',
-  approved: 'check',
+/** Status icons where the status matters more than the kind; otherwise the kind's icon. */
+const STATUS_ICON: Partial<Record<string, string>> = {
   implementing: 'tools',
+  approved: 'check',
   done: 'pass',
   ignored: 'circle-slash',
-  backlog: 'archive',
+};
+const STATUS_COLOR: Partial<Record<string, string>> = {
+  new: 'charts.orange',
+  triaged: 'charts.yellow',
+  analyzed: 'charts.blue',
+  approved: 'charts.green',
+  implementing: 'charts.purple',
+  done: 'testing.iconPassed',
+  ignored: 'disabledForeground',
 };
 
-export function view(node: Node): NodeView {
+/** Escape text for a MarkdownString (issue titles, labels and Claude output are untrusted). */
+export function escapeMarkdown(s: string): string {
+  return s.replace(/[\\`*_{}[\]()#+\-.!|<>~$&]/g, '\\$&').replace(/\n/g, ' ');
+}
+
+/** `2h`, `3d`, `5mo`: compact age for tree descriptions. */
+export function shortAge(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return '';
+  const s = (now - new Date(iso).getTime()) / 1000;
+  if (!Number.isFinite(s)) return '';
+  if (s < 60) return 'now';
+  for (const [n, u] of [
+    [31536000, 'y'],
+    [2592000, 'mo'],
+    [86400, 'd'],
+    [3600, 'h'],
+    [60, 'm'],
+  ] as const) {
+    if (s >= n) return `${Math.floor(s / n)}${u}`;
+  }
+  return '';
+}
+
+export function view(node: Node, now = Date.now()): NodeView {
   switch (node.type) {
     case 'repo': {
       const r = node.repo;
-      const flags = [r.settings.paused ? 'paused' : '', r.settings.lazy ? 'lazy' : '']
-        .filter(Boolean)
-        .join(', ');
+      const c = node.counts;
+      const active = c ? ACTIVE_STATUSES.reduce((n, st) => n + (c.byStatus[st] ?? 0), 0) : undefined;
+      const parts = [
+        r.settings.paused ? 'paused' : '',
+        r.settings.lazy ? 'lazy' : '',
+        c?.unseen ? `${c.unseen} new` : '',
+        active !== undefined && active !== c?.unseen ? `${active} active` : '',
+        r.lastPolledAt ? `polled ${shortAge(r.lastPolledAt, now)}` : '',
+      ].filter(Boolean);
       return {
         id: `repo:${r.id}`,
         label: `${r.owner}/${r.name}`,
-        description: flags || undefined,
+        description: parts.join(' · ') || undefined,
         tooltip: `${r.owner}/${r.name}${r.lastPolledAt ? `\nLast polled ${new Date(r.lastPolledAt).toLocaleString()}` : ''}`,
         icon: r.settings.paused ? 'debug-pause' : 'repo',
+        iconColor: c?.unseen ? 'charts.orange' : undefined,
         contextValue: r.settings.paused ? 'repo.paused' : 'repo',
         collapsible: 'expanded',
       };
@@ -91,6 +148,7 @@ export function view(node: Node): NodeView {
       return {
         id: `group:${node.repo.id}:${node.group}`,
         label: g.label,
+        description: node.count !== undefined ? String(node.count) : undefined,
         tooltip: g.hint,
         icon: node.group === 'backlog' ? 'archive' : 'history',
         contextValue: `group.${node.group}`,
@@ -99,16 +157,48 @@ export function view(node: Node): NodeView {
     }
     case 'item': {
       const i = node.item;
+      const t = node.triage;
       const ref = `${node.repo.owner}/${node.repo.name}#${i.number}`;
+      const irrelevant = t && !t.relevant;
+      const unseen = !i.seen && (ACTIVE_STATUSES as readonly string[]).includes(i.status);
+      const description = [
+        i.starred ? '★' : '',
+        unseen ? 'new' : '',
+        irrelevant ? 'not relevant' : t ? `${t.category} · ${t.difficulty}` : '',
+        i.status === 'new' || i.status === 'backlog' ? '' : i.status,
+        shortAge(i.ghUpdatedAt, now),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const kindName = i.kind === 'pr' ? 'Pull request' : 'Issue';
+      const md = [
+        `**#${i.number} ${escapeMarkdown(i.title)}**`,
+        `$(${i.kind === 'pr' ? 'git-pull-request' : 'issues'}) ${kindName} by ${escapeMarkdown(i.author ?? 'unknown')} · ${escapeMarkdown(i.state)}` +
+          (i.ghUpdatedAt ? ` · updated ${shortAge(i.ghUpdatedAt, now)} ago` : ''),
+        i.labels.length ? `$(tag) ${i.labels.map(escapeMarkdown).join(' · ')}` : '',
+        t
+          ? `---\n\n**Triage:** ${t.relevant ? 'relevant' : 'not relevant'} · ${escapeMarkdown(t.category)} · ${escapeMarkdown(t.difficulty)}` +
+            (t.summary ? `\n\n${escapeMarkdown(t.summary)}` : '') +
+            (t.reason ? `\n\n_${escapeMarkdown(t.reason)}_` : '')
+          : '',
+        `---\n\nStatus: **${escapeMarkdown(i.status)}**${i.starred ? ' · ★ starred' : ''} · click for details`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       return {
         id: `item:${i.id}`,
-        label: `${i.seen ? '' : '● '}#${i.number} ${i.title}`,
-        description: `${i.kind === 'pr' ? 'PR · ' : ''}${i.status}${i.starred ? ' ★' : ''}`,
-        tooltip: `${ref}\n${i.title}\n${i.kind === 'pr' ? 'Pull request' : 'Issue'} by ${i.author ?? 'unknown'} · ${i.state}${i.labels.length ? `\nLabels: ${i.labels.join(', ')}` : ''}`,
-        icon:
-          i.kind === 'pr' && i.status === 'new'
-            ? 'git-pull-request'
-            : (STATUS_ICON[i.status] ?? 'circle-outline'),
+        label: `#${i.number} ${i.title}`,
+        description: description || undefined,
+        tooltip: `${ref}\n${i.title}\n${kindName} by ${i.author ?? 'unknown'} · ${i.state}${i.labels.length ? `\nLabels: ${i.labels.join(', ')}` : ''}`,
+        tooltipMarkdown: md,
+        icon: STATUS_ICON[i.status] ?? (i.kind === 'pr' ? 'git-pull-request' : 'issues'),
+        iconColor: irrelevant
+          ? 'disabledForeground'
+          : unseen
+            ? 'charts.orange'
+            : i.status === 'new'
+              ? undefined
+              : STATUS_COLOR[i.status],
         contextValue: `item.${i.kind}.${i.status}${i.starred ? '.starred' : ''}`,
         collapsible: 'none',
         command: { id: 'opencode.openItem', args: [node] },
@@ -126,12 +216,123 @@ export function view(node: Node): NodeView {
 }
 
 /** Items directly under a repo node, then its (collapsed) groups. */
-export function repoChildren(repo: WireRepo, active: WireItem[]): Node[] {
+export function repoChildren(
+  repo: WireRepo,
+  active: WireItem[],
+  extra: { triage?: Record<number, TriageSummary>; counts?: RepoCounts } = {},
+): Node[] {
+  const count = (g: GroupKey) =>
+    extra.counts ? GROUPS[g].statuses.reduce((n, st) => n + (extra.counts!.byStatus[st] ?? 0), 0) : undefined;
   return [
-    ...active.map((item): Node => ({ type: 'item', repo, item })),
-    { type: 'group', repo, group: 'backlog' },
-    { type: 'group', repo, group: 'closed' },
+    ...active.map((item): Node => ({ type: 'item', repo, item, triage: extra.triage?.[item.id] })),
+    { type: 'group', repo, group: 'backlog', count: count('backlog') },
+    { type: 'group', repo, group: 'closed', count: count('closed') },
   ];
+}
+
+// ---------------------------------------------------------------- filter
+
+export interface ItemFilter {
+  text: string[];
+  is: string[];
+  labels: string[];
+  statuses: string[];
+  difficulties: string[];
+  categories: string[];
+  authors: string[];
+  numbers: number[];
+}
+
+/** Filter keys and the values `is:` accepts (shown in the filter prompt). */
+export const FILTER_HELP =
+  'Text, #number, is:unseen|starred|relevant|irrelevant|issue|pr|open|closed, label:, status:, difficulty:, category:, author:';
+
+/**
+ * Parse a sidebar filter such as `is:unseen label:"good first issue" crash`.
+ * Every term must match (AND); matching is case-insensitive.
+ */
+export function parseFilter(query: string): ItemFilter {
+  const f: ItemFilter = {
+    text: [],
+    is: [],
+    labels: [],
+    statuses: [],
+    difficulties: [],
+    categories: [],
+    authors: [],
+    numbers: [],
+  };
+  const KEYS: Record<string, keyof Omit<ItemFilter, 'text' | 'numbers'>> = {
+    is: 'is',
+    label: 'labels',
+    status: 'statuses',
+    difficulty: 'difficulties',
+    diff: 'difficulties',
+    category: 'categories',
+    cat: 'categories',
+    author: 'authors',
+    kind: 'is',
+  };
+  for (const m of query.matchAll(/(?:([a-z]+):)?(?:"([^"]*)"|(\S+))/gi)) {
+    const key = m[1]?.toLowerCase();
+    const value = (m[2] ?? m[3] ?? '').toLowerCase();
+    if (!value) continue;
+    const field = key ? KEYS[key] : undefined;
+    if (field) f[field].push(value);
+    else if (!key && /^#\d+$/.test(value)) f.numbers.push(Number(value.slice(1)));
+    else f.text.push(key ? `${key}:${value}` : value);
+  }
+  return f;
+}
+
+export function isEmptyFilter(f: ItemFilter): boolean {
+  return Object.values(f).every((v) => v.length === 0);
+}
+
+export function matchesFilter(item: WireItem, triage: TriageSummary | undefined, f: ItemFilter): boolean {
+  const labels = item.labels.map((l) => l.toLowerCase());
+  const is = (v: string): boolean => {
+    switch (v) {
+      case 'unseen':
+      case 'new':
+        // Same definition as the badge and counts: open work you haven't looked at.
+        return !item.seen && (ACTIVE_STATUSES as readonly string[]).includes(item.status);
+      case 'starred':
+        return item.starred;
+      case 'relevant':
+        return triage?.relevant === true;
+      case 'irrelevant':
+        return triage?.relevant === false;
+      case 'issue':
+        return item.kind === 'issue';
+      case 'pr':
+        return item.kind === 'pr';
+      case 'open':
+      case 'closed':
+        return item.state === v;
+      default:
+        return item.status === v;
+    }
+  };
+  const haystack = [
+    item.title,
+    item.author ?? '',
+    ...item.labels,
+    triage?.category ?? '',
+    triage?.summary ?? '',
+  ]
+    .join('\n')
+    .toLowerCase();
+  return (
+    f.is.every(is) &&
+    f.labels.every((l) => labels.some((x) => x.includes(l))) &&
+    f.statuses.every((st) => item.status === st) &&
+    f.difficulties.every((d) => triage?.difficulty.toLowerCase() === d) &&
+    f.categories.every((c) => triage?.category.toLowerCase() === c) &&
+    f.authors.every((a) => (item.author ?? '').toLowerCase() === a) &&
+    f.numbers.every((n) => item.number === n) &&
+    f.text.every((t) => haystack.includes(t))
+  );
 }
 
 /** Status bar text, e.g. `3 new · $0.42`. */

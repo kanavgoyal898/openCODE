@@ -1,4 +1,5 @@
 import { and, ne, desc, eq, inArray, lt } from 'drizzle-orm';
+import { TriageOutputSchema } from '../claude/analysis-prompts.js';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
@@ -105,4 +106,37 @@ export function clearAnalysisCache(
   const scoped = and(inScope, ne(analyses.stage, 'implement'));
   const where = opts.includeUserEdited ? scoped : and(scoped, eq(analyses.userEdited, false));
   return db.delete(analyses).where(where).run().changes;
+}
+
+/** What the sidebar shows for a triaged item (from its latest triage run). */
+export interface TriageSummary {
+  relevant: boolean;
+  category: string;
+  difficulty: string;
+  summary: string;
+  reason: string;
+}
+
+/**
+ * Latest triage result per item, for many items at once (one query). Items never triaged, or
+ * whose triage output doesn't have the expected shape, are left out.
+ */
+export function latestTriageByItem(db: Db, itemIds: readonly number[]): Record<number, TriageSummary> {
+  const out: Record<number, TriageSummary> = {};
+  if (!itemIds.length) return out;
+  const rows = db
+    .select({ itemId: analyses.itemId, output: analyses.output })
+    .from(analyses)
+    .where(and(inArray(analyses.itemId, [...itemIds]), eq(analyses.stage, 'triage')))
+    .orderBy(desc(analyses.id))
+    .all();
+  for (const { itemId, output } of rows) {
+    if (itemId in out) continue; // newest first: keep the latest
+    const parsed = TriageOutputSchema.safeParse(output); // stored Claude output: validate (AGENTS.md §5)
+    if (parsed.success) {
+      const { relevant, category, difficulty, summary, reason } = parsed.data;
+      out[itemId] = { relevant, category, difficulty, summary, reason };
+    }
+  }
+  return out;
 }

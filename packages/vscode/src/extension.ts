@@ -1,17 +1,31 @@
 import { execFile } from 'node:child_process';
-import { draftBodyHash, opencodePaths, RpcError, showDeceptiveChars, VERSION } from '@opencode/core/rpc';
+import {
+  draftBodyHash,
+  opencodePaths,
+  RpcError,
+  RpcErrorCode,
+  showDeceptiveChars,
+  VERSION,
+} from '@opencode/core/rpc';
 import * as vscode from 'vscode';
 import { Connection, type ConnectionState } from './connection.js';
 import { DocNotFoundError, readDoc, writeDoc, type Rpc } from './docs.js';
 import { DocVersions, expandHome } from './docstate.js';
 import {
   ACTIVE_STATUSES,
-  offlineNode,
+  FILTER_HELP,
   GROUPS,
+  isEmptyFilter,
+  matchesFilter,
+  offlineNode,
+  parseFilter,
   repoChildren,
   statusText,
   view,
+  type ItemFilter,
   type Node,
+  type RepoCounts,
+  type TriageSummary,
   type WireItem,
   type WireRepo,
 } from './model.js';
@@ -61,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   // ------------------------------------------------------------ tree
-  const tree = new ItemsTree(rpc, () => conn.state);
+  const tree = new ItemsTree(rpc, () => conn.state, log);
   const treeView = vscode.window.createTreeView('opencode.items', {
     treeDataProvider: tree,
     showCollapseAll: true,
@@ -155,8 +169,15 @@ export function activate(context: vscode.ExtensionContext): void {
         rpc<{ today: number; budget: { limitUsd: number } }>('cost.summary'),
       ]);
       status.text = `$(eye) openCODE: ${statusText({ unseen: unseen.length }, cost.today)}`;
+      treeView.badge = unseen.length
+        ? {
+            value: unseen.length,
+            tooltip: `${unseen.length} new or updated item${unseen.length === 1 ? '' : 's'}`,
+          }
+        : undefined;
       status.tooltip = `Claude spend today: $${cost.today.toFixed(2)} of $${cost.budget.limitUsd.toFixed(2)}`;
     } catch (err) {
+      treeView.badge = undefined;
       log(`status: ${errorText(err)}`);
     }
   }, 300);
@@ -171,6 +192,7 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshAll();
       } else {
         status.text = s === 'connecting' ? '$(sync~spin) openCODE' : '$(debug-disconnect) openCODE: offline';
+        treeView.badge = undefined; // counts from before the disconnect may be stale
         status.tooltip =
           s === 'disconnected' ? 'The openCODE daemon is not reachable. Click to retry.' : undefined;
         status.command = s === 'disconnected' ? 'opencode.refresh' : 'opencode.items.focus';
@@ -270,6 +292,23 @@ export function activate(context: vscode.ExtensionContext): void {
   run('opencode.refresh', async () => {
     await conn.ensure();
     refreshAll();
+  });
+  run('opencode.filter', async () => {
+    const query = await vscode.window.showInputBox({
+      title: 'Filter openCODE items',
+      prompt: FILTER_HELP,
+      placeHolder: 'e.g. is:unseen label:bug crash',
+      value: tree.filter?.query ?? '',
+    });
+    if (query === undefined) return;
+    tree.setFilter(query.trim() || null);
+    treeView.description = tree.filter ? `filter: ${tree.filter.query}` : undefined;
+    await vscode.commands.executeCommand('setContext', 'opencode.filtered', Boolean(tree.filter));
+  });
+  run('opencode.clearFilter', async () => {
+    tree.setFilter(null);
+    treeView.description = undefined;
+    await vscode.commands.executeCommand('setContext', 'opencode.filtered', false);
   });
   run('opencode.addRepo', async () => {
     const input = await vscode.window.showInputBox({
@@ -684,10 +723,63 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
   constructor(
     private readonly rpc: Rpc,
     private readonly state: () => ConnectionState,
+    private readonly log: (line: string) => void,
   ) {}
+
+  /** Active sidebar filter (see `parseFilter`); null when showing everything. */
+  filter: { query: string; parsed: ItemFilter } | null = null;
 
   refresh(): void {
     this.changed.fire(undefined);
+  }
+
+  setFilter(query: string | null): void {
+    const parsed = query ? parseFilter(query) : null;
+    this.filter = query && parsed && !isEmptyFilter(parsed) ? { query, parsed } : null;
+    this.refresh();
+  }
+
+  /**
+   * Badges and counts are optional extras: an older daemon without these methods just shows
+   * none. Any other failure is logged, not hidden.
+   */
+  private optional<T>(method: string, fallback: T) {
+    return (err: unknown): T => {
+      if (!(err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound)) {
+        this.log(`${method}: ${errorText(err)}`);
+      }
+      return fallback;
+    };
+  }
+
+  /** Latest triage per item (requests chunked to the daemon's 1000-id limit). */
+  private async triageFor(items: WireItem[]): Promise<Record<number, TriageSummary>> {
+    const out: Record<number, TriageSummary> = {};
+    for (let i = 0; i < items.length; i += 1000) {
+      const chunk = items.slice(i, i + 1000).map((x) => x.id);
+      Object.assign(
+        out,
+        await this.rpc<Record<number, TriageSummary>>('items.triage', { itemIds: chunk }).catch(
+          this.optional('items.triage', {}),
+        ),
+      );
+    }
+    return out;
+  }
+
+  private async countsFor(repoId: number): Promise<RepoCounts | undefined> {
+    return this.rpc<RepoCounts>('items.counts', { repoId }).catch(this.optional('items.counts', undefined));
+  }
+
+  /** Every item of a repo, paged (the daemon returns at most 500 per call). */
+  private async allItems(repoId: number): Promise<WireItem[]> {
+    const all: WireItem[] = [];
+    for (let offset = 0; offset < 20_000; offset += 500) {
+      const page = await this.rpc<WireItem[]>('items.list', { repoId, limit: 500, offset });
+      all.push(...page);
+      if (page.length < 500) break;
+    }
+    return all;
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
@@ -702,9 +794,21 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
     );
     item.id = v.id;
     item.description = v.description;
-    item.tooltip = v.tooltip;
+    if (v.tooltipMarkdown) {
+      const md = new vscode.MarkdownString(v.tooltipMarkdown, true); // theme icons only; untrusted
+      md.isTrusted = false;
+      md.supportHtml = false;
+      item.tooltip = md;
+    } else {
+      item.tooltip = v.tooltip;
+    }
     item.contextValue = v.contextValue;
-    if (v.icon) item.iconPath = new vscode.ThemeIcon(v.icon);
+    if (v.icon) {
+      item.iconPath = new vscode.ThemeIcon(
+        v.icon,
+        v.iconColor ? new vscode.ThemeColor(v.iconColor) : undefined,
+      );
+    }
     if (v.command) item.command = { command: v.command.id, title: v.label, arguments: v.command.args };
     return item;
   }
@@ -717,8 +821,25 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
     try {
       if (!node) {
         const repos = await this.rpc<WireRepo[]>('repos.list');
+        const nodes: Node[] = await Promise.all(
+          repos.map(async (repo): Promise<Node> => ({
+            type: 'repo',
+            repo,
+            counts: await this.countsFor(repo.id),
+          })),
+        );
+        const banner: Node[] = this.filter
+          ? [
+              {
+                type: 'message',
+                key: 'filter',
+                text: `Filtered: ${this.filter.query} (click to clear)`,
+                command: 'opencode.clearFilter',
+              },
+            ]
+          : [];
         return repos.length
-          ? repos.map((repo) => ({ type: 'repo', repo }))
+          ? [...banner, ...nodes]
           : [
               {
                 type: 'message',
@@ -729,12 +850,24 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
             ];
       }
       if (node.type === 'repo') {
-        const items = await this.rpc<WireItem[]>('items.list', {
-          repoId: node.repo.id,
-          status: [...ACTIVE_STATUSES],
-          limit: 200,
-        });
-        return repoChildren(node.repo, items);
+        if (this.filter) {
+          // Search everything in the repo (active, backlog and closed), not only what's expanded.
+          const all = await this.allItems(node.repo.id);
+          const triage = await this.triageFor(all);
+          const hits = all.filter((i) => matchesFilter(i, triage[i.id], this.filter!.parsed));
+          return hits.length
+            ? hits.map((item): Node => ({ type: 'item', repo: node.repo, item, triage: triage[item.id] }))
+            : [{ type: 'message', key: `${node.repo.id}:nomatch`, text: 'No matching items' }];
+        }
+        const [items, counts] = await Promise.all([
+          this.rpc<WireItem[]>('items.list', {
+            repoId: node.repo.id,
+            status: [...ACTIVE_STATUSES],
+            limit: 200,
+          }),
+          this.countsFor(node.repo.id), // fresh, so group counts agree with the items listed now
+        ]);
+        return repoChildren(node.repo, items, { triage: await this.triageFor(items), counts });
       }
       if (node.type === 'group') {
         const items = await this.rpc<WireItem[]>('items.list', {
@@ -742,8 +875,9 @@ class ItemsTree implements vscode.TreeDataProvider<Node> {
           status: GROUPS[node.group].statuses,
           limit: 200,
         });
+        const triage = await this.triageFor(items);
         return items.length
-          ? items.map((item) => ({ type: 'item', repo: node.repo, item }))
+          ? items.map((item): Node => ({ type: 'item', repo: node.repo, item, triage: triage[item.id] }))
           : [{ type: 'message', key: `${node.repo.id}:${node.group}:empty`, text: 'Empty' }];
       }
       return [];
