@@ -230,6 +230,10 @@ p {
   color: var(--fgColor-attention);
   border-color: var(--borderColor-attention-emphasis);
 }
+.label--muted {
+  color: var(--fgColor-muted);
+  border-color: var(--borderColor-muted);
+}
 .label--done {
   color: var(--fgColor-done);
   border-color: var(--borderColor-done-emphasis);
@@ -790,6 +794,13 @@ p {
 .row__title a {
   color: var(--fgColor-default);
   font-weight: var(--base-text-weight-semibold);
+}
+
+/* Items triaged as not relevant are dimmed, as in the VS Code sidebar. */
+.row--muted .row__title a,
+.row--muted .row__icon {
+  color: var(--fgColor-muted);
+  font-weight: var(--base-text-weight-normal);
 }
 
 .row__title a:hover {

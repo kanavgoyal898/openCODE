@@ -109,7 +109,7 @@ export default function Home() {
             <a href="#install">Install</a>
           </nav>
           <a className="btn btn--small" href={REPO}>
-            <StarIcon size={16} /> Star
+            <StarIcon size={16} /> Star on GitHub
           </a>
         </div>
       </header>

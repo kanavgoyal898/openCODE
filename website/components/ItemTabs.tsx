@@ -2,6 +2,7 @@
 
 import { GitPullRequestIcon, IssueOpenedIcon } from '@primer/octicons-react';
 import { useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { GhLabel } from './GhLabel';
 
 type Kind = 'issues' | 'prs';
@@ -69,9 +70,29 @@ export function ItemTabs() {
   const [kind, setKind] = useState<Kind>('issues');
   const tab = TABS.find((t) => t.kind === kind)!;
   const Icon = kind === 'issues' ? IssueOpenedIcon : GitPullRequestIcon;
+
+  // ARIA tabs pattern: arrow keys (and Home/End) move between tabs; Tab goes on to the panel.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = TABS.findIndex((t) => t.kind === kind);
+    const next =
+      e.key === 'ArrowRight'
+        ? (i + 1) % TABS.length
+        : e.key === 'ArrowLeft'
+          ? (i - 1 + TABS.length) % TABS.length
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? TABS.length - 1
+              : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    const target = TABS[next]!.kind;
+    setKind(target);
+    document.getElementById(`tab-${target}`)?.focus();
+  };
   return (
     <div>
-      <div className="tabs" role="tablist" aria-label="Item kind">
+      <div className="tabs" role="tablist" aria-label="Item kind" onKeyDown={onKeyDown}>
         {TABS.map((t) => (
           <button
             key={t.kind}
@@ -80,6 +101,7 @@ export function ItemTabs() {
             id={`tab-${t.kind}`}
             aria-selected={t.kind === kind}
             aria-controls="item-list"
+            tabIndex={t.kind === kind ? 0 : -1}
             className="tabs__tab"
             onClick={() => setKind(t.kind)}
           >
@@ -89,7 +111,7 @@ export function ItemTabs() {
           </button>
         ))}
       </div>
-      <div className="box" id="item-list" role="tabpanel" aria-labelledby={`tab-${kind}`}>
+      <div className="box" id="item-list" role="tabpanel" aria-labelledby={`tab-${kind}`} tabIndex={0}>
         <div className="box__head">
           <span className="box__head-strong">
             <Icon size={16} /> {tab.open} Open
@@ -99,7 +121,7 @@ export function ItemTabs() {
         </div>
         <ul className="rows">
           {ROWS[kind].map((r) => (
-            <li key={r.number} className="row">
+            <li key={r.number} className={`row ${r.status.tone === 'muted' ? 'row--muted' : ''}`}>
               <span className="row__icon">
                 <Icon size={16} />
               </span>

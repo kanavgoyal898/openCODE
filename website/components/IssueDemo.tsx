@@ -189,8 +189,10 @@ export function IssueDemo() {
                       className="btn btn--primary"
                       disabled={!edit.trim()}
                       onClick={() => {
-                        setEdited(edited || edit !== reply);
-                        setReply(edit.trim());
+                        const next = edit.trim();
+                        setEdited(edited || next !== reply);
+                        setReply(next);
+                        setEdit(next);
                         setState('draft');
                       }}
                     >
