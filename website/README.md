@@ -17,7 +17,3 @@ npm run typecheck
 3. Deploy. Every push to `main` that touches `website/` redeploys, and pull requests get preview URLs.
 
 The page is fully static. It has no environment variables, analytics or server code.
-
-## Logo
-
-`components/Logo.tsx` and `app/icon.svg` (the favicon) are the same artwork as `../docs/assets/logo.svg`, which is the source of truth.

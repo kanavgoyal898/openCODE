@@ -19,7 +19,7 @@ packages/daemon/   Long-running process: scheduler, persistent job queue, JSON-R
 packages/cli/      `opencode` binary (commander); a thin RPC client
 packages/vscode/   VS Code extension (esbuild bundle); a thin RPC client, with NO native deps
 website/           Landing page: standalone Next.js app (own package-lock, NOT a workspace), deployed on Vercel
-docs/              ARCHITECTURE.md, ADRs, assets/ (logo source)
+docs/              ARCHITECTURE.md, ADRs
 .github/           CI workflows, templates, CODEOWNERS, dependabot
 ```
 
@@ -96,7 +96,6 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - Errors: throw typed errors from `core`. The CLI and extension present them to the user, never as raw stack traces.
 - Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
-- **Logo:** `docs/assets/logo.svg` is the source of truth. `logo.png`, `packages/vscode/media/icon.png` (128×128, required by the Marketplace) and `website/app/icon.svg` are copies; regenerate them when the SVG changes. `website/components/Logo.tsx` inlines the same artwork. The README must use the PNG, because `vsce` rejects SVG images in it.
 - **Website:** `website/` is a standalone Next.js app with its own lockfile, outside the npm workspaces, so the root `npm ci` stays lean. Root ESLint ignores it; Prettier still formats it. The `website` workflow type-checks and builds it on changes.
 - Formatting comes from Prettier, so don't argue with it. Lint must pass with zero errors.
 

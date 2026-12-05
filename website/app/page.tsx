@@ -1,5 +1,25 @@
+import {
+  BookIcon,
+  ChecklistIcon,
+  CommentIcon,
+  CreditCardIcon,
+  DeviceDesktopIcon,
+  EyeIcon,
+  FilterIcon,
+  KeyIcon,
+  MarkGithubIcon,
+  PencilIcon,
+  PersonIcon,
+  StarIcon,
+  SyncIcon,
+  TelescopeIcon,
+  TerminalIcon,
+} from '@primer/octicons-react';
+import type { Icon } from '@primer/octicons-react';
+import { CodeButton } from '@/components/CodeButton';
 import { CopyButton } from '@/components/CopyButton';
-import { Logo } from '@/components/Logo';
+import { IssueDemo } from '@/components/IssueDemo';
+import { ItemTabs } from '@/components/ItemTabs';
 
 const REPO = 'https://github.com/kanavgoyal898/openCODE';
 
@@ -11,314 +31,280 @@ npm install -g ./packages/cli            # puts \`opencode\` on your PATH
 code --install-extension opencode-*.vsix # the VS Code extension
 opencode add owner/name                  # watch your first repo`;
 
-const STEPS = [
+const STEPS: { icon: Icon; title: string; cost: string; body: string }[] = [
   {
+    icon: SyncIcon,
     title: 'Poll',
-    cost: 'free',
-    body: 'ETag-based polling of the repos you pick. An unchanged repo costs no rate limit. Existing open items go to the backlog, not the bill.',
+    cost: 'Free',
+    body: 'Every five minutes openCODE asks GitHub what changed, using ETags, so a quiet repo uses no rate limit. Items that were already open when you added the repo go to the backlog instead of the queue.',
   },
   {
+    icon: FilterIcon,
     title: 'Filter',
-    cost: 'free',
-    body: 'Rules drop bots, draft PRs, excluded labels and keywords before Claude ever sees them.',
+    cost: 'Free',
+    body: 'Bots, draft pull requests, excluded labels and keywords are dropped before Claude sees anything.',
   },
   {
+    icon: TelescopeIcon,
     title: 'Triage',
-    cost: 'Haiku',
-    body: 'A short run decides whether the item is relevant and estimates its category and difficulty.',
+    cost: 'Claude Haiku',
+    body: 'A short run decides whether the item is relevant to you and estimates its category and difficulty.',
   },
   {
+    icon: ChecklistIcon,
     title: 'Plan',
-    cost: 'Sonnet',
-    body: 'Summary, root-cause hypothesis, affected files, steps, risks, test plan and a draft comment or review.',
+    cost: 'Claude Sonnet',
+    body: 'Claude reads the code in a fresh worktree and writes a plan and a draft reply or review. Results are cached by their inputs, so asking again costs nothing until the item changes.',
   },
   {
+    icon: PersonIcon,
     title: 'You decide',
-    cost: 'your call',
-    body: 'Edit and post the draft, refine the plan, implement it in an isolated worktree, open a PR, or ignore it.',
+    cost: 'Your call',
+    body: 'Edit and post the draft, refine the plan, have Claude implement it on its own branch, open a pull request, or ignore the item.',
   },
 ];
 
-const FEATURES = [
+const RULES: { icon: Icon; title: string; body: string }[] = [
   {
-    icon: '✎',
-    title: 'Draft-only by default',
-    body: 'Nothing is posted to GitHub and no code is written until you approve the exact text. Every post lands in an audit log.',
+    icon: CommentIcon,
+    title: 'Draft-only',
+    body: 'Nothing is posted to GitHub and no code is written until you approve the exact text. Every post is logged.',
   },
   {
-    icon: '$',
-    title: 'Never pays twice',
-    body: 'Analyses are cached by a hash of everything that went into them. Asking again costs $0, and a daily budget cap keeps spend in check.',
+    icon: EyeIcon,
+    title: 'Read-only analysis',
+    body: 'Triage and plan runs can read files and git history. They cannot edit, write or run commands.',
   },
   {
-    icon: '⌘',
-    title: 'VS Code and the terminal',
-    body: 'A sidebar with Issues and Pull requests tabs, a live detail panel and editable plans, or the opencode CLI. Same daemon, same data.',
+    icon: CreditCardIcon,
+    title: 'A daily spending cap',
+    body: 'Cached results first, the cheapest model that does the job, and a daily budget of $5 unless you change it.',
   },
   {
-    icon: '⎇',
-    title: 'Isolated implementation',
-    body: 'Approved plans run in a dedicated git worktree on opencode/issue-n. Review the diff, throw it away, or open a PR when you are happy.',
+    icon: PencilIcon,
+    title: 'Your edits win',
+    body: 'Plans, drafts and repo profiles you edit are never overwritten by a later run.',
   },
   {
-    icon: '◇',
-    title: 'Learns your repo once',
-    body: 'A per-repo profile is built once and refreshed incrementally, so Claude does not re-explore the codebase on every item.',
-  },
-  {
-    icon: '⛁',
-    title: 'Your data, locally',
-    body: 'Everything lives in SQLite under ~/.opencode with full create, read, update and delete, plus JSON export and import. Your edits always win.',
+    icon: KeyIcon,
+    title: 'No stored tokens',
+    body: 'Your GitHub token comes from the gh CLI each time it is needed. It is never written to disk or to logs.',
   },
 ];
-
-const SAFETY = [
-  ['Draft-only', 'No comment, review, fork or PR without an explicit approval action.'],
-  ['Read-only analysis', 'Triage and plan runs get Read, Grep, Glob and git log/diff. Nothing else.'],
-  ['Credit discipline', 'Cache first, cheapest adequate model, a hard daily budget.'],
-  ['Your edits win', 'Plans, drafts and profiles you edit are never silently overwritten.'],
-  ['No stored tokens', 'GitHub tokens come from gh at runtime and are never logged or persisted.'],
-];
-
-function Terminal() {
-  return (
-    <div className="window terminal" aria-label="Example output of opencode inbox">
-      <div className="titlebar">
-        <span className="dots" aria-hidden>
-          <i />
-          <i />
-          <i />
-        </span>
-        <span>zsh: opencode inbox</span>
-      </div>
-      <pre>
-        <span className="dim">$</span> opencode inbox{'\n'}
-        <b>Issues (2)</b>
-        {'\n'}
-        <span className="dim">{'    ITEM          STATUS    LABELS                 UPDATED  TITLE'}</span>
-        {'\n'}
-        <span className="orange">●</span>
-        <span className="yellow">★</span>
-        {'  acme/app#123  '}
-        <span className="blue">analyzed</span>
-        {'  '}
-        <span className="magenta">bug, good first issue</span>
-        {'  2h       Crash on empty config\n'}
-        {'    acme/app#98   '}
-        <span className="blue">triaged </span>
-        {'  '}
-        <span className="magenta">question </span>
-        {'  3d       Roadmap question\n\n'}
-        <b>Pull requests (1)</b>
-        {'\n'}
-        <span className="dim">{'    ITEM          STATUS  LABELS        UPDATED  TITLE'}</span>
-        {'\n'}
-        <span className="orange">●</span>
-        {'   acme/app#130  '}
-        <span className="yellow">new </span>
-        {'  '}
-        <span className="magenta">dependencies</span>
-        {'  15m      Bump esbuild to 0.25\n\n'}
-        <span className="dim">2 issues · 1 pull request · 2 unseen</span>
-      </pre>
-    </div>
-  );
-}
-
-function Sidebar() {
-  return (
-    <div className="window sidebar" aria-label="The openCODE sidebar in VS Code">
-      <div className="titlebar">
-        <span>OPENCODE: ISSUES &amp; PRS</span>
-      </div>
-      <ul>
-        <li className="row repo">
-          <span>▾ acme/app</span>
-          <span className="desc">2 new · polled 2m</span>
-        </li>
-        <li className="row tab">
-          <span>▾ Issues</span>
-          <span className="desc">41 open · 2 new</span>
-        </li>
-        <li className="row item selected">
-          <span>
-            <span className="orange">◉</span> #123 Crash when the config is empty
-          </span>
-          <span className="desc">★ · bug · good first issue</span>
-        </li>
-        <li className="row item">
-          <span>
-            <span className="blue">◉</span> #98 Question about the roadmap
-          </span>
-          <span className="desc">question · 3d</span>
-        </li>
-        <li className="row group">
-          <span>▸ Backlog</span>
-          <span className="desc">38</span>
-        </li>
-        <li className="row tab">
-          <span>▾ Pull requests</span>
-          <span className="desc">1 open · 1 new</span>
-        </li>
-        <li className="row item">
-          <span>
-            <span className="orange">⇅</span> #130 Bump esbuild to 0.25
-          </span>
-          <span className="desc">dependencies · 15m</span>
-        </li>
-        <li className="row group">
-          <span>▸ Done &amp; ignored</span>
-          <span className="desc">4</span>
-        </li>
-      </ul>
-    </div>
-  );
-}
 
 export default function Home() {
   return (
     <>
-      <header className="nav">
-        <a href="#top" className="brand">
-          <Logo size={28} decorative />
-          <span>
-            open<b>CODE</b>
-          </span>
-        </a>
-        <nav>
-          <a href="#how">How it works</a>
-          <a href="#features">Features</a>
-          <a href="#safety">Safety</a>
-          <a href="#install">Install</a>
-          <a href={REPO} className="pill">
-            GitHub ↗
+      <a className="skip" href="#main">
+        Skip to content
+      </a>
+      <header className="header">
+        <div className="container header__inner">
+          <a href="#main" className="brand">
+            openCODE
           </a>
-        </nav>
+          <nav className="header__nav" aria-label="Page sections">
+            <a href="#how">How it works</a>
+            <a href="#rules">Rules</a>
+            <a href="#install">Install</a>
+          </nav>
+          <a className="btn btn--small" href={REPO}>
+            <StarIcon size={16} /> Star
+          </a>
+        </div>
       </header>
 
-      <main id="top">
-        <section className="hero">
-          <div className="hero-copy">
-            <p className="eyebrow">Open source · MIT · runs locally</p>
-            <h1>
-              Every new issue and PR, <span className="grad">triaged and planned</span> before you write a
-              line of code.
-            </h1>
-            <p className="lede">
-              openCODE watches the GitHub repos you care about. When something is opened or updated, Claude
-              Code reads it against a local copy of the repo and hands you a summary, a plan and a draft
-              comment. Nothing is posted to GitHub until you approve it.
-            </p>
-            <div className="ctas">
-              <a href="#install" className="btn primary">
-                Get started
-              </a>
-              <a href={REPO} className="btn">
-                View on GitHub
-              </a>
-            </div>
+      <main id="main">
+        <section className="container hero">
+          <h1>Every new issue arrives with a plan.</h1>
+          <p className="lede">
+            openCODE watches the GitHub repos you choose. Claude Code reads each new issue and pull request
+            against a local copy of the code, then drafts a plan and a reply. Nothing is posted until you
+            approve it.
+          </p>
+          <div className="hero__actions">
+            <a className="btn btn--primary btn--large" href="#install">
+              Install openCODE
+            </a>
+            <a className="btn btn--large" href={REPO}>
+              <MarkGithubIcon size={16} /> View the source
+            </a>
           </div>
-          <Terminal />
+          <p className="hero__hint">Try the draft below: edit it, discard it, or approve it.</p>
+          <IssueDemo />
         </section>
 
-        <section id="how" className="section">
-          <h2>How it works</h2>
-          <p className="sub">
-            A small local daemon does the polling, analysis and bookkeeping. Cheap steps run first, so credits
-            go only to items worth your time.
-          </p>
-          <ol className="steps">
-            {STEPS.map((s, i) => (
-              <li key={s.title}>
-                <span className="num">{i + 1}</span>
-                <h3>
-                  {s.title} <span className="tag">{s.cost}</span>
-                </h3>
-                <p>{s.body}</p>
+        <section className="container section" aria-labelledby="tabs-title">
+          <div className="section__intro">
+            <h2 id="tabs-title">Issues and pull requests, kept apart</h2>
+            <p>
+              The VS Code sidebar and the <code>opencode</code> CLI split each repo the way GitHub does, and
+              tag items with the repo&apos;s own labels. The status on the right is openCODE&apos;s: what it
+              has done, and what is waiting for you.
+            </p>
+          </div>
+          <ItemTabs />
+          <div className="clients">
+            <div className="clients__item">
+              <DeviceDesktopIcon size={24} />
+              <div>
+                <h3>In VS Code</h3>
+                <p>
+                  A sidebar, a live panel for each item, and plans and drafts that open as editable documents.
+                </p>
+              </div>
+            </div>
+            <div className="clients__item">
+              <TerminalIcon size={24} />
+              <div>
+                <h3>In the terminal</h3>
+                <p>
+                  <code>opencode inbox</code>, <code>show</code>, <code>plan</code>, <code>draft post</code>:
+                  the same data, the same approvals.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="how" className="container section" aria-labelledby="how-title">
+          <div className="section__intro">
+            <h2 id="how-title">What happens to each new item</h2>
+            <p>
+              A small daemon on your machine does the work. The free steps run first, so Claude only sees
+              items worth your time.
+            </p>
+          </div>
+          <ol className="timeline">
+            {STEPS.map(({ icon: StepIcon, title, cost, body }) => (
+              <li key={title} className="timeline__item">
+                <span className="timeline-badge">
+                  <StepIcon size={16} />
+                </span>
+                <div>
+                  <h3>
+                    {title} <span className="label">{cost}</span>
+                  </h3>
+                  <p>{body}</p>
+                </div>
               </li>
             ))}
           </ol>
         </section>
 
-        <section id="features" className="section">
-          <h2>Built for contributors and maintainers</h2>
-          <p className="sub">Spend your attention on the code, not on reading every notification.</p>
-          <div className="grid">
-            {FEATURES.map((f) => (
-              <article key={f.title} className="card">
-                <span className="icon" aria-hidden>
-                  {f.icon}
-                </span>
-                <h3>{f.title}</h3>
-                <p>{f.body}</p>
-              </article>
-            ))}
+        <section id="rules" className="container section" aria-labelledby="rules-title">
+          <div className="section__intro">
+            <h2 id="rules-title">Rules it won&apos;t break</h2>
+            <p>These are enforced in code and covered by tests. They aren&apos;t settings you can forget.</p>
           </div>
-        </section>
-
-        <section className="section split">
-          <div>
-            <h2>Issues and pull requests, like on GitHub</h2>
-            <p className="sub">
-              The VS Code sidebar mirrors GitHub&apos;s tabs, with your repo&apos;s own labels as tags.
-              Colours mark what needs you: orange for new, blue for analysed, purple for in progress, green
-              for done.
-            </p>
-            <ul className="ticks">
-              <li>Click an item for a live panel with its triage, plan, drafts and run costs.</li>
-              <li>
-                Filter with <code>is:unseen</code>, <code>label:bug</code>, <code>difficulty:easy</code> and
-                more.
+          <ul className="box rules">
+            {RULES.map(({ icon: RuleIcon, title, body }) => (
+              <li key={title} className="rules__row">
+                <RuleIcon size={16} />
+                <div>
+                  <h3>{title}</h3>
+                  <p>{body}</p>
+                </div>
               </li>
-              <li>Plans and drafts open as normal editors. Saving makes your version authoritative.</li>
-            </ul>
-          </div>
-          <Sidebar />
-        </section>
-
-        <section id="safety" className="section">
-          <h2>Safe by design</h2>
-          <p className="sub">These rules are enforced in code and tested. They are not settings.</p>
-          <div className="safety">
-            {SAFETY.map(([title, body]) => (
-              <div key={title}>
-                <h3>{title}</h3>
-                <p>{body}</p>
-              </div>
             ))}
-          </div>
+          </ul>
         </section>
 
-        <section id="install" className="section">
-          <h2>Install</h2>
-          <p className="sub">
-            You need Node.js 24+, git, the <a href="https://cli.github.com/">GitHub CLI</a> (logged in) and{' '}
-            <a href="https://docs.claude.com/en/docs/claude-code">Claude Code</a> (logged in). VS Code is
-            optional. Works on macOS and Linux.
-          </p>
-          <div className="window code">
-            <div className="titlebar">
-              <span>Install from a checkout</span>
-              <CopyButton text={INSTALL} />
+        <section id="install" className="container section" aria-labelledby="install-title">
+          <div className="section__intro section__intro--row">
+            <div>
+              <h2 id="install-title">Install</h2>
+              <p>From a checkout, on macOS or Linux. It takes about two minutes.</p>
             </div>
-            <pre>{INSTALL}</pre>
+            <CodeButton cloneUrl={`${REPO}.git`} />
           </div>
-          <p className="note">
-            Claude spend is capped at $5 a day by default. Change it with{' '}
-            <code>opencode config set budget.dailyUsd 2</code>. Full docs are in the{' '}
-            <a href={`${REPO}#readme`}>README</a>.
-          </p>
+          <article className="box readme">
+            <div className="box__head">
+              <BookIcon size={16} /> <b>README.md</b>
+            </div>
+            <div className="markdown">
+              <h3>Requirements</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Why</th>
+                    <th>Check</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Node.js 24+</td>
+                    <td>Runs the daemon and the CLI</td>
+                    <td>
+                      <code>node -v</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <a href="https://cli.github.com/">GitHub CLI</a>, logged in
+                    </td>
+                    <td>Gives openCODE your GitHub token at runtime</td>
+                    <td>
+                      <code>gh auth status</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <a href="https://docs.claude.com/en/docs/claude-code">Claude Code</a>, logged in
+                    </td>
+                    <td>Does the analysis</td>
+                    <td>
+                      <code>claude --version</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>git 2.40+</td>
+                    <td>Local copies and worktrees</td>
+                    <td>
+                      <code>git --version</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>VS Code 1.95+</td>
+                    <td>Optional, for the extension</td>
+                    <td>
+                      <code>code --version</code>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <h3>Install</h3>
+              <div className="snippet">
+                <pre>
+                  <code>{INSTALL}</code>
+                </pre>
+                <div className="snippet__copy">
+                  <CopyButton text={INSTALL} label="Copy the install commands" />
+                </div>
+              </div>
+              <p>
+                Then add more repos with <code>opencode add owner/name</code> or the <b>+</b> button in the
+                sidebar. Claude spend is capped at $5 a day; lower it with{' '}
+                <code>opencode config set budget.dailyUsd 2</code>. The full guide is in the{' '}
+                <a href={`${REPO}#readme`}>README on GitHub</a>.
+              </p>
+            </div>
+          </article>
         </section>
       </main>
 
       <footer className="footer">
-        <span className="brand small">
-          <Logo size={20} decorative /> openCODE
-        </span>
-        <span>
-          MIT licensed · <a href={REPO}>GitHub</a> · <a href={`${REPO}/releases`}>Releases</a> ·{' '}
-          <a href={`${REPO}/blob/main/docs/ARCHITECTURE.md`}>Architecture</a>
-        </span>
+        <div className="container footer__inner">
+          <span className="brand brand--small">openCODE</span>
+          <nav aria-label="Project links">
+            <a href={REPO}>Source</a>
+            <a href={`${REPO}/releases`}>Releases</a>
+            <a href={`${REPO}/blob/main/docs/ARCHITECTURE.md`}>Architecture</a>
+            <a href={`${REPO}/blob/main/LICENSE`}>MIT License</a>
+          </nav>
+          <p className="footer__note">An independent open-source project. Not affiliated with GitHub.</p>
+        </div>
       </footer>
     </>
   );
