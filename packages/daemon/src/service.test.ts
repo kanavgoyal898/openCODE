@@ -263,6 +263,28 @@ describe('repos.add + polling', () => {
     expect(events.map((e) => e[0])).toContain('item.changed');
   });
 
+  it('announces user edits to plans, drafts and notes so open views refresh', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const item = listItems(h.db).find((i) => i.repoId === repo.id)!;
+    const draft = createDraft(h.db, { itemId: item.id, type: 'comment', body: 'On it' });
+    const changedFor = () =>
+      events.filter(([m, p]) => m === 'item.changed' && (p as { itemId: number }).itemId === item.id).length;
+    let before = changedFor();
+    for (const [method, params] of [
+      ['drafts.update', { id: draft.id, body: 'Edited' }],
+      ['notes.add', { repoId: repo.id, itemId: item.id, body: 'n' }],
+      ['drafts.discard', { id: draft.id }],
+    ] as const) {
+      await call(method, params);
+      expect(changedFor(), method).toBe(before + 1);
+      before = changedFor();
+    }
+    // Repo-level notes have no item to refresh.
+    await call('notes.add', { repoId: repo.id, body: 'repo note' });
+    expect(changedFor()).toBe(before);
+  });
+
   it('leaves OS notifications to VS Code when a client is subscribed', async () => {
     subscribers = 1;
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };

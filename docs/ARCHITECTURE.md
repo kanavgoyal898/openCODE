@@ -294,6 +294,17 @@ Each stage works the same way:
 
 PR items are out of scope here: their implementation builds on the PR's own branch, which belongs to its author.
 
+## Item detail panel (`packages/vscode/src/panel*.ts`)
+
+Clicking an item opens a webview panel built from `items.get` and `implement.get`. It shows triage, the plan, drafts, the implementation, notes and history, and is re-rendered on `item.changed` / `item.analyzed`.
+
+- **Pure renderer.** `panel-html.ts` has no `vscode` import, so it is unit-tested directly.
+- **Untrusted text.** All issue and Claude text is HTML-escaped. Markdown goes through a deliberately small renderer, and only `http(s)` links become clickable.
+- **Live updates.** User edits (`analyses.update/delete`, `drafts.update/discard/delete`, `notes.add/update/delete`) also emit `item.changed`, so a panel refreshes when its plan or draft is edited elsewhere, including from the CLI.
+- **No duplicate runs.** Repeated clicks are dropped while an action runs (per panel, per action), and the clicked button stays disabled until the next render. Renders are versioned so an older, slower one can't overwrite a newer one. A panel closes itself when its item is deleted.
+- **Locked-down webview.** The page runs under a strict CSP: `default-src 'none'`, plus a nonce for the single inline script and stylesheet. No remote content loads.
+- **Validated buttons.** Messages from the webview are checked against an allowlist (`parsePanelMessage`). Each button maps to the existing command for that action, so the panel adds no new path that can post or write. Approvals and confirmations stay exactly as they are.
+
 ## Item flow
 
 1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.

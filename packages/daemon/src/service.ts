@@ -344,6 +344,21 @@ export class DaemonService {
         fn(schema.parse(params ?? {}));
     const none = z.object({}).strict();
     const changed = (repoId: number) => this.emitter.notify('repo.changed', { repoId });
+    /** A user edit to an item's plan, draft or note: tell clients so open views refresh. */
+    const touched = <T extends { itemId: number | null; repoId?: number }>(row: T): T => {
+      if (row.itemId) {
+        const repoId = row.repoId ?? findItemById(row.itemId)?.repoId;
+        if (repoId !== undefined) this.emitter.notify('item.changed', { itemId: row.itemId, repoId });
+      }
+      return row;
+    };
+    const findItemById = (id: number) => {
+      try {
+        return getItem(db, id);
+      } catch {
+        return undefined; // deleted meanwhile
+      }
+    };
 
     return {
       status: h(none, () => ({
@@ -547,9 +562,9 @@ export class DaemonService {
       'analyses.list': h(ItemRef, ({ itemId }) => listAnalyses(db, itemId)),
       'analyses.get': h(z.object({ id: Id }).strict(), ({ id }) => getAnalysis(db, id)),
       'analyses.update': h(z.object({ id: Id, outputMd: z.string().min(1) }).strict(), ({ id, outputMd }) =>
-        updateAnalysisByUser(db, id, outputMd),
+        touched(updateAnalysisByUser(db, id, outputMd)),
       ),
-      'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteAnalysis(db, id)),
+      'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteAnalysis(db, id))),
       'cache.clear': h(
         z.union([
           z.object({ itemId: Id, includeUserEdited: z.boolean().optional() }).strict(),
@@ -574,9 +589,9 @@ export class DaemonService {
       ),
       'drafts.get': h(z.object({ id: Id }).strict(), ({ id }) => getDraft(db, id)),
       'drafts.update': h(z.object({ id: Id, body: z.string() }).strict(), ({ id, body }) =>
-        updateDraftBody(db, id, body),
+        touched(updateDraftBody(db, id, body)),
       ),
-      'drafts.discard': h(z.object({ id: Id }).strict(), ({ id }) => discardDraft(db, id)),
+      'drafts.discard': h(z.object({ id: Id }).strict(), ({ id }) => touched(discardDraft(db, id))),
       // The approval action: posts the reviewed draft to GitHub (AGENTS.md §6.1). One post per
       // draft at a time, so a double-click can't post twice.
       'drafts.post': h(
@@ -600,18 +615,18 @@ export class DaemonService {
           }
         },
       ),
-      'drafts.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteDraft(db, id)),
+      'drafts.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteDraft(db, id))),
 
       // ------------------------------------------------------------ notes
       'notes.list': h(z.object({ repoId: Id, itemId: Id.optional() }).strict(), (q) => listNotes(db, q)),
       'notes.add': h(
         z.object({ repoId: Id, itemId: Id.nullable().optional(), body: z.string() }).strict(),
-        (n) => addNote(db, n),
+        (n) => touched(addNote(db, n)),
       ),
       'notes.update': h(z.object({ id: Id, body: z.string() }).strict(), ({ id, body }) =>
-        updateNote(db, id, body),
+        touched(updateNote(db, id, body)),
       ),
-      'notes.delete': h(z.object({ id: Id }).strict(), ({ id }) => deleteNote(db, id)),
+      'notes.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteNote(db, id))),
 
       // ------------------------------------------------------------ profiles
       'profile.get': h(z.object({ repoId: Id }).strict(), ({ repoId }) => getProfile(db, repoId) ?? null),

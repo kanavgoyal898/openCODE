@@ -15,6 +15,8 @@ import {
   type WireItem,
   type WireRepo,
 } from './model.js';
+import { ItemPanels } from './panel.js';
+import type { PanelMessage } from './panel-html.js';
 import { docPath, parseDocPath, SCHEME, type DocTarget } from './uris.js';
 
 type ItemNode = Extract<Node, { type: 'item' }>;
@@ -80,6 +82,66 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.window.showTextDocument(uri, { preview: false });
   };
 
+  // ------------------------------------------------------------ item detail panels
+  // Buttons in the panel reuse the regular commands (same confirmations and approvals).
+  const PANEL_TO_COMMAND: Partial<Record<PanelMessage['cmd'], string>> = {
+    plan: 'opencode.plan',
+    planDeep: 'opencode.planDeep',
+    triage: 'opencode.triage',
+    refine: 'opencode.refine',
+    implement: 'opencode.implement',
+    showImplementation: 'opencode.showImplementation',
+    discardImplementation: 'opencode.discardImplementation',
+    openPr: 'opencode.openPr',
+    openOnGitHub: 'opencode.openOnGitHub',
+    star: 'opencode.star',
+    unstar: 'opencode.unstar',
+    ignore: 'opencode.ignore',
+    done: 'opencode.done',
+  };
+  const panels = new ItemPanels(
+    rpc,
+    async ({ repo, item }, msg) => {
+      const ref = `${repo.owner}/${repo.name}#${item.number}`;
+      const target = { owner: repo.owner, name: repo.name, number: item.number };
+      try {
+        switch (msg.cmd) {
+          case 'openUrl':
+            await vscode.env.openExternal(vscode.Uri.parse(msg.url));
+            return;
+          case 'openPlan':
+            await openDoc({ kind: 'plan', ...target });
+            return;
+          case 'editDraft': {
+            const d = await rpc<Draft>('drafts.get', { id: msg.draftId });
+            await openDoc({
+              kind: 'draft',
+              ...target,
+              draftId: d.id,
+              ...(d.type === 'pr' ? { draftKind: 'pr' as const } : {}),
+            });
+            return;
+          }
+          case 'postDraft':
+          case 'discardDraft':
+            await vscode.commands.executeCommand(`opencode.${msg.cmd}`, msg.draftId);
+            return;
+          default: {
+            const command = PANEL_TO_COMMAND[msg.cmd];
+            if (!command) return;
+            // Only these accept options; the panel shows the plan itself, so don't also open the file.
+            const quiet = msg.cmd === 'plan' || msg.cmd === 'planDeep' || msg.cmd === 'refine';
+            await vscode.commands.executeCommand(command, ref, ...(quiet ? [{ fromPanel: true }] : []));
+          }
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(`openCODE: ${errorText(err)}`);
+      }
+    },
+    log,
+  );
+  context.subscriptions.push(panels);
+
   // ------------------------------------------------------------ status bar
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'opencode.items.focus';
@@ -122,6 +184,11 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push({
     dispose: conn.onEvent((method, params) => {
       if (['item.changed', 'repo.changed', 'repo.polled'].includes(method)) refreshAll();
+      if (method === 'item.changed' || method === 'item.analyzed') {
+        panels.refresh((params as { itemId?: number } | undefined)?.itemId);
+      } else if (method === 'repo.polled' || method === 'repo.changed') {
+        panels.refresh();
+      }
       if (method === 'item.analyzed' && cfg().get<boolean>('notifications', true)) {
         const p = params as { itemId: number; ref: string; action: string; summary: string };
         // Only a planned item has a plan to open; a triaged one (lazy repo, held plan) offers Plan.
@@ -251,6 +318,13 @@ export function activate(context: vscode.ExtensionContext): void {
     const n = await itemFrom(node);
     if (!n) return;
     if (!n.item.seen) await rpc('items.update', { id: n.item.id, patch: { seen: true } });
+    await panels.show(n);
+    refreshAll();
+  });
+  run('opencode.openPlan', async (node?: Node) => {
+    const n = await itemFrom(node);
+    if (!n) return;
+    if (!n.item.seen) await rpc('items.update', { id: n.item.id, patch: { seen: true } });
     const plans = await rpc<Analysis[]>('analyses.list', { itemId: n.item.id });
     if (plans.some((a) => (a.stage === 'plan' || a.stage === 'refine') && a.outputMd)) {
       await openDoc(planTarget(n));
@@ -286,7 +360,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ['opencode.plan', 'plan', 'planning'],
     ['opencode.planDeep', 'deep', 'planning with the deep model'],
   ] as const) {
-    run(id, async (node?: Node) => {
+    run(id, async (node?: Node, opts?: { fromPanel?: boolean }) => {
       const n = await itemFrom(node);
       if (!n) return;
       const r = await progress(`openCODE: ${label} #${n.item.number} (this can take a few minutes)…`, () =>
@@ -295,14 +369,14 @@ export function activate(context: vscode.ExtensionContext): void {
           tier,
         }),
       );
-      await openDoc(planTarget(n));
+      if (!opts?.fromPanel) await openDoc(planTarget(n));
       void vscode.window.showInformationMessage(
         `Plan ready (${costNote(r)}).${r.drafts.length ? ` ${r.drafts.length} draft(s) created — nothing is posted until you approve.` : ''}`,
       );
       refreshAll();
     });
   }
-  run('opencode.refine', async (node?: Node) => {
+  run('opencode.refine', async (node?: Node, opts?: { fromPanel?: boolean }) => {
     const n = await itemFrom(node);
     if (!n) return;
     const message = await vscode.window.showInputBox({
@@ -313,7 +387,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const r = await progress(`openCODE: refining #${n.item.number}…`, () =>
       rpc<{ cached: boolean; costUsd: number }>('analyze.refine', { itemId: n.item.id, message }),
     );
-    await openDoc(planTarget(n));
+    if (!opts?.fromPanel) await openDoc(planTarget(n));
     void vscode.window.showInformationMessage(`Plan refined (${costNote(r)}).`);
   });
   run('opencode.openDraft', async (node?: Node) => {
