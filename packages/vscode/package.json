@@ -55,13 +55,13 @@
       },
       {
         "command": "opencode.addRepo",
-        "title": "Add Repository…",
+        "title": "Add Repository\u2026",
         "category": "openCODE",
         "icon": "$(add)"
       },
       {
         "command": "opencode.removeRepo",
-        "title": "Remove Repository…",
+        "title": "Remove Repository\u2026",
         "category": "openCODE",
         "icon": "$(trash)"
       },
@@ -85,8 +85,15 @@
       },
       {
         "command": "opencode.openItem",
-        "title": "Open Item",
-        "category": "openCODE"
+        "title": "Open Item Details",
+        "category": "openCODE",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "opencode.openPlan",
+        "title": "Open Plan as Document",
+        "category": "openCODE",
+        "icon": "$(file-text)"
       },
       {
         "command": "opencode.triage",
@@ -107,13 +114,13 @@
       },
       {
         "command": "opencode.refine",
-        "title": "Refine Plan…",
+        "title": "Refine Plan\u2026",
         "category": "openCODE",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.implement",
-        "title": "Implement (edits code in a worktree)…",
+        "title": "Implement (edits code in a worktree)\u2026",
         "category": "openCODE",
         "icon": "$(tools)"
       },
@@ -124,13 +131,13 @@
       },
       {
         "command": "opencode.openPr",
-        "title": "Open Pull Request…",
+        "title": "Open Pull Request\u2026",
         "category": "openCODE",
         "icon": "$(git-pull-request)"
       },
       {
         "command": "opencode.discardImplementation",
-        "title": "Discard Implementation…",
+        "title": "Discard Implementation\u2026",
         "category": "openCODE"
       },
       {
@@ -224,6 +231,11 @@
       ],
       "view/item/context": [
         {
+          "command": "opencode.openItem",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "0_open@1"
+        },
+        {
           "command": "opencode.plan",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
           "group": "1_analyse@1"
@@ -242,6 +254,11 @@
           "command": "opencode.planDeep",
           "when": "view == opencode.items && viewItem =~ /^item\\./",
           "group": "1_analyse@4"
+        },
+        {
+          "command": "opencode.openPlan",
+          "when": "view == opencode.items && viewItem =~ /^item\\./",
+          "group": "3_draft@0"
         },
         {
           "command": "opencode.openDraft",
