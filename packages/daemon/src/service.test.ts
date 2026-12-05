@@ -376,8 +376,12 @@ describe('repos.add + polling', () => {
     expect(held).toMatchObject({ status: 'new', queuedAt: expect.any(Date) });
     expect(svc.resumeHeld()).toBe(0); // still out of budget
 
-    // The cap is raised (the same check passes after midnight, when today's spend resets).
+    // The cap is raised (the same check passes after midnight, when today's spend resets),
+    // but a paused repo spends nothing: its items stay held until it is resumed.
     await call('config.update', { patch: { budget: { dailyUsd: 5 } } });
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: true } } });
+    expect(svc.resumeHeld()).toBe(0);
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: null } } });
     expect(svc.resumeHeld()).toBe(1);
     await settle();
     expect(getItem(h.db, held.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
@@ -395,7 +399,8 @@ describe('repos.add + polling', () => {
     await settle();
     expect(listItems(h.db).find((i) => i.number === 4)!.status).toBe('new');
     expect(svc.resumeHeld()).toBe(0);
-    const tomorrow = new Date(Date.now() + 86_400_000);
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 30); // DST-safe
     expect(svc.resumeHeld(tomorrow)).toBe(1);
   });
 

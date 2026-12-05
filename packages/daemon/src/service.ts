@@ -132,6 +132,8 @@ export class DaemonService {
   private stopping = false;
   /** An analysis was stopped by the daily budget; its queued marker is kept for `resumeHeld`. */
   private budgetHeld = false;
+  /** The current hold has been logged (reset when work resumes). */
+  private budgetLogged = false;
   /** Repos being removed: no new jobs may start for them. */
   private readonly removing = new Set<number>();
   /** Drafts with a GitHub post in flight. */
@@ -179,10 +181,28 @@ export class DaemonService {
     const status = budgetStatus(this.o.db, this.config.budget, now, this.ledger);
     if (status.nextRunCapUsd < MIN_RUN_BUDGET_USD) return 0;
     this.budgetHeld = false;
-    const held = listQueuedItems(this.o.db);
-    for (const item of held) this.background(this.processJob(item.id, 'background'));
-    if (held.length) this.log(`budget: available again; resuming ${held.length} held analyses`);
-    return held.length;
+    this.budgetLogged = false;
+    let resumed = 0;
+    for (const item of listQueuedItems(this.o.db, Number.MAX_SAFE_INTEGER)) {
+      try {
+        const repo = getRepo(this.o.db, item.repoId);
+        // A paused repo spends nothing: its items stay held until it is resumed.
+        if (repo.settings.paused || this.removing.has(repo.id)) {
+          this.budgetHeld = true;
+          continue;
+        }
+        this.background(this.processJob(item.id, 'background'));
+        resumed++;
+      } catch (err) {
+        // Never let one item (e.g. deleted meanwhile) break the tick or strand the others.
+        this.budgetHeld = true;
+        this.log(
+          `budget: could not resume item ${item.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    if (resumed) this.log(`budget: available again; resuming ${resumed} held analyses`);
+    return resumed;
   }
 
   async stop(): Promise<void> {
@@ -210,8 +230,11 @@ export class DaemonService {
   /** Background jobs report failures to the log, never as unhandled rejections. */
   private background(p: Promise<unknown>): void {
     p.catch((err: unknown) => {
-      if (err instanceof BudgetExceededError) this.log(`budget: ${err.message}`);
-      else this.log(`job failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      if (err instanceof BudgetExceededError) {
+        // Many held jobs fail the same way at once: log the hold once, not once per item.
+        if (!this.budgetLogged) this.log(`budget: ${err.message} Analyses are held until it resets.`);
+        this.budgetLogged = true;
+      } else this.log(`job failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
     });
   }
 
