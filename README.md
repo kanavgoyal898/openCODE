@@ -79,7 +79,7 @@ You use it from **VS Code** (a sidebar, editable plans and drafts, notifications
 2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call.
 3. **Triage (cheap).** A short Haiku run decides whether the item is relevant and estimates its category and difficulty.
 4. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
-5. **Cache.** Every analysis is stored with a hash of its inputs: title, body, labels, comments, head SHA and profile version. If nothing relevant changed, the stored result is reused for free.
+5. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
 6. **Alert.** The daemon notifies connected clients. VS Code shows a notification and updates the sidebar and status bar.
 7. **You decide:**
    - edit the draft and **post** it;
@@ -120,7 +120,7 @@ opencode daemon install                  # optional: start the daemon at login
 
 If `code` isn't on your PATH, install the `.vsix` from VS Code instead: open the Command Palette and run **Extensions: Install from VSIX…**.
 
-Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar. Before you add a busy repository, set a spending cap, for example `opencode config set budget.dailyUsd 5`.
+Then add a repository with `opencode add owner/name`, or use the **+** button in the openCODE sidebar. Claude spend is capped at $5 a day by default. To lower the cap before you add a busy repository, run, for example, `opencode config set budget.dailyUsd 2`.
 
 - **The daemon** starts on demand whenever the CLI or the extension needs it. `opencode daemon install` instead runs it at login:
   - **Service:** launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux.
@@ -178,17 +178,17 @@ Install the `.vsix` (see [Install](#install)), or press **F5** in a checkout to 
 
 Settings live in `~/.opencode/config.json`. The file is validated on load, and missing keys get defaults. Change settings with `opencode config set <key> <value>`, or edit the file and run `opencode daemon restart`.
 
-| Key                                             | Default                     | Meaning                                                                                          |
-| ----------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------ |
-| `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                       |
-| `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                  |
-| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses pause and resume the next day |
-| `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                             |
-| `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run                                                          |
-| `analysis.lazy`                                 | `false`                     | Plan only when you open an item. Triage still runs                                               |
-| `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                          |
-| `notifications.os` / `notifications.vscode`     | `true`                      | Where alerts appear                                                                              |
-| `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                          |
+| Key                                             | Default                     | Meaning                                                                                                                                               |
+| ----------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                                                                            |
+| `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                                                                       |
+| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They run again after a daemon restart, or when the item has new activity |
+| `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                  |
+| `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run                                                                                                               |
+| `analysis.lazy`                                 | `false`                     | Plan only when you open an item. Triage still runs                                                                                                    |
+| `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                               |
+| `notifications.os` / `notifications.vscode`     | `true`                      | Where alerts appear                                                                                                                                   |
+| `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                               |
 
 Per-repo overrides (labels, poll interval, lazy mode, pause, models) are set with `opencode repo set` or **Edit Repository** in VS Code. A repo override only replaces the keys you set, so later changes to the global defaults still reach that repo.
 
@@ -270,7 +270,7 @@ node packages/cli/dist/bin.js daemon stop
 
 **The daemon from source.** `daemon start` launches `packages/daemon/dist/bin.js`. After changing daemon or core code, rebuild and then run `daemon restart`. The running daemon keeps the old code until then.
 
-**The extension.** Open the repo in VS Code and press **F5**. This builds everything and opens an **Extension Development Host** with the extension loaded from source. In that window, set `opencode.home` to the same directory as `OPENCODE_HOME`, and, if the installed `opencode` isn't this checkout, set `opencode.cliPath` to `/path/to/openCODE/packages/cli/dist/bin.js` (it is executable). Reload the window (⌘R / Ctrl+R) after rebuilding.
+**The extension.** Open the repo in VS Code and press **F5**. This builds everything and opens an **Extension Development Host** with the extension loaded from source. In that window, set `opencode.home` to the same directory as `OPENCODE_HOME`, and, if the installed `opencode` isn't this checkout, set `opencode.cliPath` to `/path/to/openCODE/packages/cli/dist/bin.js`. After the first build, run `chmod +x packages/cli/dist/bin.js` once; `tsc` doesn't set the executable bit, and `npm install -g ./packages/cli` is what normally sets it. Reload the window (⌘R / Ctrl+R) after rebuilding.
 
 **Watch mode.** `npx tsc -b -w` rebuilds TypeScript as you edit. The extension bundle is rebuilt by `npm run build`, or by `npm run bundle -w @opencode/vscode`.
 
@@ -337,7 +337,7 @@ To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME
 3. Add any new column to the export schemas in `packages/core/src/store/transfer.ts`. A test fails if they diverge.
 4. Never edit a migration that has been merged; add a new one. Migrations run automatically when the daemon opens the DB.
 
-**Change a Claude prompt or output schema.** Prompts and zod schemas live in `packages/core/src/claude/`. Output is validated, and invalid output is retried once. Changing what goes into a prompt usually means changing the cache key in `packages/core/src/cache.ts` too, or stale cached results will be reused.
+**Change a Claude prompt or output schema.** Prompts and zod schemas live in `packages/core/src/claude/`. Output is validated, and invalid output is retried once. Cached analyses are keyed by `packages/core/src/cache.ts`. **Bump `PROMPT_VERSION`** there whenever prompt wording or an output schema changes, or users keep getting cached results from the old prompt. Extend `CacheKeyInput` only when a new kind of input goes into the prompt.
 
 **Add an extension command.** Register it in `packages/vscode/src/extension.ts`, and declare it under `contributes.commands` (and `menus`, if it appears in one) in `packages/vscode/package.json`. `manifest.test.ts` fails if the two disagree. The extension may import only from `@opencode/core/rpc`.
 
