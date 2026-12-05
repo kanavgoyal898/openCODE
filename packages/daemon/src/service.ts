@@ -3,6 +3,7 @@ import {
   BudgetExceededError,
   BudgetLedger,
   budgetStatus,
+  MIN_RUN_BUDGET_USD,
   clearAnalysisCache,
   clearItemQueued,
   ConflictError,
@@ -129,6 +130,8 @@ export class DaemonService {
   private emitter: Emitter = { notify: () => {}, subscriberCount: () => 0 };
   private timer: NodeJS.Timeout | null = null;
   private stopping = false;
+  /** An analysis was stopped by the daily budget; its queued marker is kept for `resumeHeld`. */
+  private budgetHeld = false;
   /** Repos being removed: no new jobs may start for them. */
   private readonly removing = new Set<number>();
   /** Drafts with a GitHub post in flight. */
@@ -156,6 +159,7 @@ export class DaemonService {
     // Resume exactly the work the daemon had queued (never items merely tracked or imported).
     for (const item of listQueuedItems(this.o.db)) this.background(this.processJob(item.id, 'background'));
     const tick = () => {
+      this.resumeHeld();
       for (const repo of listRepos(this.o.db)) {
         if (!repo.settings.paused && this.pollDue(repo)) this.background(this.pollJob(repo.id, 'background'));
       }
@@ -163,6 +167,22 @@ export class DaemonService {
     tick();
     this.timer = setInterval(tick, this.o.tickMs ?? 30_000);
     this.timer.unref();
+  }
+
+  /**
+   * Analyses stopped by the daily budget keep their queued marker. Once money is available again
+   * (the local day rolled over, or the cap was raised), run them. Checked every tick, but only
+   * while something is held, so the normal path costs one boolean check.
+   */
+  resumeHeld(now: Date = new Date()): number {
+    if (!this.budgetHeld || this.stopping) return 0;
+    const status = budgetStatus(this.o.db, this.config.budget, now, this.ledger);
+    if (status.nextRunCapUsd < MIN_RUN_BUDGET_USD) return 0;
+    this.budgetHeld = false;
+    const held = listQueuedItems(this.o.db);
+    for (const item of held) this.background(this.processJob(item.id, 'background'));
+    if (held.length) this.log(`budget: available again; resuming ${held.length} held analyses`);
+    return held.length;
   }
 
   async stop(): Promise<void> {
@@ -248,7 +268,8 @@ export class DaemonService {
       } catch (err) {
         // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
         // Claude error, whose cost is already recorded) is not retried automatically.
-        if (!(err instanceof BudgetExceededError)) clearItemQueued(this.o.db, itemId);
+        if (err instanceof BudgetExceededError) this.budgetHeld = true;
+        else clearItemQueued(this.o.db, itemId);
         throw err;
       }
       clearItemQueued(this.o.db, itemId);
