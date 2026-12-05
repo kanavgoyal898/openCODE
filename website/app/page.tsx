@@ -140,7 +140,7 @@ function Sidebar() {
           <span>▾ Issues</span>
           <span className="desc">41 open · 2 new</span>
         </li>
-        <li className="row item">
+        <li className="row item selected">
           <span>
             <span className="orange">◉</span> #123 Crash when the config is empty
           </span>
@@ -180,7 +180,7 @@ export default function Home() {
     <>
       <header className="nav">
         <a href="#top" className="brand">
-          <Logo size={28} />
+          <Logo size={28} decorative />
           <span>
             open<b>CODE</b>
           </span>
@@ -207,7 +207,7 @@ export default function Home() {
             <p className="lede">
               openCODE watches the GitHub repos you care about. When something is opened or updated, Claude
               Code reads it against a local copy of the repo and hands you a summary, a plan and a draft
-              comment. Nothing leaves your machine until you approve it.
+              comment. Nothing is posted to GitHub until you approve it.
             </p>
             <div className="ctas">
               <a href="#install" className="btn primary">
@@ -313,7 +313,7 @@ export default function Home() {
 
       <footer className="footer">
         <span className="brand small">
-          <Logo size={20} /> openCODE
+          <Logo size={20} decorative /> openCODE
         </span>
         <span>
           MIT licensed · <a href={REPO}>GitHub</a> · <a href={`${REPO}/releases`}>Releases</a> ·{' '}

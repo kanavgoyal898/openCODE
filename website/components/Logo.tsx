@@ -1,12 +1,26 @@
 import { useId } from 'react';
 
 /** The openCODE mark: an eye drawn from code brackets, ‹•›. Same artwork as docs/assets/logo.svg. */
-export function Logo({ size = 32, title = 'openCODE' }: { size?: number; title?: string }) {
+export function Logo({
+  size = 32,
+  title = 'openCODE',
+  decorative = false,
+}: {
+  size?: number;
+  title?: string;
+  /** Hide from assistive tech when visible text next to it already names the product. */
+  decorative?: boolean;
+}) {
   const id = useId();
   const bg = `${id}-bg`;
   const ink = `${id}-ink`;
   return (
-    <svg width={size} height={size} viewBox="0 0 128 128" role="img" aria-label={title}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 128 128"
+      {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': title })}
+    >
       <defs>
         <linearGradient id={bg} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#151B2E" />

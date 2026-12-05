@@ -394,7 +394,7 @@ main {
 .row.item {
   padding-left: 3rem;
 }
-.row.item:first-of-type,
+.row.item.selected,
 .row.item:hover {
   background: rgb(129 140 248 / 0.08);
 }
@@ -486,4 +486,13 @@ main {
   .hero {
     padding-top: 3rem;
   }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

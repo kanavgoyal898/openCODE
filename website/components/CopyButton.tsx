@@ -1,25 +1,37 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+type State = 'idle' | 'copied' | 'failed';
 
 export function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<State>('idle');
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const show = (next: State) => {
+    setState(next);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState('idle'), 1500);
+  };
+
+  const copy = async () => {
+    try {
+      // `navigator.clipboard` is undefined on insecure origins (plain http).
+      if (!navigator.clipboard) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      show('copied');
+    } catch {
+      show('failed');
+    }
+  };
+
   return (
-    <button
-      type="button"
-      className="copy"
-      aria-label="Copy install commands"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(
-          () => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          },
-          () => undefined,
-        );
-      }}
-    >
-      {copied ? 'Copied' : 'Copy'}
+    <button type="button" className="copy" onClick={() => void copy()}>
+      {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}
+      <span className="sr-only" aria-live="polite">
+        {state === 'copied' ? 'Install commands copied' : state === 'failed' ? 'Could not copy' : ''}
+      </span>
     </button>
   );
 }
