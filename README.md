@@ -160,18 +160,22 @@ What the output looks like:
 
 ```text
 $ opencode inbox
-    ITEM                KIND   STATUS    TRIAGE        UPDATED  TITLE
-●★  facebook/react#123  issue  analyzed  bug · easy    2h       Crash when the config is empty
-●   facebook/react#130  PR     new                     15m      Fix the hydration warning
-    facebook/react#98   issue  triaged   not relevant  3d       Question about the roadmap
+Issues (2)
+    ITEM                STATUS    LABELS                 UPDATED  TITLE
+●★  facebook/react#123  analyzed  bug, good first issue  2h       Crash when the config is empty
+    facebook/react#98   triaged   question               3d       Question about the roadmap
 
-3 items · 2 unseen · --help explains the columns
+Pull requests (1)
+    ITEM                STATUS  LABELS        UPDATED  TITLE
+●   facebook/react#130  new     dependencies  15m      Bump esbuild to 0.25
+
+2 issues · 1 pull request · 2 unseen · --help explains the columns
 ```
 
-- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. **TRIAGE** is Claude's quick read (category and difficulty), and **UPDATED** is the time since the last change on GitHub. `opencode inbox --help` explains every column.
-- In a terminal, statuses use the same colours as the VS Code sidebar: yellow for new, blue for analysed, purple for approved or in progress, green for done. Difficulty is green, yellow or red. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour, and `--json` gives machine-readable output.
-- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, labels, link), the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**, the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
-- **`opencode repos`** shows each repo's unseen, active and backlog counts and when it was last polled.
+- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub. `opencode inbox --help` explains every column.
+- In a terminal, statuses use the same colours as the VS Code sidebar: yellow for new, blue for analysed, purple for approved or in progress, green for done. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour, and `--json` gives machine-readable output.
+- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags (`[bug] [good first issue]`), the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**, the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
+- **`opencode repos`** shows each repo's open issues and PRs, unseen and backlog counts, and when it was last polled.
 
 Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
 
@@ -186,11 +190,11 @@ To post a draft, run `opencode draft post <id>`. It prints the text and the targ
 Install the `.vsix` (see [Install](#install)), or press **F5** in a checkout to run it in an Extension Development Host. The extension needs the `opencode` CLI to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
 
 - **Item details.** Click an issue or PR in the sidebar to open its detail panel. Everything about the item is in one place: triage badges (relevance, category, difficulty, effort), the rendered plan, drafts with **Edit**, **Approve & Post…** and **Discard**, the implementation (branch, tests, changed files) with **Open Pull Request…**, your notes, and the run history with costs. The buttons along the top always show the next steps: **Plan**, **Refine…**, **Implement…**, **Open on GitHub**, **Star**, **Mark done** and **Ignore**. The panel updates live as the daemon works. Every button goes through the same confirmations as the commands, so nothing is posted without your approval. To edit the plan as a file, use **Edit** on the plan card, or **Open Plan as Document** in the item's menu.
-- **openCODE sidebar** (eye icon). It lists watched repos and their active issues and PRs, with each repo's **Backlog** and **Done & ignored** groups collapsed underneath:
+- **openCODE sidebar** (eye icon). Each watched repo has two sections, **Issues** and **Pull requests**, like the tabs on GitHub. Each section shows its open count and how many items are new, lists its active items, and has its own **Backlog** and **Done & ignored** groups collapsed underneath:
   - **Icons** show the kind (issue or PR) and status. The colour marks what needs you: orange for new or updated, blue for analysed, purple for implementing, green for done. Items triaged as not relevant are dimmed.
-  - **Descriptions** show the triage category and difficulty, the status and how long ago the item changed on GitHub. Hover over an item for a card with its labels, triage summary and reason.
-  - **Counts:** repos show how many items are new and active, plus when they were last polled. Groups show how many items they hold. The view's badge counts unseen items.
-  - **Filter** with the funnel button: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `is:pr`, `is:issue`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name` or `status:analyzed`. All terms must match. While a filter is active, each repo lists every matching item, backlog and closed included. Clear it with the clear button or the banner.
+  - **Tags** next to each item are its **GitHub labels** (for example `bug · good first issue`), followed by the author and how long ago it changed on GitHub. Hover over an item for a card with its status, Claude's triage (category, difficulty, summary and reason) and labels.
+  - **Counts:** repos show how many items are new and active, plus when they were last polled. The Issues and Pull requests sections show their open and new counts, and groups show how many items they hold. The view's badge counts unseen items.
+  - **Filter** with the funnel button: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `is:pr`, `is:issue`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name` or `status:analyzed`. All terms must match. While a filter is active, each repo lists every matching item, backlog and closed included, still split into Issues and Pull requests. Clear it with the clear button or the banner.
   - **Inline buttons** on each item: **Plan** and **Open on GitHub**. Right-click an item to **Plan**, **Refine**, **Triage**, **Implement…** (then **Show Implementation** for its diff or worktree), open its draft, star it, ignore it or mark it done. Right-click a repo to poll, pause, edit or rebuild its profile, or remove it.
 - **Plans, drafts and profiles open as normal editors** (`opencode:` documents). Saving writes your version back to the database as a user edit, which later runs never overwrite. Draft editors have **Approve & Post…** and **Discard** CodeLenses. Posting asks you to confirm the exact text and the target issue or PR first.
 - **Status bar.** It shows how many items you haven't seen and today's Claude spend, or tells you when the daemon is offline.

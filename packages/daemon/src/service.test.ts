@@ -266,8 +266,14 @@ describe('repos.add + polling', () => {
   it('serves sidebar summaries (items.triage, items.counts)', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
-    const counts = (await call('items.counts', { repoId: repo.id })) as { byStatus: Record<string, number> };
-    expect(Object.values(counts.byStatus).reduce((a, b) => a + b, 0)).toBe(listItems(h.db).length);
+    const counts = (await call('items.counts', { repoId: repo.id })) as {
+      byStatus: Record<string, number>;
+      byKind: Record<'issue' | 'pr', { byStatus: Record<string, number> }>;
+    };
+    const sum = (b: Record<string, number>) => Object.values(b).reduce((a, n) => a + n, 0);
+    expect(sum(counts.byStatus)).toBe(listItems(h.db).length);
+    // Per kind (the sidebar's Issues / Pull requests tabs), adding up to the total.
+    expect(sum(counts.byKind.issue.byStatus) + sum(counts.byKind.pr.byStatus)).toBe(sum(counts.byStatus));
     expect(await call('items.triage', { itemIds: [] })).toEqual({});
     await expect(async () => call('items.counts', { repoId: 9999 })).rejects.toMatchObject({
       name: 'NotFoundError',

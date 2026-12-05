@@ -176,21 +176,21 @@ This implements ADR 0002.
   - When no client is subscribed (VS Code closed) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
 - **RPC methods.** Params are zod-validated and strict, so unknown keys are rejected.
 
-  | Area                             | Methods                                                                                                                                 |
-  | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-  | Status                           | `status`                                                                                                                                |
-  | Config                           | `config.get`, `config.update {patch}` (deep-merged, validated, saved)                                                                   |
-  | Repos                            | `repos.list/get/add/update/remove {purge?}/poll`. `add` checks the repo exists and uses GitHub's casing.                                |
-  | Items                            | `items.list/get/update/delete/track {repoId, number}`, `items.triage {itemIds}` and `items.counts {repoId}` (sidebar badges and counts) |
-  | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                                                   |
-  | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                                                 |
-  | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                                                            |
-  | Implementation                   | `implement.run` (approved; queued per repo), `implement.get/diff/discard`                                                               |
-  | Pull requests                    | `pr.open` (approved; forks if needed, pushes, opens or reuses the PR)                                                                   |
-  | Notes                            | `notes.list/add/update/delete`                                                                                                          |
-  | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                                                            |
-  | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                                                 |
-  | Cost                             | `cost.summary`                                                                                                                          |
+  | Area                             | Methods                                                                                                                                                                                        |
+  | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Status                           | `status`                                                                                                                                                                                       |
+  | Config                           | `config.get`, `config.update {patch}` (deep-merged, validated, saved)                                                                                                                          |
+  | Repos                            | `repos.list/get/add/update/remove {purge?}/poll`. `add` checks the repo exists and uses GitHub's casing.                                                                                       |
+  | Items                            | `items.list/get/update/delete/track {repoId, number}`, `items.triage {itemIds}` and `items.counts {repoId}` (sidebar badges and counts; per status, unseen, and the same per kind in `byKind`) |
+  | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                                                                                                          |
+  | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                                                                                                        |
+  | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                                                                                                                   |
+  | Implementation                   | `implement.run` (approved; queued per repo), `implement.get/diff/discard`                                                                                                                      |
+  | Pull requests                    | `pr.open` (approved; forks if needed, pushes, opens or reuses the PR)                                                                                                                          |
+  | Notes                            | `notes.list/add/update/delete`                                                                                                                                                                 |
+  | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                                                                                                                   |
+  | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                                                                                                        |
+  | Cost                             | `cost.summary`                                                                                                                                                                                 |
 
   Plus `hello`, `subscribe` and `unsubscribe` from the transport.
 

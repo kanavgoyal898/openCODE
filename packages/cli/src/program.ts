@@ -76,10 +76,11 @@ const LIST_HELP = `
 Columns:
   ●  unseen (you haven't opened it)   ★  starred
   STATUS   backlog → new → triaged → analyzed → approved → implementing → done (or ignored)
-  TRIAGE   Claude's quick read: category · difficulty (easy, medium, hard), or "not relevant"
+  LABELS   the item's GitHub labels
   UPDATED  time since the last change on GitHub
 
-Open one with \`opencode show owner/name#123\`.`;
+Issues and pull requests are listed separately, as on GitHub (--kind shows one of them).
+Claude's triage (category, difficulty) is in \`opencode show owner/name#123\`.`;
 
 /** Triage fields the CLI shows (validated loosely: older rows may lack some). */
 interface TriageView {
@@ -196,40 +197,21 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   };
   const marks = (i: WItem) =>
     (i.seen || !INBOX_STATUSES.has(i.status) ? ' ' : s.yellow('●')) + (i.starred ? s.yellow('★') : ' ');
-  /** Latest triage per item; empty if the daemon is older than `items.triage`. */
-  const triageFor = async (items: WItem[]): Promise<Record<number, TriageView>> => {
-    const out: Record<number, TriageView> = {};
-    for (let i = 0; i < items.length; i += 1000) {
-      try {
-        const got = await rpc<Record<number, unknown>>('items.triage', {
-          itemIds: items.slice(i, i + 1000).map((x) => x.id),
-        });
-        for (const [id, t] of Object.entries(got)) {
-          const v = triageOf(t);
-          if (v) out[Number(id)] = v;
-        }
-      } catch (err) {
-        if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return out;
-        throw err;
-      }
-    }
-    return out;
-  };
-  const itemTable = (items: WItem[], repos: Map<number, WRepo>, triage: Record<number, TriageView>) =>
+  const labelsText = (labels: string[]) => truncate(labels.map(line1).join(', '), 30);
+  const itemTable = (items: WItem[], repos: Map<number, WRepo>) =>
     table(
       items.map((i) => {
         const repo = repos.get(i.repoId);
         return [
           marks(i),
           s.cyan(`${repo ? `${repo.owner}/${repo.name}` : '?'}#${i.number}`),
-          i.kind === 'pr' ? 'PR' : 'issue',
           statusColor(i.status),
-          triageText(triage[i.id]),
+          labelsText(i.labels),
           s.dim(age(i.ghUpdatedAt)),
           line1(i.title),
         ];
       }),
-      ['', 'ITEM', 'KIND', 'STATUS', 'TRIAGE', 'UPDATED', 'TITLE'].map((h) => s.dim(h)),
+      ['', 'ITEM', 'STATUS', 'LABELS', 'UPDATED', 'TITLE'].map((h) => s.dim(h)),
       { maxWidth: io.columns },
     );
   /** The `opencode show` card: header, triage, plan, implementation, drafts, notes, next steps. */
@@ -257,7 +239,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         .filter(Boolean)
         .join(s.dim(' · ')),
     );
-    if (item.labels.length) lines.push(s.dim(`labels: ${item.labels.map(line1).join(', ')}`));
+    // GitHub labels as tags, like the label pills on GitHub.
+    if (item.labels.length) lines.push(item.labels.map((l) => s.magenta(`[${line1(l)}]`)).join(' '));
     if (item.htmlUrl) lines.push(s.dim(line1(item.htmlUrl)));
 
     const triage = d.analyses.find((a) => a.stage === 'triage');
@@ -531,23 +514,33 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const counts = await Promise.all(
         repos.map((r) =>
           // Counts are extra: a repo removed meanwhile or a slow call leaves its row without them.
-          rpc<{ byStatus: Record<string, number>; unseen: number }>('items.counts', { repoId: r.id }).catch(
-            () => null,
-          ),
+          rpc<{
+            byStatus: Record<string, number>;
+            unseen: number;
+            byKind?: Record<'issue' | 'pr', { byStatus: Record<string, number> }>;
+          }>('items.counts', { repoId: r.id }).catch(() => null),
         ),
       );
       out(
         table(
           repos.map((r, i) => {
             const c = counts[i];
-            const active = c
-              ? [...INBOX_STATUSES].reduce((n, st) => n + (c.byStatus[st] ?? 0), 0)
-              : undefined;
+            // Open = everything not done or ignored, per kind (like GitHub's tab counts).
+            const open = (kind: 'issue' | 'pr') => {
+              const k = c?.byKind?.[kind];
+              if (!k) return '';
+              const n = Object.entries(k.byStatus).reduce(
+                (sum, [st, x]) => sum + (st === 'done' || st === 'ignored' ? 0 : x),
+                0,
+              );
+              return `${n} ${kind === 'pr' ? (n === 1 ? 'PR' : 'PRs') : n === 1 ? 'issue' : 'issues'}`;
+            };
             return [
               s.bold(`${r.owner}/${r.name}`),
               r.settings.paused ? s.yellow('paused') : s.green('watching'),
+              open('issue'),
+              open('pr'),
               c ? (c.unseen ? s.yellow(`${c.unseen} new`) : s.dim('0 new')) : '',
-              active === undefined ? '' : `${active} active`,
               c ? s.dim(`${c.byStatus.backlog ?? 0} backlog`) : '',
               s.dim(`polled ${ago(r.lastPolledAt)}`),
               [
@@ -558,7 +551,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
                 .join(' · '),
             ];
           }),
-          ['REPO', 'STATE', 'NEW', 'ACTIVE', 'BACKLOG', 'POLLED', 'OPTIONS'].map((h) => s.dim(h)),
+          ['REPO', 'STATE', 'ISSUES', 'PRS', 'NEW', 'BACKLOG', 'POLLED', 'OPTIONS'].map((h) => s.dim(h)),
         ),
       );
     });
@@ -639,22 +632,35 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           const repoId = ref ? (await repoByRef(ref)).id : undefined;
           // Filter by status on the server so newer items of other statuses can't crowd these out.
           const status = o.status ?? (defaultStatuses ? [...defaultStatuses] : undefined);
-          const items = await rpc<WItem[]>('items.list', {
-            ...(repoId ? { repoId } : {}),
-            ...(status ? { status } : {}),
-            ...(o.kind ? { kind: o.kind } : {}),
-            ...(o.starred ? { starred: true } : {}),
-            ...(o.unseen ? { unseen: true } : {}),
-            limit: o.limit,
+          const list = (kind?: string) =>
+            rpc<WItem[]>('items.list', {
+              ...(repoId ? { repoId } : {}),
+              ...(status ? { status } : {}),
+              ...(kind ? { kind } : {}),
+              ...(o.starred ? { starred: true } : {}),
+              ...(o.unseen ? { unseen: true } : {}),
+              limit: o.limit,
+            });
+          if (o.json) return json(await list(o.kind));
+          // Issues and pull requests are listed apart, like GitHub's two tabs. Each is fetched on
+          // its own, so one kind can't crowd the other out of the limit.
+          const kinds = (o.kind ? [o.kind] : ['issue', 'pr']) as ('issue' | 'pr')[];
+          const sections = await Promise.all(kinds.map(async (kind) => ({ kind, items: await list(kind) })));
+          const shown = sections.filter((x) => x.items.length);
+          if (!shown.length) return out(s.dim('Nothing here.'));
+          shown.forEach(({ kind, items }, n) => {
+            if (n) out();
+            out(s.bold(`${kind === 'pr' ? 'Pull requests' : 'Issues'} (${items.length})`));
+            out(itemTable(items, repos));
           });
-          if (o.json) return json(items);
-          if (!items.length) return out(s.dim('Nothing here.'));
-          out(itemTable(items, repos, await triageFor(items)));
-          const unseen = items.filter((i) => i.seen === false && INBOX_STATUSES.has(i.status)).length;
-          const more = items.length === o.limit ? ` · showing the first ${o.limit} (use --limit)` : '';
+          const all = shown.flatMap((x) => x.items);
+          const unseen = all.filter((i) => i.seen === false && INBOX_STATUSES.has(i.status)).length;
+          const cut = shown.some((x) => x.items.length === o.limit);
+          const more = cut ? ` · showing the first ${o.limit} of each (use --limit)` : '';
+          const count = (kind: string) => all.filter((i) => i.kind === kind).length;
           out(
             s.dim(
-              `\n${items.length} item${items.length === 1 ? '' : 's'}${unseen ? ` · ${unseen} unseen` : ''}${more} · --help explains the columns`,
+              `\n${count('issue')} issue${count('issue') === 1 ? '' : 's'} · ${count('pr')} pull request${count('pr') === 1 ? '' : 's'}${unseen ? ` · ${unseen} unseen` : ''}${more} · --help explains the columns`,
             ),
           );
         },

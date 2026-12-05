@@ -36,15 +36,27 @@ export interface TriageSummary {
   reason: string;
 }
 
-/** `items.counts` for a repo. */
-export interface RepoCounts {
+export type ItemKind = 'issue' | 'pr';
+
+/** Per-status counts plus how many open items are unseen. */
+export interface ItemCounts {
   byStatus: Partial<Record<string, number>>;
   unseen: number;
 }
 
+/** `items.counts` for a repo (`byKind` is missing from daemons before 1.3). */
+export interface RepoCounts extends ItemCounts {
+  byKind?: Record<ItemKind, ItemCounts>;
+}
+
 export type Node =
   | { type: 'repo'; repo: WireRepo; counts?: RepoCounts }
-  | { type: 'group'; repo: WireRepo; group: GroupKey; count?: number }
+  /**
+   * "Issues" or "Pull requests" under a repo, like GitHub's two tabs. In filter mode `matches`
+   * holds the already-filtered items to show.
+   */
+  | { type: 'kind'; repo: WireRepo; kind: ItemKind; counts?: ItemCounts; matches?: WireItem[] }
+  | { type: 'group'; repo: WireRepo; kind: ItemKind; group: GroupKey; count?: number }
   | { type: 'item'; repo: WireRepo; item: WireItem; triage?: TriageSummary }
   /** `key` must be unique in the tree (VS Code rejects duplicate ids). */
   | { type: 'message'; key: string; text: string; command?: string };
@@ -78,6 +90,10 @@ export interface NodeView {
   /** Command run on click. */
   command?: { id: string; args: unknown[] };
 }
+
+const KIND_LABEL: Record<ItemKind, string> = { issue: 'Issues', pr: 'Pull requests' };
+const KIND_ICON: Record<ItemKind, string> = { issue: 'issues', pr: 'git-pull-request' };
+const CLOSED = ['done', 'ignored'];
 
 /** Status icons where the status matters more than the kind; otherwise the kind's icon. */
 const STATUS_ICON: Partial<Record<string, string>> = {
@@ -143,15 +159,36 @@ export function view(node: Node, now = Date.now()): NodeView {
         collapsible: 'expanded',
       };
     }
+    case 'kind': {
+      const c = node.counts;
+      const open = c
+        ? Object.entries(c.byStatus).reduce((n, [st, k]) => n + (CLOSED.includes(st) ? 0 : (k ?? 0)), 0)
+        : undefined;
+      const description = node.matches
+        ? `${node.matches.length} match${node.matches.length === 1 ? '' : 'es'}`
+        : [open !== undefined ? `${open} open` : '', c?.unseen ? `${c.unseen} new` : '']
+            .filter(Boolean)
+            .join(' · ');
+      return {
+        id: `kind:${node.repo.id}:${node.kind}`,
+        label: KIND_LABEL[node.kind],
+        description: description || undefined,
+        tooltip: `${KIND_LABEL[node.kind]} in ${node.repo.owner}/${node.repo.name}`,
+        icon: KIND_ICON[node.kind],
+        iconColor: c?.unseen ? 'charts.orange' : undefined,
+        contextValue: `kind.${node.kind}`,
+        collapsible: 'expanded',
+      };
+    }
     case 'group': {
       const g = GROUPS[node.group];
       return {
-        id: `group:${node.repo.id}:${node.group}`,
+        id: `group:${node.repo.id}:${node.kind}:${node.group}`,
         label: g.label,
         description: node.count !== undefined ? String(node.count) : undefined,
         tooltip: g.hint,
         icon: node.group === 'backlog' ? 'archive' : 'history',
-        contextValue: `group.${node.group}`,
+        contextValue: `group.${node.kind}.${node.group}`,
         collapsible: 'collapsed',
       };
     }
@@ -161,15 +198,11 @@ export function view(node: Node, now = Date.now()): NodeView {
       const ref = `${node.repo.owner}/${node.repo.name}#${i.number}`;
       const irrelevant = t && !t.relevant;
       const unseen = !i.seen && (ACTIVE_STATUSES as readonly string[]).includes(i.status);
-      const description = [
-        i.starred ? '★' : '',
-        unseen ? 'new' : '',
-        irrelevant ? 'not relevant' : t ? `${t.category} · ${t.difficulty}` : '',
-        i.status === 'new' || i.status === 'backlog' ? '' : i.status,
-        shortAge(i.ghUpdatedAt, now),
-      ]
-        .filter(Boolean)
-        .join(' · ');
+      // Tags are the item's GitHub labels, as on GitHub's lists; status and triage live in the
+      // icon colour, the hover card and the detail panel.
+      const age = shortAge(i.ghUpdatedAt, now);
+      const byline = [i.author ? `by ${i.author}` : '', age].filter(Boolean).join(' ');
+      const description = [i.starred ? '★' : '', ...i.labels, byline].filter(Boolean).join(' · ');
       const kindName = i.kind === 'pr' ? 'Pull request' : 'Issue';
       const md = [
         `**#${i.number} ${escapeMarkdown(i.title)}**`,
@@ -215,18 +248,37 @@ export function view(node: Node, now = Date.now()): NodeView {
   }
 }
 
-/** Items directly under a repo node, then its (collapsed) groups. */
-export function repoChildren(
+/** A repo's two tabs, as on GitHub: Issues, then Pull requests. */
+export function repoChildren(repo: WireRepo, counts?: RepoCounts): Node[] {
+  return (['issue', 'pr'] as const).map((kind): Node => ({
+    type: 'kind',
+    repo,
+    kind,
+    counts: counts?.byKind?.[kind],
+  }));
+}
+
+/** In filter mode: one tab per kind that has matches (empty kinds are hidden). */
+export function filteredRepoChildren(repo: WireRepo, matches: WireItem[]): Node[] {
+  return (['issue', 'pr'] as const).flatMap((kind): Node[] => {
+    const mine = matches.filter((i) => i.kind === kind);
+    return mine.length ? [{ type: 'kind', repo, kind, matches: mine }] : [];
+  });
+}
+
+/** A tab's active items, then its (collapsed) Backlog and Done & ignored groups. */
+export function kindChildren(
   repo: WireRepo,
+  kind: ItemKind,
   active: WireItem[],
-  extra: { triage?: Record<number, TriageSummary>; counts?: RepoCounts } = {},
+  extra: { triage?: Record<number, TriageSummary>; counts?: ItemCounts } = {},
 ): Node[] {
   const count = (g: GroupKey) =>
     extra.counts ? GROUPS[g].statuses.reduce((n, st) => n + (extra.counts!.byStatus[st] ?? 0), 0) : undefined;
   return [
     ...active.map((item): Node => ({ type: 'item', repo, item, triage: extra.triage?.[item.id] })),
-    { type: 'group', repo, group: 'backlog', count: count('backlog') },
-    { type: 'group', repo, group: 'closed', count: count('closed') },
+    { type: 'group', repo, kind, group: 'backlog', count: count('backlog') },
+    { type: 'group', repo, kind, group: 'closed', count: count('closed') },
   ];
 }
 

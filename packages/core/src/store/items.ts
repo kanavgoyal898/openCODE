@@ -193,22 +193,32 @@ export function deleteItem(db: Db, id: number): Item {
 
 type ItemStatus = (typeof ITEM_STATUSES)[number];
 
-/** Item counts per status for a repo, plus how many open items are unseen. */
+/** Per-status counts plus how many open items are unseen. */
+export interface ItemCounts {
+  byStatus: Partial<Record<ItemStatus, number>>;
+  unseen: number;
+}
+
+/** Item counts for a repo: overall, and per kind (`issue` / `pr`, like GitHub's two tabs). */
 export function countItems(
   db: Db,
   repoId: number,
-): { byStatus: Partial<Record<ItemStatus, number>>; unseen: number } {
+): ItemCounts & { byKind: Record<(typeof ITEM_KINDS)[number], ItemCounts> } {
   const rows = db
-    .select({ status: items.status, seen: items.seen, n: sql<number>`count(*)` })
+    .select({ kind: items.kind, status: items.status, seen: items.seen, n: sql<number>`count(*)` })
     .from(items)
     .where(eq(items.repoId, repoId))
-    .groupBy(items.status, items.seen)
+    .groupBy(items.kind, items.status, items.seen)
     .all();
-  const byStatus: Partial<Record<ItemStatus, number>> = {};
-  let unseen = 0;
+  const empty = (): ItemCounts => ({ byStatus: {}, unseen: 0 });
+  const total = empty();
+  const byKind = { issue: empty(), pr: empty() };
   for (const r of rows) {
-    byStatus[r.status] = (byStatus[r.status] ?? 0) + r.n;
-    if (!r.seen && r.status !== 'backlog' && r.status !== 'done' && r.status !== 'ignored') unseen += r.n;
+    const open = !r.seen && r.status !== 'backlog' && r.status !== 'done' && r.status !== 'ignored';
+    for (const c of [total, byKind[r.kind]]) {
+      c.byStatus[r.status] = (c.byStatus[r.status] ?? 0) + r.n;
+      if (open) c.unseen += r.n;
+    }
   }
-  return { byStatus, unseen };
+  return { ...total, byKind };
 }

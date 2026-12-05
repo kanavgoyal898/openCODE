@@ -21,9 +21,23 @@ import { runCli, type CliOptions } from './program.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
-const issues = [
-  { number: 1, title: 'Crash on start', state: 'open', updated_at: '2026-01-01T00:00:00Z' },
+const issues: Record<string, unknown>[] = [
+  {
+    number: 1,
+    title: 'Crash on start',
+    state: 'open',
+    updated_at: '2026-01-01T00:00:00Z',
+    labels: [{ name: 'bug' }, { name: 'good first issue' }],
+  },
   { number: 2, title: 'Docs typo', state: 'open', updated_at: '2026-01-02T00:00:00Z' },
+  {
+    number: 3,
+    title: 'Bump deps',
+    state: 'open',
+    updated_at: '2026-01-03T00:00:00Z',
+    labels: [{ name: 'dependencies' }],
+    pull_request: { merged_at: null },
+  },
 ];
 const posted: Record<string, unknown>[] = [];
 const request: RequestFn = async (route, params) => {
@@ -56,9 +70,9 @@ const request: RequestFn = async (route, params) => {
       status: 200,
       headers: {},
       data: issues.map((i) => ({
+        labels: [],
         ...i,
         html_url: `https://github.com/octo/repo/issues/${i.number}`,
-        labels: [],
         comments: 0,
         user: { login: 'a', type: 'User' },
       })),
@@ -205,9 +219,17 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await settle();
     expect((await cli('inbox')).out).toContain('Nothing here');
     const backlog = (await cli('backlog')).out;
-    expect(backlog).toMatch(/ITEM\s+KIND\s+STATUS\s+TRIAGE\s+UPDATED\s+TITLE/);
-    expect(backlog).toMatch(/octo\/repo#2\s+issue\s+backlog\s+\d+(s|m|h|d|mo|y)\s+Docs typo/);
-    expect(backlog).toContain('2 items');
+    // Issues and pull requests are separate sections, like GitHub's tabs, with labels as tags.
+    expect(backlog).toMatch(/^Issues \(2\)\n\s+ITEM\s+STATUS\s+LABELS\s+UPDATED\s+TITLE/);
+    expect(backlog).toMatch(/octo\/repo#2\s+backlog\s+\d+(s|m|h|d|mo|y)\s+Docs typo/);
+    expect(backlog).toMatch(/octo\/repo#1\s+backlog\s+bug, good first issue\s+\S+\s+Crash on start/);
+    expect(backlog).toMatch(
+      /Pull requests \(1\)\n.*\n.*octo\/repo#3\s+backlog\s+dependencies\s+\S+\s+Bump deps/,
+    );
+    expect(backlog).toContain('2 issues · 1 pull request');
+    const prs = (await cli('backlog --kind pr')).out;
+    expect(prs).toContain('Pull requests (1)');
+    expect(prs).not.toContain('Issues');
     expect((await cli('backlog --help')).out).toContain('●  unseen');
 
     const plan = await cli('plan octo/repo#1');
@@ -234,8 +256,8 @@ describe('opencode CLI (end-to-end over RPC)', () => {
 
     expect((await cli('history octo/repo#1')).out).toMatch(/plan\s+sonnet\s+\$0\.05/);
     expect((await cli('cost')).out).toMatch(/Today: \$0\.10 of \$5\.00/); // profile + plan
-    expect((await cli('inbox')).out).toMatch(/octo\/repo#1\s+issue\s+analyzed/);
-    expect((await cli('repos')).out).toMatch(/octo\/repo\s+watching\s+0 new\s+1 active\s+1 backlog/);
+    expect((await cli('inbox')).out).toMatch(/Issues \(1\)[\s\S]*octo\/repo#1\s+analyzed/);
+    expect((await cli('repos')).out).toMatch(/octo\/repo\s+watching\s+2 issues\s+1 PR\s+0 new\s+2 backlog/);
   });
 
   it('edits the plan and profile through the editor and keeps them', async () => {
@@ -259,7 +281,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('repo set octo/repo --pause --labels bug,ui')).out).toContain('Updated');
     expect((await cli('repos')).out).toMatch(/octo\/repo\s+paused\s.*labels: bug,ui/);
     await cli('set octo/repo#2 --status ignored --star');
-    expect((await cli('items --status ignored')).out).toMatch(/★\s+octo\/repo#2\s+issue\s+ignored/);
+    expect((await cli('items --status ignored')).out).toMatch(
+      /Issues \(1\)[\s\S]*★\s+octo\/repo#2\s+ignored/,
+    );
   });
 
   it('exports, refuses destructive actions without confirmation, then removes', async () => {
@@ -273,7 +297,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
       'Cancelled',
     );
     expect((await cli('remove octo/repo --yes')).out).toContain('Removed octo/repo');
-    expect((await cli('db import ' + file)).out).toMatch(/Imported: 1 repos, 0 profiles, 2 items/);
+    expect((await cli('db import ' + file)).out).toMatch(/Imported: 1 repos, 0 profiles, 3 items/);
   });
 
   it('posts a draft only after confirmation, exactly as shown', async () => {
@@ -320,17 +344,18 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('changes octo/repo#1')).err).toMatch(/No implementation/);
   });
 
-  it('shows triage badges in lists and a triage section in the card', async () => {
+  it('shows GitHub labels in lists, and label tags plus triage in the card', async () => {
     await cli('add octo/repo');
     await settle();
     expect((await cli('triage octo/repo#1')).code).toBe(0);
     await cli('set octo/repo#1 --status new');
     expect((await cli('inbox')).out).toMatch(
-      /●\s+octo\/repo#1\s+issue\s+new\s+bug · easy\s+\S+\s+Crash on start/,
+      /●\s+octo\/repo#1\s+new\s+bug, good first issue\s+\S+\s+Crash on start/,
     );
     const show = (await cli('show octo/repo#1')).out;
     expect(show).toMatch(/Triage {2}relevant · haiku · \$/);
     expect(show).toContain('  bug · easy');
+    expect(show).toContain('[bug] [good first issue]'); // GitHub labels as tags
     expect(show).toMatch(/Next\n {2}opencode plan octo\/repo#1$/);
     expect((await cli('inbox')).out).not.toContain('●'); // opened by `show`
   });
@@ -353,7 +378,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await cli('add octo/repo');
     await settle();
     await cli('set octo/repo#1 --status new');
-    expect((await cli('inbox --limit 1')).out).toMatch(/octo\/repo#1\s+issue\s+new/);
+    expect((await cli('inbox --limit 1')).out).toMatch(/octo\/repo#1\s+new/);
   });
 
   it('daemon install writes a service file with this PATH and no tokens', async () => {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   escapeMarkdown,
+  filteredRepoChildren,
+  kindChildren,
   matchesFilter,
   offlineNode,
   parseFilter,
@@ -39,30 +41,37 @@ const triage: TriageSummary = {
 };
 
 describe('tree model', () => {
-  it('renders items with kind icons, status colors, triage badges and an open command', () => {
-    const v = view({ type: 'item', repo, item, triage }, NOW);
+  it('renders items with GitHub labels as tags, status colors and an open command', () => {
+    const v = view(
+      { type: 'item', repo, item: { ...item, labels: ['bug', 'good first issue'] }, triage },
+      NOW,
+    );
     expect(v).toMatchObject({
       id: 'item:5',
       label: '#12 Fix it',
-      description: '★ · new · bug · easy · analyzed · 2h',
+      description: '★ · bug · good first issue · by a 2h',
       contextValue: 'item.pr.analyzed.starred',
       icon: 'git-pull-request',
       iconColor: 'charts.orange', // unseen
       command: { id: 'opencode.openItem' },
     });
-    expect(v.tooltip).toContain('Labels: bug');
+    expect(v.tooltip).toContain('Labels: bug, good first issue');
     expect(v.tooltipMarkdown).toContain('**Triage:** relevant · bug · easy');
 
     const seen = view(
       { type: 'item', repo, item: { ...item, seen: true, starred: false, kind: 'issue' } },
       NOW,
     );
-    expect(seen).toMatchObject({ icon: 'issues', iconColor: 'charts.blue', description: 'analyzed · 2h' });
+    expect(seen).toMatchObject({ icon: 'issues', iconColor: 'charts.blue', description: 'bug · by a 2h' });
+    expect(
+      view({ type: 'item', repo, item: { ...item, labels: [], starred: false, author: null } }, NOW)
+        .description,
+    ).toBe('2h');
     const done = view({ type: 'item', repo, item: { ...item, status: 'done' } }, NOW);
     expect(done).toMatchObject({ icon: 'pass', iconColor: 'testing.iconPassed' });
     const irrelevant = view({ type: 'item', repo, item, triage: { ...triage, relevant: false } }, NOW);
     expect(irrelevant).toMatchObject({ iconColor: 'disabledForeground' });
-    expect(irrelevant.description).toContain('not relevant');
+    expect(irrelevant.tooltipMarkdown).toContain('not relevant');
   });
 
   it('escapes untrusted text in hover cards', () => {
@@ -74,21 +83,50 @@ describe('tree model', () => {
     expect(labelled.tooltipMarkdown).toContain(String.raw`\$\(warning\) x`);
   });
 
-  it('shows repo and group counts', () => {
-    const counts = { byStatus: { new: 2, analyzed: 1, backlog: 40, done: 3, ignored: 1 }, unseen: 2 };
+  it('splits a repo into Issues and Pull requests tabs, like GitHub', () => {
+    const issueCounts = { byStatus: { new: 2, analyzed: 1, backlog: 40, done: 3, ignored: 1 }, unseen: 2 };
+    const prCounts = { byStatus: { new: 1, done: 2 }, unseen: 0 };
+    const counts = {
+      byStatus: { new: 3, analyzed: 1, backlog: 40, done: 5, ignored: 1 },
+      unseen: 2,
+      byKind: { issue: issueCounts, pr: prCounts },
+    };
     expect(
       view({ type: 'repo', repo: { ...repo, lastPolledAt: '2026-12-05T11:58:00Z' }, counts }, NOW),
-    ).toMatchObject({
-      description: '2 new · 3 active · polled 2m',
-      iconColor: 'charts.orange',
-    });
-    const groups = repoChildren(repo, [item], { counts, triage: { 5: triage } });
-    expect(groups.map((n) => (n.type === 'group' ? view(n).description : n.type))).toEqual([
-      'item',
-      '40',
-      '4',
+    ).toMatchObject({ description: '2 new · 4 active · polled 2m', iconColor: 'charts.orange' });
+
+    const tabs = repoChildren(repo, counts);
+    expect(tabs.map((n) => view(n))).toMatchObject([
+      {
+        id: 'kind:1:issue',
+        label: 'Issues',
+        icon: 'issues',
+        description: '43 open · 2 new',
+        collapsible: 'expanded',
+      },
+      { id: 'kind:1:pr', label: 'Pull requests', icon: 'git-pull-request', description: '1 open' },
     ]);
-    expect(groups[0]).toMatchObject({ triage });
+    // An older daemon without byKind: tabs still render, just without counts.
+    expect(view(repoChildren(repo, { byStatus: {}, unseen: 0 })[0]!).description).toBeUndefined();
+
+    const children = kindChildren(repo, 'issue', [item], { counts: issueCounts, triage: { 5: triage } });
+    expect(children.map((n) => view(n)).map((v) => [v.id, v.description])).toEqual([
+      ['item:5', expect.any(String)],
+      ['group:1:issue:backlog', '40'],
+      ['group:1:issue:closed', '4'],
+    ]);
+    expect(children[0]).toMatchObject({ triage });
+    // Group ids are unique per tab.
+    expect(view(kindChildren(repo, 'pr', [])[0]!).id).toBe('group:1:pr:backlog');
+  });
+
+  it('splits filter matches by kind and hides empty tabs', () => {
+    const issue = { ...item, id: 6, kind: 'issue' as const };
+    expect(filteredRepoChildren(repo, [item, issue]).map((n) => view(n))).toMatchObject([
+      { label: 'Issues', description: '1 match' },
+      { label: 'Pull requests', description: '1 match' },
+    ]);
+    expect(filteredRepoChildren(repo, [issue]).map((n) => view(n).label)).toEqual(['Issues']);
   });
 
   it('marks paused repos', () => {
@@ -97,12 +135,6 @@ describe('tree model', () => {
       description: 'paused',
       icon: 'debug-pause',
     });
-  });
-
-  it('lists active items, then backlog and closed groups', () => {
-    expect(repoChildren(repo, [item]).map((n) => n.type + (n.type === 'group' ? `:${n.group}` : ''))).toEqual(
-      ['item', 'group:backlog', 'group:closed'],
-    );
   });
 
   it('gives message nodes unique ids and an offline node that retries', () => {
