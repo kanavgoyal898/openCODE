@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { RpcError } from '@opencode/core/rpc';
 import * as vscode from 'vscode';
 import type { Rpc } from './docs.js';
 import type { WireItem, WireRepo } from './model.js';
@@ -26,6 +27,10 @@ const NAVIGATION = new Set<PanelMessage['cmd']>([
 interface Open {
   panel: vscode.WebviewPanel;
   target: PanelTarget;
+  /** Actions still running (e.g. `plan`, `postDraft:5`): repeats are dropped, not re-run. */
+  busy: Set<string>;
+  /** Render generation: a slower, older render must not overwrite a newer one. */
+  generation: number;
 }
 
 /** One detail panel per item, re-rendered whenever the daemon reports a change to it. */
@@ -50,7 +55,7 @@ export class ItemPanels implements vscode.Disposable {
       vscode.ViewColumn.Active,
       { enableScripts: true, enableFindWidget: true, localResourceRoots: [] },
     );
-    const entry: Open = { panel, target };
+    const entry: Open = { panel, target, busy: new Set(), generation: 0 };
     this.open.set(target.item.id, entry);
     panel.onDidDispose(() => this.open.delete(target.item.id));
     panel.onDidChangeViewState((e) => {
@@ -59,9 +64,13 @@ export class ItemPanels implements vscode.Disposable {
     panel.webview.onDidReceiveMessage(async (raw: unknown) => {
       const msg = parsePanelMessage(raw);
       if (!msg) return this.log(`panel: ignored message ${JSON.stringify(raw)?.slice(0, 200)}`);
+      const key = 'draftId' in msg ? `${msg.cmd}:${msg.draftId}` : msg.cmd;
+      if (entry.busy.has(key)) return; // already running (double-click): never start a second run
+      entry.busy.add(key);
       try {
         await this.onMessage(entry.target, msg);
       } finally {
+        entry.busy.delete(key);
         // Navigation leaves the item unchanged; re-rendering would only reset the scroll position.
         if (!NAVIGATION.has(msg.cmd)) void this.render(entry);
       }
@@ -83,12 +92,14 @@ export class ItemPanels implements vscode.Disposable {
 
   private async render(entry: Open): Promise<void> {
     if (!entry.panel.visible) return; // re-rendered when it becomes visible again
+    const generation = ++entry.generation;
     try {
       const id = entry.target.item.id;
       const [got, implementation] = await Promise.all([
         this.rpc<Omit<PanelData, 'implementation'>>('items.get', { id }),
         this.rpc<PanelImplementation | null>('implement.get', { itemId: id }).catch(() => null),
       ]);
+      if (generation !== entry.generation) return; // a newer render started meanwhile
       entry.target = { repo: got.repo, item: got.item };
       entry.panel.title = `#${got.item.number} ${got.item.title}`;
       entry.panel.webview.html = renderPanelHtml(
@@ -96,6 +107,11 @@ export class ItemPanels implements vscode.Disposable {
         { nonce: randomBytes(16).toString('base64'), cspSource: entry.panel.webview.cspSource },
       );
     } catch (err) {
+      if (err instanceof RpcError && err.data?.type === 'NotFoundError') {
+        entry.panel.dispose(); // the item (or its repo) was deleted
+        return;
+      }
+      if (generation !== entry.generation) return;
       this.log(`panel: ${err instanceof Error ? err.message : String(err)}`);
       entry.panel.webview.html = `<!DOCTYPE html><html><body style="font-family: var(--vscode-font-family); padding: 20px">
 <p>openCODE couldn't load this item: ${String(err instanceof Error ? err.message : err).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}</p></body></html>`;

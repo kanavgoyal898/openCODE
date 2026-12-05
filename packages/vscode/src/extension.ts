@@ -128,7 +128,10 @@ export function activate(context: vscode.ExtensionContext): void {
             return;
           default: {
             const command = PANEL_TO_COMMAND[msg.cmd];
-            if (command) await vscode.commands.executeCommand(command, ref, { fromPanel: true });
+            if (!command) return;
+            // Only these accept options; the panel shows the plan itself, so don't also open the file.
+            const quiet = msg.cmd === 'plan' || msg.cmd === 'planDeep' || msg.cmd === 'refine';
+            await vscode.commands.executeCommand(command, ref, ...(quiet ? [{ fromPanel: true }] : []));
           }
         }
       } catch (err) {

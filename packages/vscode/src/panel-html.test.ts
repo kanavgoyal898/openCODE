@@ -94,12 +94,20 @@ describe('renderMarkdown', () => {
       '```\n</code></pre><script>x</script>\n```',
     ].join('\n\n');
     const out = renderMarkdown(evil);
-    expect(out).not.toMatch(/<script|<img|<b>/); // no real tags, only escaped text
+    expect(out).not.toMatch(/<script|<img|<b>/i); // no real tags, only escaped text
     expect(out).not.toMatch(/<[a-z]+[^>]*\son[a-z]+=/i); // no event-handler attributes on any tag
     expect(out).not.toMatch(/href="javascript/);
     expect(out).toContain('&lt;script&gt;');
     expect(out).toContain('[click](javascript:alert(1))'); // left as text, not a link
     expect(out).not.toMatch(/"onmouseover=/);
+  });
+});
+
+describe('renderMarkdown links', () => {
+  it('keeps link URLs intact (emphasis never reaches inside them)', () => {
+    const out = renderMarkdown('[x](https://e.com/_a_/b**c**) and `_y_`');
+    expect(out).toContain('data-href="https://e.com/_a_/b**c**">x</a>');
+    expect(out).toContain('<code>_y_</code>');
   });
 });
 
@@ -146,7 +154,7 @@ describe('renderPanelHtml', () => {
         notes: [{ id: 1, body: '<script>n</script>' }],
       }),
     );
-    expect(h).not.toMatch(/<img src=x|"><script>|<b>x<\/b>|<script>n/);
+    expect(h).not.toMatch(/<img src=x|"><script>|<b>x<\/b>|<script>n/i);
   });
 
   it('offers Plan when there is no plan yet', () => {
@@ -258,6 +266,23 @@ describe('renderPanelHtml', () => {
     });
     expect(panelModel(pr).canOpenPr).toBe(false);
     expect(commands(html(pr))).not.toContain('openPr');
+  });
+
+  it('shows the GitHub update time, offers Re-implement after a no-op run, and disables clicked buttons', () => {
+    const plan = analysis({ id: 2, outputMd: 'plan' });
+    const noop = {
+      record: { branch: 'opencode/issue-7', worktree: '/w', commitSha: null, summary: 'Nothing to do' },
+    };
+    const h = html(
+      data({
+        item: { ...data().item, ghUpdatedAt: '2026-11-14T12:00:00Z' },
+        analyses: [plan],
+        implementation: noop,
+      }),
+    );
+    expect(h).toContain('updated on GitHub 21d ago');
+    expect(h).toContain('Re-implement…');
+    expect(h).toContain('el.disabled = true');
   });
 
   it('hides Done/Ignore for finished items and shows Unstar when starred', () => {

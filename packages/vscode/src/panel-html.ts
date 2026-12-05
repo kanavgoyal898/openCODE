@@ -43,7 +43,8 @@ export interface PanelImplementation {
   };
 }
 export interface PanelData {
-  item: WireItem & { updatedAt?: string | null };
+  /** `ghUpdatedAt`: last activity on GitHub (the row's own `updatedAt` changes on every local edit). */
+  item: WireItem & { ghUpdatedAt?: string | null };
   repo: WireRepo;
   analyses: PanelAnalysis[];
   drafts: PanelDraft[];
@@ -116,16 +117,18 @@ export function escapeHtml(s: string): string {
 }
 
 function inline(raw: string): string {
-  const codes: string[] = [];
+  // Code spans and links become placeholders first, so emphasis can't reach inside them.
+  const held: string[] = [];
+  const hold = (html: string) => `\uE000${held.push(html) - 1}\uE000`;
   let out = escapeHtml(raw.replaceAll('\uE000', ''));
-  out = out.replace(/`([^`]+)`/g, (_, c: string) => `\uE000${codes.push(c) - 1}\uE000`);
+  out = out.replace(/`([^`]+)`/g, (_, c: string) => hold(`<code>${c}</code>`));
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (whole, text: string, href: string) => {
     const url = href.replaceAll('&amp;', '&');
-    return safeUrl(url) ? `<a href="#" data-cmd="openUrl" data-href="${href}">${text}</a>` : whole;
+    return safeUrl(url) ? hold(`<a href="#" data-cmd="openUrl" data-href="${href}">${text}</a>`) : whole;
   });
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s).,;:!?])/g, '$1<em>$2</em>');
-  return out.replace(/\uE000(\d+)\uE000/g, (_, i: string) => `<code>${codes[Number(i)]}</code>`);
+  return out.replace(/\uE000(\d+)\uE000/g, (_, i: string) => held[Number(i)]!);
 }
 
 /** Render a small, safe Markdown subset: headings, lists, quotes, code, tables, links, emphasis. */
@@ -325,7 +328,7 @@ export function renderPanelHtml(d: PanelData, o: { nonce: string; cspSource: str
     ${item.starred ? pill('★ starred', 'star') : ''}
   </div>
   <h1>${escapeHtml(item.title)}</h1>
-  <div class="meta">${item.author ? `by ${escapeHtml(item.author)}` : ''}${item.updatedAt ? ` · updated ${ago(item.updatedAt, now)}` : ''}${m.totalCost ? ` · ${money(m.totalCost)} spent on analysis` : ''}</div>
+  <div class="meta">${item.author ? `by ${escapeHtml(item.author)}` : ''}${item.ghUpdatedAt ? ` · updated on GitHub ${ago(item.ghUpdatedAt, now)}` : ''}${m.totalCost ? ` · ${money(m.totalCost)} spent on analysis` : ''}</div>
   ${labels ? `<div class="labels">${labels}</div>` : ''}
 </header>`;
 
@@ -335,6 +338,9 @@ export function renderPanelHtml(d: PanelData, o: { nonce: string; cspSource: str
   else actions.push(button('refine', 'Refine…', { primary: true }), button('plan', 'Re-plan'));
   if (!m.triage) actions.push(button('triage', 'Triage'));
   if (m.plan && !isPr && !d.implementation) actions.push(button('implement', 'Implement…'));
+  if (m.plan && !isPr && d.implementation && !d.implementation.record.commitSha) {
+    actions.push(button('implement', 'Re-implement…', { title: 'The last run changed nothing' }));
+  }
   if (m.canOpenPr) actions.unshift(button('openPr', 'Open Pull Request…', { primary: true }));
   const secondary = [
     button('openOnGitHub', 'Open on GitHub'),
@@ -486,6 +492,10 @@ ${toolbar}
     const el = e.target instanceof Element ? e.target.closest('[data-cmd]') : null;
     if (!el) return;
     e.preventDefault();
+    if (el.tagName === 'BUTTON') {
+      if (el.disabled) return;
+      el.disabled = true; // until the next render: a double-click must not start two runs
+    }
     vscode.postMessage({
       cmd: el.dataset.cmd,
       draftId: el.dataset.draft ? Number(el.dataset.draft) : undefined,
@@ -534,6 +544,7 @@ button.primary { background: var(--vscode-button-background); color: var(--vscod
 button.primary:hover { background: var(--vscode-button-hoverBackground); }
 button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
 button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+button:disabled { opacity: 0.6; cursor: progress; }
 button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .card { margin-top: var(--gap); padding: 14px 16px; border: 1px solid var(--vscode-panel-border); border-radius: 6px;
   background: var(--vscode-sideBar-background, transparent); }
