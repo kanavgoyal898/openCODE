@@ -74,22 +74,22 @@
         {
           "type": "json",
           "path": "package-lock.json",
-          "jsonpath": "$.packages[\"packages/core\"].version"
+          "jsonpath": "$.packages['packages/core'].version"
         },
         {
           "type": "json",
           "path": "package-lock.json",
-          "jsonpath": "$.packages[\"packages/daemon\"].version"
+          "jsonpath": "$.packages['packages/daemon'].version"
         },
         {
           "type": "json",
           "path": "package-lock.json",
-          "jsonpath": "$.packages[\"packages/cli\"].version"
+          "jsonpath": "$.packages['packages/cli'].version"
         },
         {
           "type": "json",
           "path": "package-lock.json",
-          "jsonpath": "$.packages[\"packages/vscode\"].version"
+          "jsonpath": "$.packages['packages/vscode'].version"
         }
       ]
     }
