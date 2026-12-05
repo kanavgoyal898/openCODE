@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/kanavgoyal898/openCODE/compare/v1.0.0...v1.1.0) (2026-12-05)
+
+
+### Features
+
+* **vscode:** add an item detail panel ([#27](https://github.com/kanavgoyal898/openCODE/issues/27)) ([9595dec](https://github.com/kanavgoyal898/openCODE/commit/9595dec848f545e5f979316d7add88fa5024ba87))
+
+
+### Documentation
+
+* **repo:** expand the readme for new developers ([#25](https://github.com/kanavgoyal898/openCODE/issues/25)) ([6f748dc](https://github.com/kanavgoyal898/openCODE/commit/6f748dc5c96c18fb17857c6b63882dac9e99b6fa))
+
 ## 1.0.0 (2026-12-05)
 
 

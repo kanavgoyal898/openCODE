@@ -1,7 +1,7 @@
 {
   "name": "@opencode/vscode",
   "displayName": "openCODE",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Watch GitHub repos; Claude Code triages new issues and PRs, plans the work and drafts comments, before you write code (draft-only).",
   "license": "MIT",
@@ -55,13 +55,13 @@
       },
       {
         "command": "opencode.addRepo",
-        "title": "Add Repository\u2026",
+        "title": "Add Repository…",
         "category": "openCODE",
         "icon": "$(add)"
       },
       {
         "command": "opencode.removeRepo",
-        "title": "Remove Repository\u2026",
+        "title": "Remove Repository…",
         "category": "openCODE",
         "icon": "$(trash)"
       },
@@ -114,13 +114,13 @@
       },
       {
         "command": "opencode.refine",
-        "title": "Refine Plan\u2026",
+        "title": "Refine Plan…",
         "category": "openCODE",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.implement",
-        "title": "Implement (edits code in a worktree)\u2026",
+        "title": "Implement (edits code in a worktree)…",
         "category": "openCODE",
         "icon": "$(tools)"
       },
@@ -131,13 +131,13 @@
       },
       {
         "command": "opencode.openPr",
-        "title": "Open Pull Request\u2026",
+        "title": "Open Pull Request…",
         "category": "openCODE",
         "icon": "$(git-pull-request)"
       },
       {
         "command": "opencode.discardImplementation",
-        "title": "Discard Implementation\u2026",
+        "title": "Discard Implementation…",
         "category": "openCODE"
       },
       {
