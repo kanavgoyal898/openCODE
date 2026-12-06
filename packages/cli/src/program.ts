@@ -1171,7 +1171,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         if (i === keys.length - 1) cur[k] = value;
         else cur = (cur[k] = {}) as Record<string, unknown>;
       });
-      await rpc('config.update', { patch });
+      const next = await rpc<Record<string, unknown>>('config.update', { patch });
+      // The daemon drops keys the schema doesn't know (e.g. the removed `notifications.vscode`),
+      // so check the setting exists instead of claiming success.
+      let v: unknown = next;
+      for (const k of keys) v = (v as Record<string, unknown> | undefined)?.[k];
+      if (v === undefined) throw new UsageError(`Unknown setting: ${key} (nothing changed)`);
       out(`Set ${key} = ${JSON.stringify(value)}`);
     });
   const db = program.command('db').description('raw access to the database');

@@ -3,7 +3,16 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', 'coverage/**', 'website/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      'coverage/**',
+      'website/**',
+      // Build output left behind by the removed VS Code extension (1.x) in existing clones.
+      'packages/vscode/**',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

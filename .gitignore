@@ -27,3 +27,6 @@ coverage/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Build output left behind by the removed VS Code extension (1.x); safe to delete
+packages/vscode/

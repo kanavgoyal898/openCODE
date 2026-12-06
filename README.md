@@ -17,7 +17,7 @@ Nothing is posted to GitHub and no code is written until you approve it. When yo
 
 You use it from the **terminal dashboard** (`opencode`: a full-screen, live view of every issue and PR with its plan and drafts) or the one-shot **`opencode` commands** for scripts. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping.
 
-> **Status: 1.0.** It isn't published to npm yet; install it from a checkout ([Install](#install)).
+> **Status: stable.** It isn't published to npm yet; install it from a checkout ([Install](#install)).
 
 ## Contents
 

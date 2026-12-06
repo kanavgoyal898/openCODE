@@ -19,7 +19,7 @@ Keeping both meant every feature was built twice, once as a command and once as 
 ## Consequences
 
 - One client codebase for interactive and scripted use. Features are written once, in the CLI package, and the dashboard's end-to-end tests drive the real daemon service through a fake terminal.
-- Editing plans, drafts and profiles happens in `$EDITOR` instead of VS Code editors. There is no webview or virtual file system to secure, but terminal output is now the trust boundary: untrusted text goes through `showDeceptiveChars` before it is rendered.
+- Editing plans, drafts and profiles happens in `$EDITOR` instead of VS Code editors. There is no webview or virtual file system to secure, but terminal output is now the trust boundary: untrusted text goes through `clean`/`line1` (`dashboard/detail.ts`, which wrap `showDeceptiveChars` and normalise carriage returns and whitespace) before it is rendered.
 - [ADR 0002](0002-daemon-owns-state.md) still holds. Its original reason (no native modules in VS Code's Electron runtime) is gone, but one daemon still gives one poller, one queue and one budget, and lets a dashboard stay open while CLI commands change data underneath it.
 - `@opencode/core/rpc` stays free of native imports (a test enforces it), so a future light client can still use it.
 - This is a breaking change for anyone who used the extension, released as a new major version.
