@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/kanavgoyal898/openCODE/compare/v2.0.0...v2.0.1) (2026-12-06)
+
+
+### Documentation
+
+* expand the README into a user guide with Mermaid diagrams ([#42](https://github.com/kanavgoyal898/openCODE/issues/42)) ([caa680b](https://github.com/kanavgoyal898/openCODE/commit/caa680b42d352ca9111c63ee9b0e3c2e5c369253))
+
 ## [2.0.0](https://github.com/kanavgoyal898/openCODE/compare/v1.3.0...v2.0.0) (2026-12-06)
 
 
