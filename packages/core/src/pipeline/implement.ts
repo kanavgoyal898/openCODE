@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -11,6 +11,8 @@ import {
   IMPLEMENT_SYSTEM_PROMPT,
   ImplementOutputSchema,
   renderImplementMd,
+  renderPrVerification,
+  withVerification,
   type ImplementOutput,
 } from '../claude/implement-prompt.js';
 import { ClaudeRunError, implementRunEnv, runClaude, type ClaudeRunResult } from '../claude/runner.js';
@@ -196,6 +198,7 @@ export async function implementItem(
           planMd: plan.outputMd,
           profileMd: profile?.profileMd ?? null,
           notes,
+          prTemplate: readPrTemplate(worktree),
         }),
         cwd: worktree,
         model,
@@ -471,7 +474,7 @@ export async function implementItem(
     // Only issues get a PR of their own; a PR item's implementation builds on the author's branch.
     const prDraft =
       commitSha && item.kind === 'issue'
-        ? syncPrDraft(deps, item.id, analysis.id, out)
+        ? syncPrDraft(deps, item.id, analysis.id, record)
         : (dropPrDrafts(deps, item.id), null);
     ok = true;
     return { analysis, output: record, diffStat, costUsd: costUsd + reviewCost, prDraft };
@@ -530,6 +533,7 @@ export async function reviewImplementation(
     reviewNote: null,
   };
   replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
+  refreshPrDraft(deps, item, cur.analysis.id, record);
   recordEvent(deps.db, {
     type: 'implement.reviewed',
     repoId: repo.id,
@@ -606,6 +610,7 @@ export async function recheckImplementation(
       record,
       renderImplementMd(record, { ...record, checks }),
     );
+    refreshPrDraft(deps, item, analysis.id, record);
     recordEvent(deps.db, {
       type: 'implement.checked',
       repoId: repo.id,
@@ -619,12 +624,56 @@ export async function recheckImplementation(
 }
 
 /** PR description draft: a user-edited one is kept (§6.4); an untouched one is replaced. */
-function syncPrDraft(deps: AnalysisDeps, itemId: number, analysisId: number, out: ImplementOutput): Draft {
+function syncPrDraft(deps: AnalysisDeps, itemId: number, analysisId: number, record: ImplementRecord): Draft {
   const open = listDrafts(deps.db, { itemId, type: 'pr', status: 'draft' });
   const edited = open.find((d) => d.userEdited);
   if (edited) return edited;
   for (const d of open) discardDraft(deps.db, d.id);
-  return createDraft(deps.db, { itemId, analysisId, type: 'pr', body: `${out.prTitle}\n\n${out.prBody}` });
+  return createDraft(deps.db, { itemId, analysisId, type: 'pr', body: prDraftBody(record) });
+}
+
+/** Title, Claude's description, and the Verification section openCODE writes from real results. */
+const prDraftBody = (r: ImplementRecord) =>
+  `${r.prTitle}\n\n${withVerification(r.prBody, renderPrVerification(r))}`;
+
+/**
+ * After a re-check or a new review, bring an untouched PR description's Verification section up
+ * to date. A user-edited one is theirs (§6.4) and is left alone.
+ */
+function refreshPrDraft(deps: AnalysisDeps, item: Item, analysisId: number, record: ImplementRecord): void {
+  if (item.kind !== 'issue' || !record.commitSha) return;
+  const open = listDrafts(deps.db, { itemId: item.id, type: 'pr', status: 'draft' });
+  if (!open.length || open.some((d) => d.userEdited)) return;
+  syncPrDraft(deps, item.id, analysisId, record);
+}
+
+/** Where repositories keep a pull request template (GitHub's documented locations). */
+const PR_TEMPLATE_PATHS = [
+  '.github/pull_request_template.md',
+  '.github/PULL_REQUEST_TEMPLATE.md',
+  'pull_request_template.md',
+  'PULL_REQUEST_TEMPLATE.md',
+  'docs/pull_request_template.md',
+  'docs/PULL_REQUEST_TEMPLATE.md',
+];
+const PR_TEMPLATE_LIMIT = 8 * 1024;
+
+/**
+ * The repository's PR template, if any. Only a regular file inside the worktree is read (never a
+ * symlink, which could point anywhere on the machine), and only its first few KB.
+ */
+export function readPrTemplate(worktree: string): string | null {
+  for (const rel of PR_TEMPLATE_PATHS) {
+    const path = join(worktree, rel);
+    try {
+      if (!lstatSync(path).isFile()) continue;
+      const text = readFileSync(path, 'utf8').slice(0, PR_TEMPLATE_LIMIT).trim();
+      if (text) return text;
+    } catch {
+      // not there
+    }
+  }
+  return null;
 }
 
 /** No implementation, no PR description: drop untouched ones (a user-edited one is kept, §6.4). */
