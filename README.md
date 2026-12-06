@@ -369,6 +369,7 @@ flowchart TB
 | `e` `a` `d`   | edit, review and post, or discard the draft               |
 | `i` `v` `o`   | implement in a local worktree, view the diff, open the PR |
 | `T`           | run the repo's tests and lint again (no Claude, free)     |
+| `w`           | review the changes, read-only (free if already reviewed)  |
 | `g`           | open on GitHub                                            |
 | `s` `x` `D`   | star, ignore, mark done                                   |
 | `n` `R`       | watch a repo, remove the selected repo                    |
@@ -398,7 +399,7 @@ Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub UR
 | Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models, check commands), `poll` |
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                               |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                  |
-| Implementation    | `implement [--deep \| --restart]`, `check`, `changes [--diff \| --discard]`, `pr [--draft]`                         |
+| Implementation    | `implement [--deep \| --restart]`, `check`, `changes [--diff \| --review \| --discard]`, `pr [--draft]`             |
 | Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm`          |
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                            |
 
@@ -452,7 +453,9 @@ If the draft changes after you reviewed it, nothing is posted. If an attempt's o
 
    **openCODE then runs the repo's checks itself**: its lint and test commands, in the same worktree, with no GitHub credentials. You see the real result (pass or fail, plus the end of the output of anything that failed), not just what Claude reported. **If a check fails, Claude gets its output and fixes the cause** in the same session, then openCODE commits and checks again, up to `implement.fixRounds` times (default 2), all within the one `budget.implementRunUsd` cap. It stops early if Claude changes nothing or the budget runs out, and says why. Claude is told never to weaken or skip tests to make them pass. The commands come from the repo's profile; set your own with `opencode repo set owner/name --test-cmd "npm test" --lint-cmd "npm run lint"` (`""` turns one off, `auto` goes back to the profile's). The confirmation lists the exact commands before anything runs, and openCODE refuses to run if they change before the run starts. Editing the profile's text doesn't change these commands, and profiles made before openCODE 2.1 have none until they are regenerated; use `repo set` in both cases.
 
-2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. After changing something in the worktree yourself, press **T** (or run `opencode check <ref>`) to run the checks again. It shows the commands and asks first (`--yes` skips the question). This costs nothing, and `opencode check` exits non-zero if a check fails. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
+   **Then a second Claude reviews the change**, read-only (it can't edit anything), like a strict maintainer would: bugs, missing tests, the plan not followed. Findings are must-fix, should-fix or nit. Must-fix findings get one more fix round in the implementing session, within the same cap. The result appears with the implementation (`Self-review: ready`, or the findings in the dashboard detail). Turn it off with `opencode config set implement.selfReview false`.
+
+2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. After changing something in the worktree yourself, press **T** (or run `opencode check <ref>`) to run the checks again, and **w** (or `opencode changes <ref> --review`) to see the self-review's findings or review the change again (asking about an unchanged change is free; `--force` reviews it anew). It shows the commands and asks first (`--yes` skips the question). This costs nothing, and `opencode check` exits non-zero if a check fails. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
 3. **Open the PR.** Press **o** (or run `opencode pr <ref>`; add `--draft` for a draft PR). openCODE shows the PR description, which you can edit first with `opencode draft edit <ref> --pr`, and asks for confirmation. It then forks the repo if you can't push to it, pushes the branch, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push.
 
 ### Keep notes that guide Claude
@@ -488,6 +491,7 @@ Settings live in `~/.opencode/config.json`. The file is validated on load, and m
 | `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                     |
 | `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run, fix rounds included                                                                                                             |
 | `implement.fixRounds`                           | `2`                         | When openCODE's checks fail after an implementation, how many times Claude gets the failures to fix them (0 turns it off)                                                |
+| `implement.selfReview`                          | `true`                      | After implementing, a read-only Claude run reviews the change; must-fix findings get one fix round                                                                       |
 | `analysis.lazy`                                 | `false`                     | Don't plan automatically: plans run only when you ask for one (`p`, `opencode plan`). Triage still runs                                                                  |
 | `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                  |
 | `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                             |

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { BudgetExceededError, reserveBudget } from '../budget.js';
+import { buildReviewFixPrompt } from '../claude/review-prompt.js';
+import { runSelfReview, type SelfReviewResult } from './self-review.js';
 import {
   buildFixPrompt,
   buildImplementPrompt,
@@ -54,6 +56,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
       z.object({
         round: z.number().int().positive(),
         costUsd: z.number().nonnegative(),
+        /** What the round fixed: failing checks, or must-fix self-review findings. */
+        reason: z.enum(['checks', 'review']).default('checks'),
         checks: z.record(z.string(), z.number().int().nullable()),
         /** The round itself failed (Claude error or commit error); its edits were dropped. */
         failed: z.boolean().default(false),
@@ -62,6 +66,19 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
     .default([]),
   /** Why fixing stopped while checks still failed (limit, budget, an error); null otherwise. */
   fixStopped: z.string().nullable().default(null),
+  /** The latest self-review (its own `self-review` analysis has the findings). */
+  review: z
+    .object({
+      analysisId: z.number().int().positive(),
+      verdict: z.enum(['ready', 'needs-changes']),
+      mustFix: z.number().int().nonnegative(),
+      /** The fix round that addressed its must-fix findings; the review itself predates it. */
+      fixedInRound: z.number().int().positive().nullable(),
+    })
+    .nullable()
+    .default(null),
+  /** Why the self-review or its fix didn't happen or didn't finish; null otherwise. */
+  reviewNote: z.string().nullable().default(null),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -219,29 +236,36 @@ export async function implementItem(
     const check = async () => (commitSha ? runChecks(worktree, commands, { exec: deps.exec, env }) : []);
     let checks = await check();
 
-    // Fix rounds: resume the same session with the failures, within what is left of the one cap.
+    let review: ImplementRecord['review'] = null;
+    let reviewNote: string | null = null;
+    let reviewCost = 0; // the self-review has its own record, but shares the implementation's cap
+    // Fix rounds: resume the same session, within what is left of the one cap.
     const maxRounds = deps.config.implement.fixRounds;
     const fixRounds: ImplementRecord['fixRounds'] = [];
     let fixStopped: string | null = null;
-    while (commitSha && checks.some((c) => !checkPassed(c))) {
+    /**
+     * One fix round: resume the session with `prompt`, re-commit as one commit, re-check. Returns
+     * false, with `fixStopped` set, when fixing should stop. A failed round is undone and never
+     * loses the implementation it was fixing.
+     */
+    const fixRound = async (
+      reason: 'checks' | 'review',
+      prompt: (round: number) => string,
+    ): Promise<boolean> => {
       const round = fixRounds.length + 1;
-      if (round > maxRounds) {
-        if (maxRounds)
-          fixStopped = `Checks still fail after ${maxRounds} fix round${maxRounds === 1 ? '' : 's'}.`;
-        break;
-      }
+      if (!commitSha) return false; // nothing to fix
+      const previous: string = commitSha;
       let roundBudget;
       try {
         roundBudget = reserveBudget(db, deps.ledger, {
           dailyUsd: deps.config.budget.dailyUsd,
-          perRunUsd: deps.config.budget.implementRunUsd - costUsd,
+          perRunUsd: deps.config.budget.implementRunUsd - costUsd - reviewCost,
         });
       } catch (err) {
         if (!(err instanceof BudgetExceededError)) throw err;
         fixStopped = 'Not enough budget left for a fix round (budget.implementRunUsd or the daily budget).';
-        break;
+        return false;
       }
-      const previous: string = commitSha;
       /** Undo a round that went wrong: the worktree is exactly the last good commit again. */
       const restore = async () => {
         await mirror.git(['reset', '--quiet', '--hard', previous], worktree);
@@ -250,7 +274,7 @@ export async function implementItem(
       let fix: ClaudeRunResult<ImplementOutput>;
       try {
         fix = await (deps.runner ?? runClaude)({
-          prompt: buildFixPrompt({ round, maxRounds, failed: checks.filter((c) => !checkPassed(c)) }),
+          prompt: prompt(round),
           resumeSessionId: sessionId,
           cwd: worktree,
           model,
@@ -271,17 +295,17 @@ export async function implementItem(
               repoId: repo.id,
               itemId: item.id,
               costUsd: spent,
-              detail: { stage: 'implement-fix', model, round, subtype: err.subtype },
+              detail: { stage: 'implement-fix', model, round, reason, subtype: err.subtype },
             });
           }
         } finally {
           roundBudget.release();
         }
         costUsd += spent;
-        fixRounds.push({ round, costUsd: spent, checks: {}, failed: true });
+        fixRounds.push({ round, reason, costUsd: spent, checks: {}, failed: true });
         fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
         await restore(); // drop its half-finished edits
-        break;
+        return false;
       }
       // Spend is recorded before anything else can fail.
       try {
@@ -290,7 +314,7 @@ export async function implementItem(
           repoId: repo.id,
           itemId: item.id,
           costUsd: fix.costUsd,
-          detail: { stage: 'implement-fix', model, round, turns: fix.numTurns },
+          detail: { stage: 'implement-fix', model, round, reason, turns: fix.numTurns },
         });
       } finally {
         roundBudget.release();
@@ -305,9 +329,15 @@ export async function implementItem(
         (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim() !== previous ||
         (await mirror.git(['status', '--porcelain'], worktree)).trim() !== '';
       if (!changed) {
-        fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
+        fixRounds.push({
+          round,
+          reason,
+          costUsd: fix.costUsd,
+          checks: summarizeChecks(checks),
+          failed: false,
+        });
         fixStopped = `Claude made no further changes in fix round ${round}.`;
-        break;
+        return false;
       }
       try {
         // One commit for the whole change, whatever Claude committed itself in between.
@@ -317,13 +347,64 @@ export async function implementItem(
       } catch (err) {
         await restore().catch(() => {});
         commitSha = previous;
-        fixRounds.push({ round, costUsd: fix.costUsd, checks: {}, failed: true });
+        fixRounds.push({ round, reason, costUsd: fix.costUsd, checks: {}, failed: true });
         fixStopped = `Fix round ${round} couldn't be committed: ${err instanceof Error ? err.message : String(err)}`;
-        break;
+        return false;
       }
       out = fix.data as ImplementOutput;
       checks = await check();
-      fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
+      fixRounds.push({ round, reason, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
+      return true;
+    };
+    while (commitSha && checks.some((c) => !checkPassed(c))) {
+      if (fixRounds.length >= maxRounds) {
+        if (maxRounds)
+          fixStopped = `Checks still fail after ${maxRounds} fix round${maxRounds === 1 ? '' : 's'}.`;
+        break;
+      }
+      const failed = checks.filter((c) => !checkPassed(c));
+      if (!(await fixRound('checks', (round) => buildFixPrompt({ round, maxRounds, failed })))) break;
+    }
+
+    // Self-review: a read-only run reviews the diff; must-fix findings get one more fix round.
+    if (commitSha && deps.config.implement.selfReview) {
+      const capLeft = deps.config.budget.implementRunUsd - costUsd;
+      try {
+        const r = await runSelfReview(deps, {
+          repo,
+          item,
+          worktree,
+          baseSha,
+          planMd: plan.outputMd,
+          diff: await mirror.worktreeDiff(worktree, baseSha),
+          checks,
+          capUsd: capLeft,
+        });
+        reviewCost = r.costUsd;
+        const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix');
+        review = {
+          analysisId: r.analysis.id,
+          verdict: r.output.verdict,
+          mustFix: mustFix.length,
+          fixedInRound: null,
+        };
+        if (mustFix.length) {
+          if (fixRounds.length >= maxRounds) {
+            reviewNote = 'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).';
+          } else if (
+            await fixRound('review', (round) => buildReviewFixPrompt({ round, maxRounds, findings: mustFix }))
+          ) {
+            review.fixedInRound = fixRounds.length;
+            if (checks.some((c) => !checkPassed(c))) reviewNote = 'The review fix left failing checks.';
+          } else {
+            reviewNote = `Must-fix findings were not fixed: ${fixStopped ?? 'the fix round stopped'}`;
+            fixStopped = null; // the review note says it
+          }
+        }
+      } catch (err) {
+        if (!(err instanceof BudgetExceededError) && !(err instanceof ClaudeRunError)) throw err;
+        reviewNote = `Self-review skipped: ${err.message}`;
+      }
     }
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
     const record: ImplementRecord = {
@@ -335,6 +416,8 @@ export async function implementItem(
       checks,
       fixRounds,
       fixStopped,
+      review,
+      reviewNote,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -342,7 +425,7 @@ export async function implementItem(
       inputHash: sha256(JSON.stringify({ plan: plan.id, planMd: sha256(plan.outputMd), baseSha, model })),
       model,
       output: record,
-      outputMd: renderImplementMd(out, { branch, commitSha, checks, fixRounds, fixStopped }),
+      outputMd: renderImplementMd(out, record),
       claudeSessionId: sessionId,
       costUsd,
       inputTokens: tokens.input,
@@ -368,7 +451,7 @@ export async function implementItem(
         ? syncPrDraft(deps, item.id, analysis.id, out)
         : (dropPrDrafts(deps, item.id), null);
     ok = true;
-    return { analysis, output: record, diffStat, costUsd, prDraft };
+    return { analysis, output: record, diffStat, costUsd: costUsd + reviewCost, prDraft };
   } finally {
     reservation.release();
     rmSync(ghConfig, { recursive: true, force: true });
@@ -380,6 +463,48 @@ export async function implementItem(
       advanceItemStatus(db, item.id, ['implementing'], restore);
     }
   }
+}
+
+/**
+ * Review the current implementation's committed change with a read-only run (cached on the diff,
+ * so re-asking about the same change is free). Must-fix findings are reported, not fixed here.
+ */
+export async function reviewImplementation(
+  deps: AnalysisDeps,
+  itemId: number,
+  opts: { force?: boolean } = {},
+): Promise<SelfReviewResult> {
+  const cur = currentImplementation(deps, itemId);
+  if (!cur) throw new ImplementError('No implementation to review. Implement the item first.');
+  if (!cur.record.commitSha) throw new ImplementError('The implementation made no changes to review.');
+  const item = getItem(deps.db, itemId);
+  const repo = getRepo(deps.db, item.repoId);
+  const plan = latestAnalysisOf(deps.db, itemId, ['plan', 'refine']);
+  if (!plan?.outputMd) throw new ImplementError('The plan this implementation followed is gone.');
+  const r = await runSelfReview(deps, {
+    repo,
+    item,
+    worktree: cur.record.worktree,
+    baseSha: cur.record.baseSha,
+    planMd: plan.outputMd,
+    diff: await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
+    checks: cur.record.checks,
+    force: opts.force,
+  });
+  const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix').length;
+  const record: ImplementRecord = {
+    ...cur.record,
+    review: { analysisId: r.analysis.id, verdict: r.output.verdict, mustFix, fixedInRound: null },
+    reviewNote: null,
+  };
+  replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
+  recordEvent(deps.db, {
+    type: 'implement.reviewed',
+    repoId: repo.id,
+    itemId: item.id,
+    detail: { analysisId: r.analysis.id, verdict: r.output.verdict, mustFix, cached: r.cached },
+  });
+  return r;
 }
 
 /**

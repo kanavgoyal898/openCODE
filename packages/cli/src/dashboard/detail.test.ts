@@ -99,6 +99,7 @@ describe('detail pane', () => {
     expect(postableDraft(d)).toBeUndefined();
     expect(prDraft(d)?.id).toBe(9);
     expect(nextSteps(d)).toEqual([
+      'w  review the changes (read-only)',
       'o  push and open the pull request',
       'v  view the changes',
       'r  refine the plan',
@@ -143,6 +144,46 @@ describe('detail pane', () => {
     const boom = texts.find((t) => t.includes('boom'))!;
     expect(boom).not.toContain('\x1b'); // terminal escapes from the repo's output are made visible
     expect(boom).toMatch(/^ {2}not ok 2/);
+
+    const reviewed: Detail = {
+      ...base,
+      analyses: [
+        {
+          id: 77,
+          stage: 'self-review',
+          model: 'sonnet',
+          costUsd: 0.1,
+          outputMd: '',
+          createdAt: new Date(NOW).toISOString(),
+          output: {
+            verdict: 'needs-changes',
+            summary: 's',
+            findings: [
+              { severity: 'must-fix', path: 'a.js', line: 3, issue: 'null \x1b[2Jcrash', suggestion: 'x' },
+              { severity: 'nit', path: 'b.js', line: null, issue: 'naming', suggestion: 'y' },
+            ],
+          },
+        },
+      ],
+      impl: {
+        ...impl,
+        review: { analysisId: 77, verdict: 'needs-changes', mustFix: 1, fixedInRound: null },
+        reviewNote: 'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).',
+      },
+    };
+    const rl = detailLines(reviewed, NOW);
+    expect(rl.find((l) => l.text.startsWith('Self-review'))).toEqual({
+      text: 'Self-review: needs changes, 1 must-fix',
+      tone: 'warn',
+    });
+    const must = rl.find((l) => l.text.includes('a.js:3'))!;
+    expect(must.tone).toBe('danger');
+    expect(must.text).not.toContain('\x1b');
+    expect(rl.map((l) => l.text)).toContain('  nit  b.js  naming');
+    expect(rl.map((l) => l.text)).toContain(
+      'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).',
+    );
+    expect(nextSteps(reviewed)).not.toContain('w  review the changes (read-only)');
 
     const passing: Detail = { ...base, impl: { ...impl, checks: [check('test', 0)] } };
     expect(detailLines(passing, NOW).find((l) => l.text.startsWith('commit'))).toEqual({

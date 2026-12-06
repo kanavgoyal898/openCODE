@@ -58,6 +58,7 @@ import {
   implementItem,
   currentImplementation,
   recheckImplementation,
+  reviewImplementation,
   resolveCheckCommands,
   implementationDiff,
   discardImplementation,
@@ -597,6 +598,18 @@ export class DaemonService {
       'implement.diff': h(ItemRef, async ({ itemId }) => ({
         diff: await implementationDiff(this.analysisDeps, itemId),
       })),
+      // A read-only review of the committed change (cached on the diff: asking again is free).
+      'implement.review': h(
+        z.object({ itemId: Id, force: z.boolean().default(false) }).strict(),
+        ({ itemId, force }) =>
+          this.analysisJob('implement-review', itemId, 'user', async () => {
+            try {
+              return await reviewImplementation(this.analysisDeps, itemId, { force });
+            } finally {
+              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            }
+          }),
+      ),
       // Re-run the repo's checks on the current implementation: no Claude call, no cost.
       'implement.check': h(
         z.object({ itemId: Id, checksHash: ChecksHash }).strict(),

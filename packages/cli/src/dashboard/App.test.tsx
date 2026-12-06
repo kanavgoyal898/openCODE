@@ -229,6 +229,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(ask).not.toContain('lint: echo');
     await ui.press('y');
     await ui.waitFor('All checks passed (test).');
+    await ui.press('w');
+    await ui.waitFor('Self-review: ready (cached, no cost). See the detail pane.');
     // The detail refreshes when the daemon reports the change: the lint result goes away.
     await ui.waitFor(/^(?![\s\S]*lint failed)[\s\S]*test passed: test -f/);
     ui.app.unmount();

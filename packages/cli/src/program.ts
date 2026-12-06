@@ -903,8 +903,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       tests: { command: string | null; passed: boolean | null; notes: string };
       followUps: string[];
       checks?: CheckResult[];
-      fixRounds?: { round: number; costUsd: number }[];
+      fixRounds?: { round: number; costUsd: number; reason?: 'checks' | 'review' }[];
       fixStopped?: string | null;
+      review?: { verdict: 'ready' | 'needs-changes'; mustFix: number; fixedInRound: number | null } | null;
+      reviewNote?: string | null;
     };
   }
   const showImplementation = (r: WImplementation['record'], diffStat: string) => {
@@ -915,15 +917,27 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (r.checks?.length) {
       out('Checks (run by openCODE):');
       showChecks(r.checks);
-      const n = r.fixRounds?.length ?? 0;
-      if (n) {
-        const cost = usd(r.fixRounds!.reduce((t, x) => t + x.costUsd, 0));
-        out(s.dim(`Claude had ${n} fix round${n === 1 ? '' : 's'} after failing checks (${cost}).`));
-      }
-      if (r.fixStopped) out(s.yellow(`! ${line1(r.fixStopped)}`));
     } else if (r.commitSha) {
       out(`Checks:   ${s.dim('none: no test or lint command is known (see `opencode repo set --help`)')}`);
     }
+    const n = r.fixRounds?.length ?? 0;
+    if (n) {
+      const cost = usd(r.fixRounds!.reduce((t, x) => t + x.costUsd, 0));
+      const why = r.fixRounds!.some((x) => x.reason === 'review')
+        ? 'failing checks and review findings'
+        : 'failing checks';
+      out(s.dim(`Claude had ${n} fix round${n === 1 ? '' : 's'} for ${why} (${cost}).`));
+    }
+    if (r.fixStopped) out(s.yellow(`! ${line1(r.fixStopped)}`));
+    if (r.review) {
+      const verdict =
+        r.review.verdict === 'ready'
+          ? s.green('ready')
+          : s.yellow(`needs changes (${r.review.mustFix} must-fix)`);
+      const fixed = r.review.fixedInRound ? s.dim(` · addressed in fix round ${r.review.fixedInRound}`) : '';
+      out(`Self-review: ${verdict}${fixed} ${s.dim('(details: opencode changes <item> --review)')}`);
+    }
+    if (r.reviewNote) out(s.yellow(`! ${line1(r.reviewNote)}`));
     if (r.tests.command) {
       const said = r.tests.passed === null ? 'not run' : r.tests.passed ? 'passed' : 'failed';
       out(s.dim(`Claude reported: ${line1(r.tests.command)} ${said}`));
@@ -1055,24 +1069,45 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     });
   program
     .command('changes <item>')
-    .description("show an item's implementation (branch, checks, diff), or discard it")
+    .description("show an item's implementation (branch, checks, review, diff), or discard it")
     .option('--diff', 'print the full diff')
+    .option('--review', 'review the committed change with a read-only run (free if already reviewed)')
+    .option('--force', 'with --review: review again even if this change was reviewed')
     .option('--discard', 'delete the worktree and its local branch')
     .option('-y, --yes', 'do not ask for confirmation')
-    .action(async (ref: string, o: { diff?: boolean; discard?: boolean; yes?: boolean }) => {
-      const { item } = await itemByRef(ref);
-      const cur = await rpc<WImplementation | null>('implement.get', { itemId: item.id });
-      if (!cur)
-        throw new UsageError(`No implementation for ${ref}. Run \`opencode implement ${ref}\` first.`);
-      if (o.discard) {
-        await confirm(`Delete the worktree and branch ${cur.record.branch}?`, o.yes);
-        await rpc('implement.discard', { itemId: item.id });
-        return out('Discarded.');
-      }
-      if (o.diff)
-        return out((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd());
-      showImplementation(cur.record, '');
-    });
+    .action(
+      async (
+        ref: string,
+        o: { diff?: boolean; discard?: boolean; yes?: boolean; review?: boolean; force?: boolean },
+      ) => {
+        const { item } = await itemByRef(ref);
+        const cur = await rpc<WImplementation | null>('implement.get', { itemId: item.id });
+        if (!cur)
+          throw new UsageError(`No implementation for ${ref}. Run \`opencode implement ${ref}\` first.`);
+        if (o.discard) {
+          await confirm(`Delete the worktree and branch ${cur.record.branch}?`, o.yes);
+          await rpc('implement.discard', { itemId: item.id });
+          return out('Discarded.');
+        }
+        if (o.diff)
+          return out((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd());
+        if (o.review) {
+          running('Reviewing the change');
+          const r = await rpc<{ analysis: WAnalysis; cached: boolean; costUsd: number }>('implement.review', {
+            itemId: item.id,
+            force: o.force ?? false,
+          });
+          out(clean(r.analysis.outputMd ?? '').trimEnd());
+          out('');
+          return out(
+            s.dim(
+              r.cached ? 'Cached: this change was reviewed before (no cost).' : `Cost: ${usd(r.costUsd)}`,
+            ),
+          );
+        }
+        showImplementation(cur.record, '');
+      },
+    );
   program
     .command('process <item>')
     .description('run the automatic pipeline now (filters → triage → plan if relevant)')

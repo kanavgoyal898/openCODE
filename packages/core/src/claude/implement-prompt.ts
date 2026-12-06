@@ -127,6 +127,12 @@ export function renderImplementMd(
       failed?: boolean;
     }[];
     fixStopped?: string | null;
+    review?: {
+      verdict: 'ready' | 'needs-changes';
+      mustFix: number;
+      fixedInRound: number | null;
+    } | null;
+    reviewNote?: string | null;
   },
 ): string {
   const lines = [
@@ -158,6 +164,20 @@ export function renderImplementMd(
               }`,
           ),
           ...(extra.fixStopped ? [`- Stopped: ${extra.fixStopped}`] : []),
+        ]
+      : []),
+    ...(extra.review || extra.reviewNote
+      ? [
+          '',
+          '## Self-review',
+          ...(extra.review
+            ? [
+                `- ${extra.review.verdict === 'ready' ? 'Ready' : 'Needs changes'}: ${extra.review.mustFix} must-fix finding${extra.review.mustFix === 1 ? '' : 's'}${
+                  extra.review.fixedInRound ? ` (addressed in fix round ${extra.review.fixedInRound})` : ''
+                }`,
+              ]
+            : []),
+          ...(extra.reviewNote ? [`- ${extra.reviewNote}`] : []),
         ]
       : []),
     '',
