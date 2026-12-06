@@ -1,0 +1,101 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import {
+  hostExecutor,
+  OUTPUT_TAIL,
+  resolveCheckCommands,
+  runChecks,
+  tail,
+  type CommandExecutor,
+} from './checks.js';
+
+const profile = { install: 'npm ci', build: 'npm run build', test: 'npm test', lint: 'npm run lint' };
+const dir = mkdtempSync(join(tmpdir(), 'oc-checks-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('resolveCheckCommands', () => {
+  it("uses the profile's lint and test commands, lint first", () => {
+    expect(resolveCheckCommands({}, profile)).toEqual([
+      { kind: 'lint', command: 'npm run lint', source: 'profile' },
+      { kind: 'test', command: 'npm test', source: 'profile' },
+    ]);
+  });
+
+  it('lets a repo setting win, and "" turn a check off', () => {
+    expect(resolveCheckCommands({ checks: { test: ' make test ', lint: '' } }, profile)).toEqual([
+      { kind: 'test', command: 'make test', source: 'repo setting' },
+    ]);
+  });
+
+  it('runs nothing when no command is known', () => {
+    expect(resolveCheckCommands({}, null)).toEqual([]);
+    expect(resolveCheckCommands({}, { ...profile, test: null, lint: '  ' })).toEqual([]);
+  });
+});
+
+describe('tail', () => {
+  it('keeps short output and cuts long output at a line boundary', () => {
+    expect(tail('ok\n')).toBe('ok\n');
+    const long = `${'x'.repeat(OUTPUT_TAIL)}\nlast line\n`;
+    const t = tail(long);
+    expect(Buffer.byteLength(t)).toBeLessThanOrEqual(OUTPUT_TAIL + 4);
+    expect(t.endsWith('last line\n')).toBe(true);
+    expect(t.startsWith('…\n')).toBe(true);
+  });
+});
+
+describe('hostExecutor', () => {
+  const env = { PATH: process.env.PATH };
+
+  it('reports the real exit code and the combined output', async () => {
+    const r = await hostExecutor('echo out; echo err >&2; exit 4', { cwd: dir, env, timeoutMs: 10_000 });
+    expect(r).toMatchObject({ exitCode: 4, timedOut: false });
+    expect(r.output).toContain('out');
+    expect(r.output).toContain('err');
+  });
+
+  it('runs in the given directory with only the given environment', async () => {
+    const r = await hostExecutor('pwd; echo "token=${GITHUB_TOKEN:-none}"', {
+      cwd: dir,
+      env,
+      timeoutMs: 10_000,
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.output).toContain('token=none');
+    expect(r.output).toContain(dir.split('/').at(-1));
+  });
+
+  it('stops the whole process tree on timeout', async () => {
+    const started = Date.now();
+    // The child keeps the pipe open; only killing the process group ends it.
+    const r = await hostExecutor('sleep 30 & sleep 30; wait', { cwd: dir, env, timeoutMs: 300 });
+    expect(r).toMatchObject({ exitCode: null, timedOut: true });
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+});
+
+describe('runChecks', () => {
+  it('runs each command in order through the executor and records the results', async () => {
+    const exec = vi.fn<CommandExecutor>(async (command) =>
+      command === 'lint'
+        ? { exitCode: 1, timedOut: false, output: 'bad style' }
+        : { exitCode: 0, timedOut: false, output: '' },
+    );
+    const results = await runChecks(
+      dir,
+      [
+        { kind: 'lint', command: 'lint', source: 'profile' },
+        { kind: 'test', command: 'test', source: 'profile' },
+      ],
+      { exec, env: { A: '1' }, timeoutMs: 1234 },
+    );
+    expect(exec.mock.calls.map((c) => c[0])).toEqual(['lint', 'test']);
+    expect(exec.mock.calls[0]![1]).toEqual({ cwd: dir, env: { A: '1' }, timeoutMs: 1234 });
+    expect(results).toMatchObject([
+      { kind: 'lint', exitCode: 1, outputTail: 'bad style', timedOut: false },
+      { kind: 'test', exitCode: 0 },
+    ]);
+  });
+});

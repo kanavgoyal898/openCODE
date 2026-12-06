@@ -80,6 +80,15 @@ export function updateAnalysisByUser(db: Db, id: number, outputMd: string): Anal
   );
 }
 
+/** openCODE's own update of a stored result (e.g. re-run checks); never touches a user's edit flag. */
+export function replaceAnalysisOutput(db: Db, id: number, output: unknown, outputMd: string): Analysis {
+  return must(
+    db.update(analyses).set({ output, outputMd }).where(eq(analyses.id, id)).returning().get(),
+    'analysis',
+    id,
+  );
+}
+
 export function deleteAnalysis(db: Db, id: number): Analysis {
   return must(db.delete(analyses).where(eq(analyses.id, id)).returning().get(), 'analysis', id);
 }

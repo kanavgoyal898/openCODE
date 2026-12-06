@@ -29,7 +29,10 @@ import {
   implementationDiff,
   implementItem,
   ImplementError,
+  recheckImplementation,
 } from './implement.js';
+import type { CommandExecutor } from './checks.js';
+import { updateRepo } from '../store/repos.js';
 import { openPullRequest, splitPrDraft } from './open-pr.js';
 import { draftBodyHash } from '../rpc/drafts.js';
 import type { RequestFn } from '../github/poller.js';
@@ -140,6 +143,53 @@ describe('implementItem', () => {
     expect(getItem(h.db, item.id).status).toBe('implementing');
     expect(r.prDraft).toMatchObject({ type: 'pr', body: 'fix: guard null config\n\nFixes #7' });
     expect(r.analysis.outputMd).toContain('# Implementation: fix: guard null config');
+  });
+
+  it('runs the repo checks itself in the worktree, without credentials, and records real exit codes', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test', lint: 'npm run lint' } } });
+    const seen: { command: string; cwd: string; token: string | undefined; git: string | undefined }[] = [];
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      seen.push({ command, cwd: o.cwd, token: o.env.GITHUB_TOKEN, git: o.env.GIT_CONFIG_GLOBAL });
+      return command === 'npm test'
+        ? { exitCode: 1, timedOut: false, output: '1 failing' }
+        : { exitCode: 0, timedOut: false, output: '' };
+    });
+    process.env.GITHUB_TOKEN = 'ghp_secret';
+    try {
+      const r = await implementItem(deps, item.id);
+      expect(seen).toEqual([
+        { command: 'npm run lint', cwd: r.output.worktree, token: undefined, git: '/dev/null' },
+        { command: 'npm test', cwd: r.output.worktree, token: undefined, git: '/dev/null' },
+      ]);
+      // Claude said the tests passed; the record keeps what actually happened.
+      expect(r.output.tests.passed).toBe(true);
+      expect(r.output.checks).toMatchObject([
+        { kind: 'lint', exitCode: 0 },
+        { kind: 'test', exitCode: 1, outputTail: '1 failing' },
+      ]);
+      expect(r.analysis.outputMd).toContain('`npm test`: **failed** (exit 1)');
+      expect(currentImplementation(deps, item.id)?.record.checks).toHaveLength(2);
+
+      // Re-running replaces the stored results; no Claude call.
+      deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+      const again = await recheckImplementation(deps, item.id);
+      expect(again.checks.map((c) => c.exitCode)).toEqual([0, 0]);
+      expect(currentImplementation(deps, item.id)?.record.checks.every((c) => c.exitCode === 0)).toBe(true);
+      expect(runner).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.GITHUB_TOKEN;
+    }
+  });
+
+  it('runs no checks when none are known, and says how to set one', async () => {
+    plan();
+    deps.exec = vi.fn<CommandExecutor>();
+    const r = await implementItem(deps, item.id);
+    expect(deps.exec).not.toHaveBeenCalled();
+    expect(r.output.checks).toEqual([]);
+    expect(r.analysis.outputMd).toContain('no test or lint command is known');
+    await expect(recheckImplementation(deps, item.id)).rejects.toThrow(/--test-cmd/);
   });
 
   it('refuses to redo an implementation unless restarted, keeping an edited PR draft', async () => {

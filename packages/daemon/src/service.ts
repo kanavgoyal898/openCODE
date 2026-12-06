@@ -57,6 +57,8 @@ import {
   postDraft,
   implementItem,
   currentImplementation,
+  recheckImplementation,
+  resolveCheckCommands,
   implementationDiff,
   discardImplementation,
   openPullRequest,
@@ -447,6 +449,11 @@ export class DaemonService {
         this.background(this.pollJob(repo.id, 'user'));
         return getRepo(db, repo.id);
       }),
+      /** The check commands an implementation of this repo will run, and where each comes from. */
+      'repos.checks': h(RepoRef, ({ id }) => {
+        const repo = getRepo(db, id);
+        return resolveCheckCommands(repo.settings, getProfile(db, id)?.commands);
+      }),
       'repos.update': h(z.object({ id: Id, patch: UpdateRepoSchema }).strict(), ({ id, patch }) => {
         const repo = updateRepo(db, id, patch);
         changed(id);
@@ -583,6 +590,16 @@ export class DaemonService {
       'implement.diff': h(ItemRef, async ({ itemId }) => ({
         diff: await implementationDiff(this.analysisDeps, itemId),
       })),
+      // Re-run the repo's checks on the current implementation: no Claude call, no cost.
+      'implement.check': h(ItemRef, ({ itemId }) =>
+        this.analysisJob('implement-check', itemId, 'user', async () => {
+          try {
+            return await recheckImplementation(this.analysisDeps, itemId);
+          } finally {
+            this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+          }
+        }),
+      ),
       'implement.discard': h(ItemRef, ({ itemId }) =>
         this.analysisJob('implement-discard', itemId, 'user', async () => {
           await discardImplementation(this.analysisDeps, itemId);

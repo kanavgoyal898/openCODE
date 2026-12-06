@@ -164,6 +164,7 @@ export async function ensureProfile(o: EnsureProfileOptions): Promise<EnsureProf
       repoId: o.repoId,
       commitSha: headSha,
       profileMd: renderProfileMd(result.data!, { owner, name, commitSha: headSha }),
+      commands: result.data!.commands,
       claudeSessionId: result.sessionId,
       model: o.model,
       costUsd: result.costUsd,

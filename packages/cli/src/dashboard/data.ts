@@ -63,6 +63,14 @@ export interface Implementation {
   commitSha: string | null;
   summary?: string;
   tests?: { passed: boolean | null } | null;
+  /** The checks openCODE ran itself (absent on older records). */
+  checks?: {
+    kind: string;
+    command: string;
+    exitCode: number | null;
+    timedOut: boolean;
+    outputTail: string;
+  }[];
 }
 
 export interface Detail {

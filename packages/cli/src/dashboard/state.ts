@@ -13,7 +13,16 @@ export type PromptKind = 'filter' | 'refine' | 'addRepo';
 export type Confirm =
   | { type: 'post'; draftId: number; ref: string; what: string; body: string; force: boolean }
   | { type: 'discardDraft'; draftId: number; ref: string }
-  | { type: 'implement'; itemId: number; ref: string; branch: string; repo: string; restart: boolean }
+  | {
+      type: 'implement';
+      itemId: number;
+      ref: string;
+      branch: string;
+      repo: string;
+      restart: boolean;
+      /** The checks openCODE runs afterwards, as `kind: command` (shown in the dialog). */
+      checks: string[];
+    }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string };
 

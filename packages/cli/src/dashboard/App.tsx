@@ -105,6 +105,7 @@ export const HELP: [string, string][] = [
   ['d', 'discard the draft'],
   ['i', 'implement the plan in a local worktree (asks first)'],
   ['v', 'view the implementation diff'],
+  ['T', "run the repo's tests and lint again (free)"],
   ['o', 'push and open the pull request (asks first)'],
   ['g', 'open on GitHub'],
   ['s  x  D', 'star · ignore · done'],
@@ -724,19 +725,38 @@ export function Dashboard(props: DashboardProps) {
       if (!workable(d)) return toast('Only open issues can be implemented.');
       const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
-      return dispatch({
-        type: 'mode',
-        mode: {
-          type: 'confirm',
-          confirm: {
-            type: 'implement',
-            itemId: d.item.id,
-            ref: itemRef(d.item),
-            branch: `opencode/${d.item.kind}-${d.item.number}`,
-            repo: `${d.repo.owner}/${d.repo.name}`,
-            restart: Boolean(d.impl),
+      // The dialog says which checks will run afterwards, so fetch them first.
+      return void act('Preparing', async (c) => {
+        const checks = await c.call<{ kind: string; command: string }[]>('repos.checks', { id: d.repo.id });
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'implement',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              branch: `opencode/${d.item.kind}-${d.item.number}`,
+              repo: `${d.repo.owner}/${d.repo.name}`,
+              restart: Boolean(d.impl),
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+            },
           },
-        },
+        });
+      });
+    }
+    if (input === 'T') {
+      const d = needDetail();
+      if (!d) return;
+      if (!d.impl) return toast('Nothing implemented yet (i).');
+      return void act('Running the checks', async (c) => {
+        const { checks } = await c.call<{ checks: { kind: string; exitCode: number | null }[] }>(
+          'implement.check',
+          { itemId: d.item.id },
+        );
+        const failed = checks.filter((k) => k.exitCode !== 0).map((k) => k.kind);
+        if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
+        return `All checks passed (${checks.map((k) => k.kind).join(', ')}).`;
       });
     }
     if (input === 'v') {
@@ -1142,6 +1162,12 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         title: `${c.restart ? 'Start over: implement' : 'Implement'} the approved plan for ${c.ref}?`,
         lines: [
           `Claude will edit files and run commands (including ${c.repo}'s own build and test scripts) in a separate git worktree on your machine, then commit the result locally on ${c.branch}. Nothing is pushed or posted.`,
+          '',
+          ...(c.checks.length
+            ? ['Afterwards openCODE runs these checks itself:', ...c.checks.map((k) => `  ${k}`)]
+            : [
+                'No test or lint command is known, so no checks run afterwards (opencode repo set --test-cmd).',
+              ]),
           ...(c.restart ? ['', 'The existing implementation on this branch is replaced.'] : []),
         ],
         keys: 'y  implement      n  cancel',

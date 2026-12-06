@@ -94,6 +94,15 @@ describe('export/import', () => {
     expect(listDrafts(dst.db)[0]).toMatchObject({ body: 'hello, edited', userEdited: true });
   });
 
+  it('imports a version 1 backup (from before profiles kept their check commands)', () => {
+    seed(src.db);
+    const v1 = viaJson(exportDb(src.db)) as { version: number; profiles: Record<string, unknown>[] };
+    v1.version = 1;
+    for (const p of v1.profiles) delete p.commands;
+    expect(importDb(dst.db, v1).inserted.profiles).toBe(1);
+    expect(getProfile(dst.db, findRepo(dst.db, 'o', 'r')!.id)?.commands).toBeNull();
+  });
+
   it('remaps ids when the target already has rows', () => {
     seed(dst.db, 'other', 'repo'); // occupies ids 1..n in the target
     seed(src.db);

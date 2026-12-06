@@ -146,18 +146,47 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
   }
 
   if (d.impl) {
-    const tests =
-      d.impl.tests?.passed === true
-        ? 'tests passed'
+    const checks = d.impl.checks ?? [];
+    const failed = checks.some((c) => c.exitCode !== 0);
+    // The checks openCODE ran win; Claude's own report is only a fallback for older records.
+    const tests = checks.length
+      ? failed
+        ? 'checks failed'
+        : 'checks passed'
+      : d.impl.tests?.passed === true
+        ? "tests passed (Claude's report)"
         : d.impl.tests?.passed === false
-          ? 'tests failed'
-          : 'tests not run';
+          ? "tests failed (Claude's report)"
+          : 'no checks run';
     section('Implementation', line1(d.impl.branch));
     L.push({
       text: `${d.impl.commitSha ? `commit ${d.impl.commitSha.slice(0, 7)}` : 'nothing committed'}  ·  ${tests}`,
-      tone: d.impl.tests?.passed === false ? 'danger' : d.impl.commitSha ? 'success' : 'warn',
+      tone:
+        failed || (!checks.length && d.impl.tests?.passed === false)
+          ? 'danger'
+          : d.impl.commitSha
+            ? 'success'
+            : 'warn',
     });
     if (d.impl.summary) L.push({ text: line1(d.impl.summary) });
+    for (const c of checks) {
+      const verdict =
+        c.exitCode === 0
+          ? 'passed'
+          : c.timedOut
+            ? 'timed out'
+            : c.exitCode === null
+              ? "couldn't run"
+              : 'failed';
+      L.push({
+        text: `${c.kind} ${verdict}: ${line1(c.command)}`,
+        tone: c.exitCode === 0 ? 'success' : 'danger',
+      });
+      if (c.exitCode !== 0) {
+        for (const raw of clean(c.outputTail).trimEnd().split('\n').slice(-8))
+          L.push({ text: `  ${raw}`, tone: 'dim' });
+      }
+    }
     L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
   }
 

@@ -56,9 +56,28 @@ export function buildImplementPrompt(c: ImplementContext): string {
   return parts.join('\n\n');
 }
 
+/** A check openCODE ran itself, as the Markdown needs it (see `pipeline/checks.ts`). */
+export interface RenderedCheck {
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+const checkLine = (c: RenderedCheck) => {
+  const verdict = c.timedOut
+    ? '**timed out**'
+    : c.exitCode === 0
+      ? 'passed'
+      : c.exitCode === null
+        ? '**could not run**'
+        : `**failed** (exit ${c.exitCode})`;
+  return `- \`${c.command}\`: ${verdict} in ${Math.max(1, Math.round(c.durationMs / 1000))}s`;
+};
+
 export function renderImplementMd(
   o: ImplementOutput,
-  extra: { branch: string; commitSha: string | null },
+  extra: { branch: string; commitSha: string | null; checks: readonly RenderedCheck[] },
 ): string {
   const lines = [
     `# Implementation: ${o.prTitle}`,
@@ -70,10 +89,15 @@ export function renderImplementMd(
     '## Changes',
     ...(o.changes.length ? o.changes.map((c) => `- \`${c.path}\`: ${c.what}`) : ['- none']),
     '',
-    '## Checks',
+    '## Checks (run by openCODE)',
+    ...(extra.checks.length
+      ? extra.checks.map(checkLine)
+      : ['- none: no test or lint command is known for this repo (set one with `opencode repo set`)']),
+    '',
+    "## Claude's own report",
     o.tests.command
-      ? `- \`${o.tests.command}\`: ${o.tests.passed === null ? 'not run' : o.tests.passed ? 'passed' : '**failed**'}`
-      : '- none run',
+      ? `- \`${o.tests.command}\`: ${o.tests.passed === null ? 'not run' : o.tests.passed ? 'passed' : 'failed'}`
+      : '- no checks run',
     o.tests.notes ? `\n${o.tests.notes}` : '',
   ];
   if (o.followUps.length) lines.push('', '## Follow-ups', ...o.followUps.map((f) => `- ${f}`));

@@ -103,7 +103,42 @@ describe('detail pane', () => {
       'v  view the changes',
       'r  refine the plan',
     ]);
-    expect(detailLines(d, NOW).map((l) => l.text)).toContain('commit abcdef1  ·  tests not run');
+    expect(detailLines(d, NOW).map((l) => l.text)).toContain('commit abcdef1  ·  no checks run');
+  });
+
+  it("shows the checks openCODE ran, with a failure's last output lines made safe", () => {
+    const impl = { branch: 'opencode/issue-12', worktree: '/w', commitSha: 'abcdef1234', summary: 'Done' };
+    const check = (kind: string, exitCode: number | null, outputTail = '') => ({
+      kind,
+      command: `npm run ${kind}`,
+      exitCode,
+      timedOut: false,
+      outputTail,
+    });
+    const failing: Detail = {
+      ...base,
+      // Claude claimed success; the real result wins.
+      impl: {
+        ...impl,
+        tests: { passed: true },
+        checks: [check('lint', 0), check('test', 1, 'ok 1\nnot ok 2 \x1b[31mboom\x1b[0m\n')],
+      },
+    };
+    const lines = detailLines(failing, NOW);
+    const head = lines.find((l) => l.text.startsWith('commit abcdef1'))!;
+    expect(head).toEqual({ text: 'commit abcdef1  ·  checks failed', tone: 'danger' });
+    const texts = lines.map((l) => l.text);
+    expect(texts).toContain('lint passed: npm run lint');
+    expect(texts).toContain('test failed: npm run test');
+    const boom = texts.find((t) => t.includes('boom'))!;
+    expect(boom).not.toContain('\x1b'); // terminal escapes from the repo's output are made visible
+    expect(boom).toMatch(/^ {2}not ok 2/);
+
+    const passing: Detail = { ...base, impl: { ...impl, checks: [check('test', 0)] } };
+    expect(detailLines(passing, NOW).find((l) => l.text.startsWith('commit'))).toEqual({
+      text: 'commit abcdef1  ·  checks passed',
+      tone: 'success',
+    });
   });
 
   it('wraps long lines on word boundaries, keeping indentation', () => {

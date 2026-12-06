@@ -53,7 +53,9 @@ export type RunMode = 'analysis' | 'implement';
  * off. `emptyDir` must be an empty directory.
  */
 export function implementRunEnv(base: NodeJS.ProcessEnv, emptyDir: string): NodeJS.ProcessEnv {
-  const env = { ...base };
+  // GitHub tokens too (not only at spawn time): this env is also used for openCODE's own check
+  // runs, which execute the repo's scripts.
+  const env = scrubEnv(base);
   for (const k of ['SSH_AUTH_SOCK', 'SSH_ASKPASS', 'GIT_ASKPASS', 'GH_HOST', 'GIT_CONFIG_PARAMETERS'])
     delete env[k];
   return {

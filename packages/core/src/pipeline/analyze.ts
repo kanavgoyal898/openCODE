@@ -35,6 +35,7 @@ import { listNotes } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
 import { applyFilters, resolveFilters } from '../github/filters.js';
+import type { CommandExecutor } from './checks.js';
 import { ensureProfile } from './profile.js';
 
 export interface AnalysisDeps {
@@ -46,6 +47,8 @@ export interface AnalysisDeps {
   mirrorFor: (repo: Repo) => RepoMirror;
   /** Injected for tests. */
   runner?: typeof runClaude;
+  /** Runs check commands (lint, tests); the host shell unless replaced (tests, a sandbox). */
+  exec?: CommandExecutor;
 }
 
 export type ModelTier = 'triage' | 'plan' | 'deep';
