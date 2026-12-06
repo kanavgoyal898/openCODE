@@ -80,7 +80,7 @@ How credits are saved:
 3. **Session resume.** Follow-ups (new comments, `refine`) use `claude -p --resume <session_id>` instead of starting cold.
 4. **Tiered models.** The free rule filter runs first, then a short **Haiku** triage (`{relevant, difficulty, category, needs_comment}`). A **Sonnet** deep plan runs only for relevant or starred items. **Opus** runs only when requested (`--model opus` or a command option).
 5. **Daily USD budget guard**, based on `total_cost_usd` from the CLI output. When the cap is reached, jobs queue and a warning shows in the status bar and CLI.
-6. **Optional lazy mode.** The deep plan runs only when the user opens the item.
+6. **Optional lazy mode.** No automatic plan: the plan runs only when the user asks for one.
 
 ## User CRUD access to the repository database
 

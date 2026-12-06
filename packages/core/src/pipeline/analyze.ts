@@ -386,7 +386,7 @@ export type ProcessOutcome =
 
 /**
  * The daemon's per-item entry point after a poll: free pre-filter, then cheap triage, then a
- * full plan only for relevant items (unless lazy mode defers plans until the user opens one).
+ * full plan only for relevant items (unless lazy mode leaves plans until the user asks for one).
  */
 export async function processItem(deps: AnalysisDeps, itemId: number): Promise<ProcessOutcome> {
   const item = getItem(deps.db, itemId);

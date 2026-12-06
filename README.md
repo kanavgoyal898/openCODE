@@ -138,7 +138,7 @@ flowchart TD
   poll["1. Poll<br/>every 5 minutes, using ETags"] --> isnew{"Already open when<br/>you added the repo?"}
   isnew -->|yes| backlog["Backlog<br/>(analysed only if you ask)"]
   isnew -->|no| filter{"2. Filter (free)<br/>bot? draft PR? excluded label?"}
-  filter -->|dropped| skip["Not analysed"]
+  filter -->|dropped| skip["Not analysed<br/>(marked ignored)"]
   filter -->|kept| triage["3. Triage (Haiku, cheap)<br/>relevant? category? difficulty?"]
   triage -->|not relevant| dim["Shown dimmed"]
   triage -->|relevant| cache{"4. Same inputs<br/>analysed before?"}
@@ -181,9 +181,10 @@ stateDiagram-v2
   triaged --> analyzed: plan written
   backlog --> analyzed: plan on demand
   analyzed --> implementing: you approve an implementation
-  implementing --> analyzed: changes discarded or run failed
+  implementing --> analyzed: changes discarded (a failed run returns to its previous status)
   implementing --> done: pull request opened
-  new --> ignored: you ignore it
+  new --> ignored: filtered out, or you ignore it
+  backlog --> ignored: filtered out
   triaged --> ignored
   analyzed --> ignored
   analyzed --> done: you mark it done
@@ -233,7 +234,7 @@ openCODE uses **your** Claude account through the Claude Code CLI, so analyses c
 | Cheap triage           | Haiku decides relevance first; only relevant items get a Sonnet plan.                                                                                          |
 | Content-hash cache     | Asking again about an unchanged item reuses the stored result for $0.                                                                                          |
 | Repo profile           | A summary of the project is built once and reused, so each plan doesn't start by exploring the codebase.                                                       |
-| Lazy mode              | With `analysis.lazy` on, plans run only when you open an item (triage still runs).                                                                             |
+| Lazy mode              | With `analysis.lazy` on, plans run only when you ask for one (`p` or `opencode plan`); triage still runs.                                                      |
 | Per-run and daily caps | Each run is capped (`budget.perRunUsd`, default $1; implementations `budget.implementRunUsd`, default $3), and so is each day (`budget.dailyUsd`, default $5). |
 
 When the daily cap is reached, automatic analyses are held and resume on their own after midnight (local time), or within a minute of raising the cap. A run you start yourself while the cap is used up is refused, with a message saying so.
@@ -242,12 +243,12 @@ To see what you've spent: `opencode cost` (today), `opencode history <ref>` (eve
 
 ## Privacy and safety
 
-- **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action. Every post is recorded in the local audit log.
+- **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action. Every post is recorded in the local audit log. (For scripts, the CLI's `--yes` flag skips the question; the text is still printed, and nothing ever runs without a command you started.)
 - **Analysis is read-only.** Triage, plan and profile runs can only read files and run `git log` / `git diff`. Claude can edit files and run commands only during an implementation you approved, inside a separate git worktree, on a branch named `opencode/<kind>-<n>`, and without your GitHub credentials.
 - **What goes to Claude:** the item's title, body, labels and comments, your notes, and the parts of the repository Claude Code reads while it works. This goes through your own Claude account, under its terms.
 - **What goes to GitHub:** read requests to poll your watched repos, and, only when you approve, the post, push or pull request you confirmed.
 - **Your GitHub token** is read from `gh auth token` (or `GITHUB_TOKEN`) when needed, and is never written to disk or to logs.
-- **No telemetry.** openCODE sends nothing anywhere else. All of its data stays in `~/.opencode` on your machine.
+- **No telemetry.** openCODE sends nothing anywhere else. All of its data stays on your machine, in `~/.opencode` (or `OPENCODE_HOME`).
 - **Untrusted text is shown safely.** Issue text can contain hidden characters or terminal escape sequences. The dashboard and the CLI make those visible instead of letting them reach your terminal, and confirmation dialogs show exactly what will be posted.
 
 ## Requirements
@@ -311,10 +312,11 @@ With the service installed, `daemon start` and `daemon restart` go through launc
 ### Uninstall
 
 ```bash
-opencode daemon uninstall     # only if you installed the login service
+opencode db export -o ~/opencode-backup.json   # optional: keep a backup of your data
+opencode daemon uninstall                      # only if you installed the login service
 opencode daemon stop
 npm uninstall -g @opencode/cli
-rm -rf ~/.opencode            # deletes all openCODE data: back it up first with `opencode db export`
+rm -rf ~/.opencode                             # deletes all openCODE data (or your OPENCODE_HOME)
 ```
 
 ### Where your data lives
@@ -464,9 +466,10 @@ Adding or editing a note changes the cache key, so the next plan for that item t
 ### Back up and restore
 
 ```bash
-opencode db export > opencode-backup.json      # everything, as JSON
-opencode db export --repo owner/name > one-repo.json
-opencode db import opencode-backup.json        # all or nothing; your edits survive the round trip
+opencode db export -o opencode-backup.json                   # everything, as JSON (readable only by you)
+opencode db export --repo owner/name -o one-repo.json
+opencode db import opencode-backup.json                      # all or nothing; your edits survive the round trip
+opencode db import opencode-backup.json --on-conflict skip   # merge into an install that already has some of these repos
 ```
 
 ## Configuration
@@ -480,7 +483,7 @@ Settings live in `~/.opencode/config.json`. The file is validated on load, and m
 | `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap |
 | `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                     |
 | `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run                                                                                                                                  |
-| `analysis.lazy`                                 | `false`                     | Plan only when you open an item. Triage still runs                                                                                                                       |
+| `analysis.lazy`                                 | `false`                     | Don't plan automatically: plans run only when you ask for one (`p`, `opencode plan`). Triage still runs                                                                  |
 | `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                  |
 | `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                             |
 | `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                                                  |
@@ -489,7 +492,7 @@ Some examples:
 
 ```bash
 opencode config set budget.dailyUsd 2          # spend at most $2 a day
-opencode config set analysis.lazy true         # plan only what you open
+opencode config set analysis.lazy true         # plan only when you ask (p or opencode plan)
 opencode config set pollIntervalSec 900        # poll every 15 minutes
 opencode config set notifications.os false     # no OS notifications
 ```
@@ -501,7 +504,7 @@ opencode config set notifications.os false     # no OS notifications
 ## FAQ
 
 **Will openCODE ever post or push something on its own?**
-No. Every post, push, fork and pull request needs you to confirm the exact action, and each one is recorded in the audit log. See [Privacy and safety](#privacy-and-safety).
+No. Every post, push, fork and pull request needs you to confirm the exact action, and each one is recorded in the audit log. The only way to skip the question is to pass `--yes` to a CLI command yourself, for scripts. See [Privacy and safety](#privacy-and-safety).
 
 **How much will it cost me?**
 It depends on how busy your repos are and which models you use. Spending is capped at $5 a day by default, triage uses the cheapest model, and repeat questions are free thanks to the cache. `opencode cost` shows today's spend at any time. See [Costs and credits](#costs-and-credits).
@@ -513,7 +516,7 @@ Yes, as long as your `gh` login can read them.
 Probably not. Items that were already open go to the **Backlog** on purpose. Only new or updated items are analysed automatically. Open the Backlog group and press **p** on anything you want analysed.
 
 **Can I change what Claude wrote?**
-Yes. Plans, drafts and repo profiles can all be edited (`e` in the dashboard, or `opencode draft edit`, `opencode plan --edit`, `opencode profile edit`). Your edits are never silently overwritten by a later run.
+Yes. Drafts open in your editor with `e` in the dashboard or `opencode draft edit`; plans with `opencode plan <ref> --edit`; repo profiles with `opencode profile edit`. Your edits are never silently overwritten by a later run.
 
 **Can I use a different model?**
 Yes: `opencode config set models.plan opus`, or `P` / `--deep` for a single deep plan. Any model name `claude --model` accepts works.
@@ -673,7 +676,7 @@ node packages/cli/dist/bin.js daemon stop
 | Daemon log             | `opencode daemon logs` (or `$OPENCODE_HOME/logs/daemon.log`)                                            |
 | Daemon startup crashes | `$OPENCODE_HOME/logs/daemon.out` (stdout/stderr of the detached process)                                |
 | The database           | `opencode db path`, then open it with `sqlite3` or any SQLite browser (read-only while the daemon runs) |
-| A full snapshot        | `opencode db export > snapshot.json`                                                                    |
+| A full snapshot        | `opencode db export -o snapshot.json`                                                                   |
 | What's queued          | `opencode status`                                                                                       |
 | What Claude cost       | `opencode cost`, `opencode history <ref>`                                                               |
 

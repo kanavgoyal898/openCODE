@@ -495,7 +495,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .command('add <repo>')
     .description('watch a repository (owner/name or URL); existing open items become backlog')
     .option('--labels <labels>', 'only items with one of these labels (comma-separated)', csv)
-    .option('--lazy', 'plan only when you open an item (triage still runs)')
+    .option('--lazy', 'plan only when you ask for one (triage still runs)')
     .action(async (ref: string, o: { labels?: string[]; lazy?: boolean }) => {
       const r = parseRepoRef(ref);
       const repo = await rpc<WRepo>('repos.add', {
