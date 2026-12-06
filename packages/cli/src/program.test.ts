@@ -254,6 +254,10 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(r.out).toMatch(
       /Checks \(run by openCODE\):\n {2}lint failed.*\n {4}lint: 2 problems\n {2}test passed/,
     );
+    // The failing lint got one fix round; this fake Claude changes nothing more, so it stops there.
+    expect(r.out).toContain('If a check fails, Claude gets its output and tries to fix it');
+    expect(r.out).toContain('Claude had 1 fix round after failing checks ($0.05).');
+    expect(r.out).toContain('! Claude made no further changes in fix round 1.');
     expect((await cli('show octo/repo#1')).out).toMatch(/commit [0-9a-f]{7} · lint failed · test passed/);
     // It lists the commands and asks first; a script must say --yes.
     expect((await cli('check octo/repo#1')).err).toMatch(/Refusing to run the checks without confirmation/);

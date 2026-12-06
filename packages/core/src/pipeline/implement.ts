@@ -2,8 +2,9 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { reserveBudget } from '../budget.js';
+import { BudgetExceededError, reserveBudget } from '../budget.js';
 import {
+  buildFixPrompt,
   buildImplementPrompt,
   IMPLEMENT_SYSTEM_PROMPT,
   ImplementOutputSchema,
@@ -24,6 +25,7 @@ import type { ProfileCommands } from '../db/schema.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
 import {
+  checkPassed,
   CheckResultSchema,
   resolveCheckCommands,
   runChecks,
@@ -44,8 +46,20 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   baseSha: Sha,
   commitSha: Sha.nullable(),
   worktree: z.string(),
-  /** The checks openCODE ran itself after the commit (older records have none). */
+  /** The checks openCODE ran itself after the (last) commit (older records have none). */
   checks: z.array(CheckResultSchema).default([]),
+  /** Fix rounds after failing checks: what each cost and how the checks ended up. */
+  fixRounds: z
+    .array(
+      z.object({
+        round: z.number().int().positive(),
+        costUsd: z.number().nonnegative(),
+        checks: z.record(z.string(), z.number().int().nullable()),
+      }),
+    )
+    .default([]),
+  /** Why fixing stopped while checks still failed (limit, budget, an error); null otherwise. */
+  fixStopped: z.string().nullable().default(null),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -186,31 +200,123 @@ export async function implementItem(
       detail: { stage: 'implement', model, turns: result.numTurns },
     });
     reservation.release(); // the spend is counted; the checks below can take a while
-    const out = result.data as ImplementOutput;
-    await mirror.commitAll(worktree, `${out.prTitle}\n\n${out.summary}\n\nRefs ${ref}`);
+    let out = result.data as ImplementOutput;
+    let { sessionId } = result;
+    let costUsd = result.costUsd;
+    let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
+    const env = implementRunEnv(process.env, ghConfig);
+    const commitMessage = (o: ImplementOutput) => `${o.prTitle}\n\n${o.summary}\n\nRefs ${ref}`;
+    await mirror.commitAll(worktree, commitMessage(out));
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
-    const head = (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim();
-    const commitSha = head === baseSha ? null : head;
-    const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
+    const headSha = async () => {
+      const head = (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim();
+      return head === baseSha ? null : head;
+    };
+    let commitSha = await headSha();
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
-    const checks = commitSha
-      ? await runChecks(worktree, commands, {
-          exec: deps.exec,
-          env: implementRunEnv(process.env, ghConfig),
-        })
-      : [];
-    const record: ImplementRecord = { ...out, branch, baseSha, commitSha, worktree, checks };
+    const check = async () => (commitSha ? runChecks(worktree, commands, { exec: deps.exec, env }) : []);
+    let checks = await check();
+
+    // Fix rounds: resume the same session with the failures, within what is left of the one cap.
+    const maxRounds = deps.config.implement.fixRounds;
+    const fixRounds: ImplementRecord['fixRounds'] = [];
+    let fixStopped: string | null = null;
+    while (commitSha && checks.some((c) => !checkPassed(c))) {
+      const round = fixRounds.length + 1;
+      if (round > maxRounds) {
+        if (maxRounds)
+          fixStopped = `Checks still fail after ${maxRounds} fix round${maxRounds === 1 ? '' : 's'}.`;
+        break;
+      }
+      let roundBudget;
+      try {
+        roundBudget = reserveBudget(db, deps.ledger, {
+          dailyUsd: deps.config.budget.dailyUsd,
+          perRunUsd: deps.config.budget.implementRunUsd - costUsd,
+        });
+      } catch (err) {
+        if (!(err instanceof BudgetExceededError)) throw err;
+        fixStopped = 'Not enough budget left for a fix round (budget.implementRunUsd or the daily budget).';
+        break;
+      }
+      let fix: ClaudeRunResult<ImplementOutput> | null = null;
+      try {
+        fix = await (deps.runner ?? runClaude)({
+          prompt: buildFixPrompt({ round, maxRounds, failed: checks.filter((c) => !checkPassed(c)) }),
+          resumeSessionId: sessionId,
+          cwd: worktree,
+          model,
+          schema: ImplementOutputSchema,
+          appendSystemPrompt: IMPLEMENT_SYSTEM_PROMPT,
+          maxBudgetUsd: roundBudget.nextRunCapUsd,
+          mode: 'implement',
+          env,
+          timeoutMs: 45 * 60 * 1000,
+        });
+        recordEvent(db, {
+          type: 'claude.run',
+          repoId: repo.id,
+          itemId: item.id,
+          costUsd: fix.costUsd,
+          detail: { stage: 'implement-fix', model, round, turns: fix.numTurns },
+        });
+      } catch (err) {
+        // A failed fix round never loses the implementation it was fixing.
+        if (err instanceof ClaudeRunError) {
+          costUsd += err.costUsd;
+          recordEvent(db, {
+            type: 'claude.run_failed',
+            repoId: repo.id,
+            itemId: item.id,
+            costUsd: err.costUsd,
+            detail: { stage: 'implement-fix', model, round, subtype: err.subtype },
+          });
+        }
+        fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        roundBudget.release();
+      }
+      if (!fix) break;
+      costUsd += fix.costUsd;
+      tokens = {
+        input: tokens.input + fix.usage.inputTokens,
+        output: tokens.output + fix.usage.outputTokens,
+      };
+      sessionId = fix.sessionId;
+      out = fix.data as ImplementOutput;
+      const previous = commitSha;
+      // One commit for the whole change: amend it (Claude may have committed again itself).
+      await mirror.commitAll(worktree, commitMessage(out), { amend: true });
+      commitSha = await headSha();
+      checks = await check();
+      fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks) });
+      if (commitSha === previous && checks.some((c) => !checkPassed(c))) {
+        fixStopped = `Claude made no further changes in fix round ${round}.`;
+        break;
+      }
+    }
+    const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
+    const record: ImplementRecord = {
+      ...out,
+      branch,
+      baseSha,
+      commitSha,
+      worktree,
+      checks,
+      fixRounds,
+      fixStopped,
+    };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
       stage: 'implement',
       inputHash: sha256(JSON.stringify({ plan: plan.id, planMd: sha256(plan.outputMd), baseSha, model })),
       model,
       output: record,
-      outputMd: renderImplementMd(out, { branch, commitSha, checks }),
-      claudeSessionId: result.sessionId,
-      costUsd: result.costUsd,
-      inputTokens: result.usage.inputTokens,
-      outputTokens: result.usage.outputTokens,
+      outputMd: renderImplementMd(out, { branch, commitSha, checks, fixRounds, fixStopped }),
+      claudeSessionId: sessionId,
+      costUsd,
+      inputTokens: tokens.input,
+      outputTokens: tokens.output,
     });
     recordEvent(db, {
       type: 'implement.done',
@@ -223,6 +329,7 @@ export async function implementItem(
         baseSha,
         commitSha,
         checks: summarizeChecks(checks),
+        fixRounds: fixRounds.length,
       },
     });
     // Only issues get a PR of their own; a PR item's implementation builds on the author's branch.
@@ -231,7 +338,7 @@ export async function implementItem(
         ? syncPrDraft(deps, item.id, analysis.id, out)
         : (dropPrDrafts(deps, item.id), null);
     ok = true;
-    return { analysis, output: record, diffStat, costUsd: result.costUsd, prDraft };
+    return { analysis, output: record, diffStat, costUsd, prDraft };
   } finally {
     reservation.release();
     rmSync(ghConfig, { recursive: true, force: true });
@@ -299,7 +406,7 @@ export async function recheckImplementation(
       deps.db,
       cur.analysis.id,
       record,
-      renderImplementMd(record, { branch: record.branch, commitSha: record.commitSha, checks }),
+      renderImplementMd(record, { ...record, checks }),
     );
     recordEvent(deps.db, {
       type: 'implement.checked',

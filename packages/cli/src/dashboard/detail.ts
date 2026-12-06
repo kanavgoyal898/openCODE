@@ -187,6 +187,14 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
           L.push({ text: `  ${raw}`, tone: 'dim' });
       }
     }
+    const rounds = d.impl.fixRounds?.length ?? 0;
+    if (rounds) {
+      L.push({
+        text: `Claude had ${rounds} fix round${rounds === 1 ? '' : 's'} after failing checks`,
+        tone: 'dim',
+      });
+    }
+    if (d.impl.fixStopped) L.push({ text: line1(d.impl.fixStopped), tone: 'warn' });
     L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
   }
 
