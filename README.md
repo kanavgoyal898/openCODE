@@ -205,7 +205,7 @@ sequenceDiagram
   participant D as Daemon
   participant GH as GitHub
 
-  You->>UI: a (dashboard) or opencode draft post 7
+  You->>UI: a (dashboard) or opencode draft post owner/name#123
   UI->>D: fetch the draft
   D-->>UI: exact text + target issue or PR
   UI->>You: show the text, with hidden characters made visible
@@ -385,11 +385,11 @@ opencode show facebook/react#123       # triage, latest plan, drafts and notes
 opencode plan facebook/react#123       # plan + draft comment (cached: a repeat costs $0)
 opencode plan facebook/react#123 --deep  # use the deep model (Opus)
 opencode refine facebook/react#123 "smaller change, no new deps"
-opencode draft edit 7                  # edit a draft in $EDITOR; your text is what gets posted
+opencode draft edit facebook/react#123  # edit its reply in $EDITOR; your text is what gets posted
 opencode cost                          # today's Claude spend vs. the daily budget
 ```
 
-Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.
+Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. The `draft` commands take either an item, meaning its open reply (add `--pr` for its pull request description), or a draft number such as `7` from `opencode drafts`; if an item has more than one open reply, openCODE lists them and asks for the number. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.
 
 | Area              | Commands                                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -419,7 +419,7 @@ Pull requests (1)
 
 - **`●`** means you haven't opened the item yet, and **`★`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub.
 - In a terminal, statuses use the same colours as the dashboard. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour.
-- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags, the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**: the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
+- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags, the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**: the commands that fit the item's state, for example `opencode draft post <ref>` or `opencode implement <ref>`. Showing an item marks it as seen.
 - **`opencode repos`** shows each repo's open issues and PRs, unseen and backlog counts, and when it was last polled.
 
 ## Common workflows
@@ -440,8 +440,8 @@ opencode ignore owner/name#98     # not for you
 
 1. Select the item and read the plan and draft in the detail pane (or run `opencode show <ref>`).
 2. Want a different approach? Press **r** (or run `opencode refine <ref> "your instructions"`). The plan and draft are rewritten, resuming the earlier session.
-3. Press **e** (or run `opencode draft edit <id>`) to edit the reply in your editor. What you save is exactly what will be posted.
-4. Press **a**, read the final text, and press **y** (or run `opencode draft post <id>` and confirm).
+3. Press **e** (or run `opencode draft edit <ref>`) to edit the reply in your editor. What you save is exactly what will be posted.
+4. Press **a**, read the final text, and press **y** (or run `opencode draft post <ref>` and confirm).
 
 If the draft changes after you reviewed it, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
 
@@ -449,7 +449,7 @@ If the draft changes after you reviewed it, nothing is posted. If an attempt's o
 
 1. **Implement.** Press **i** (or run `opencode implement <ref>`). Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/issue-<n>`, and the result is committed locally. Nothing is pushed. openCODE asks you to confirm first, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
 2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
-3. **Open the PR.** Press **o** (or run `opencode pr <ref>`; add `--draft` for a draft PR). openCODE shows the PR description, which you can edit first with `opencode draft edit`, and asks for confirmation. It then forks the repo if you can't push to it, pushes the branch, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push.
+3. **Open the PR.** Press **o** (or run `opencode pr <ref>`; add `--draft` for a draft PR). openCODE shows the PR description, which you can edit first with `opencode draft edit <ref> --pr`, and asks for confirmation. It then forks the repo if you can't push to it, pushes the branch, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push.
 
 ### Keep notes that guide Claude
 
