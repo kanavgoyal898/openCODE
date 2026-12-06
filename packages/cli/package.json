@@ -19,9 +19,15 @@
   "dependencies": {
     "@opencode/core": "*",
     "@opencode/daemon": "*",
-    "commander": "^15.1.0"
+    "commander": "^15.1.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1"
   },
   "bin": {
     "opencode": "dist/bin.js"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "ink-testing-library": "^4.0.0"
   }
 }

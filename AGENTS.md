@@ -16,7 +16,7 @@ Design details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Decisions: [`doc
 packages/core/     Shared library: SQLite store (CRUD), GitHub client/poller, repo mirror,
                    Claude runner, prompts + zod schemas, triage/plan/implement pipelines, cache, budget
 packages/daemon/   Long-running process: scheduler, persistent job queue, JSON-RPC over a unix socket
-packages/cli/      `opencode` binary (commander); a thin RPC client
+packages/cli/      `opencode` binary (commander) and the terminal dashboard (Ink, src/dashboard/); thin RPC clients
 packages/vscode/   VS Code extension (esbuild bundle); a thin RPC client, with NO native deps
 website/           Landing page: standalone Next.js app (own package-lock, NOT a workspace), deployed on Vercel
 docs/              ARCHITECTURE.md, ADRs
@@ -35,6 +35,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 | Test                   | `npm test` (vitest). Single file: `npx vitest run packages/core/src/x.test.ts`   |
 | **Everything CI runs** | `npm run check`, which must pass before every commit                             |
 | Debug extension        | Open the repo in VS Code and press F5 (Extension Development Host)               |
+| Dashboard from source  | `npm run build && OPENCODE_HOME=/tmp/oc node packages/cli/dist/bin.js`           |
 | Website                | `cd website && npm ci && npm run dev` (CI: `npm run typecheck && npm run build`) |
 
 ## 4. Git & GitHub workflow (mandatory)

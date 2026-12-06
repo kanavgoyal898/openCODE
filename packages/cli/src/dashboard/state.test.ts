@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { initialState, reducer, type UiState } from './state.js';
+
+const run = (s: UiState, ...actions: Parameters<typeof reducer>[1][]) => actions.reduce(reducer, s);
+
+describe('dashboard state', () => {
+  it('moves within the focused list and clamps at the ends', () => {
+    let s = run(initialState, { type: 'move', delta: 1, max: 3 }, { type: 'move', delta: 5, max: 3 });
+    expect(s.rowIndex).toBe(2);
+    s = run(s, { type: 'move', delta: -10, max: 3 });
+    expect(s.rowIndex).toBe(0);
+    s = run(s, { type: 'moveTo', index: 99, max: 4 });
+    expect(s.rowIndex).toBe(3);
+  });
+
+  it('starts a different repo at the top of its list', () => {
+    const s = run(
+      initialState,
+      { type: 'move', delta: 2, max: 5 },
+      { type: 'focus', pane: 'repos' },
+      { type: 'move', delta: 1, max: 2 },
+    );
+    expect(s).toMatchObject({ repoIndex: 1, rowIndex: 0, pane: 'repos' });
+  });
+
+  it('scrolls the detail pane instead of moving the selection', () => {
+    const s = run(
+      initialState,
+      { type: 'move', delta: 1, max: 3 },
+      { type: 'focus', pane: 'detail' },
+      {
+        type: 'move',
+        delta: 4,
+        max: 10,
+      },
+    );
+    expect(s).toMatchObject({ rowIndex: 1, scroll: 4 });
+    expect(run(s, { type: 'move', delta: 50, max: 10 }).scroll).toBe(10);
+  });
+
+  it('cycles panes and switches between Issues and Pull requests', () => {
+    let s = run(initialState, { type: 'cyclePane', delta: 1 });
+    expect(s.pane).toBe('detail');
+    s = run(s, { type: 'cyclePane', delta: 1 });
+    expect(s.pane).toBe('repos');
+    s = run(s, { type: 'move', delta: 0, max: 1 }, { type: 'toggleKind' });
+    expect(s.kind).toBe('pr');
+    expect(run(s, { type: 'setKind', kind: 'pr' })).toBe(s); // no-op keeps identity
+  });
+
+  it('expands groups per tab', () => {
+    let s = run(initialState, { type: 'toggleGroup', group: 'backlog' });
+    expect(s.open).toEqual({ issue: ['backlog'], pr: [] });
+    s = run(s, { type: 'toggleKind' }, { type: 'toggleGroup', group: 'closed' }, { type: 'toggleKind' });
+    expect(s.open).toEqual({ issue: ['backlog'], pr: ['closed'] });
+    expect(run(s, { type: 'toggleGroup', group: 'backlog' }).open.issue).toEqual([]);
+  });
+
+  it('applies a filter from the prompt and returns to normal mode', () => {
+    let s = run(initialState, { type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: '' } });
+    s = run(s, { type: 'promptInput', value: ' is:unseen ' }, { type: 'move', delta: 0, max: 0 });
+    expect(s.mode).toEqual({ type: 'prompt', prompt: 'filter', value: ' is:unseen ' });
+    s = run(s, { type: 'setFilter', filter: ' is:unseen ' });
+    expect(s).toMatchObject({ filter: 'is:unseen', mode: { type: 'normal' }, rowIndex: 0 });
+    // Typing outside a prompt does nothing.
+    expect(run(s, { type: 'promptInput', value: 'x' })).toBe(s);
+  });
+
+  it('keeps the cursor inside lists that shrank', () => {
+    const s = run(initialState, { type: 'move', delta: 5, max: 9 }, { type: 'clamp', repos: 1, rows: 2 });
+    expect(s.rowIndex).toBe(1);
+    expect(run(s, { type: 'clamp', repos: 1, rows: 2 })).toBe(s);
+    expect(run(s, { type: 'clamp', repos: 0, rows: 0 }).rowIndex).toBe(0);
+  });
+
+  it('shows and clears toasts', () => {
+    const s = run(initialState, { type: 'toast', text: 'Saved' });
+    expect(s.toast).toEqual({ text: 'Saved', tone: 'info' });
+    expect(run(s, { type: 'clearToast' }).toast).toBeNull();
+  });
+});

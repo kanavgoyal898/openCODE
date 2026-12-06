@@ -1,0 +1,1157 @@
+import { draftBodyHash, RpcError, showDeceptiveChars } from '@opencode/core/rpc';
+import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { describeError } from '../errors.js';
+import { usd } from '../format.js';
+import {
+  loadActive,
+  loadDetail,
+  loadGroup,
+  loadItems,
+  loadOverview,
+  loadTriage,
+  REFRESH_EVENTS,
+  type Conn,
+  type Detail,
+  type Overview,
+} from './data.js';
+import {
+  detailLines,
+  line1,
+  postableDraft,
+  prDraft,
+  workable,
+  wrapLines,
+  type Line,
+  type LineTone,
+} from './detail.js';
+import {
+  buildRows,
+  FILTER_HELP,
+  isEmptyFilter,
+  isUnseen,
+  KIND_LABEL,
+  KINDS,
+  matchesFilter,
+  parseFilter,
+  shortAge,
+  type GroupKey,
+  type Row,
+  type TriageSummary,
+  type WireItem,
+} from './model.js';
+import { initialState, reducer, type Confirm, type Pane, type PromptKind } from './state.js';
+
+export interface DashboardProps {
+  connect: () => Promise<Conn>;
+  /** Open a URL in the browser. */
+  openUrl: (url: string) => Promise<void>;
+  /** Edit text in `$EDITOR` (the dashboard hands the terminal over meanwhile). */
+  edit: (text: string, fileName: string) => Promise<string>;
+  version: string;
+  /** Ring the terminal bell (new analysis results). */
+  bell?: () => void;
+  /** Delay before marking the shown item as seen. */
+  seenAfterMs?: number;
+  /** First reconnect delay; doubles up to 30 s. */
+  reconnectMs?: number;
+}
+
+type ConnState = 'connecting' | 'connected' | 'disconnected';
+
+/** Wide terminals show repos, items and the detail side by side. */
+const WIDE = 120;
+const REPO_PANE = 28;
+
+const TONE: Record<LineTone, { color?: string; bold?: boolean; dimColor?: boolean }> = {
+  title: { bold: true },
+  heading: { bold: true, color: 'cyan' },
+  dim: { dimColor: true },
+  accent: { color: 'blue' },
+  success: { color: 'green' },
+  warn: { color: 'yellow' },
+  danger: { color: 'red' },
+  code: { color: 'cyan' },
+  label: { color: 'magenta' },
+};
+
+const STATUS_COLOR: Partial<Record<string, string>> = {
+  new: 'yellow',
+  triaged: 'yellow',
+  analyzed: 'blue',
+  approved: 'magenta',
+  implementing: 'magenta',
+  done: 'green',
+};
+
+const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
+  filter: { title: 'Filter', hint: FILTER_HELP },
+  refine: { title: 'How should the plan change?', hint: 'e.g. keep it smaller; no new dependencies' },
+  addRepo: { title: 'Watch a repo', hint: 'owner/name' },
+};
+
+export const HELP: [string, string][] = [
+  ['↑ ↓  j k', 'move · scroll the detail'],
+  ['← →  h l', 'switch pane (repos, items, detail)'],
+  ['tab  1  2', 'Issues / Pull requests'],
+  ['enter', 'open an item · expand Backlog and Done'],
+  ['esc', 'back · clear the filter'],
+  ['/', 'filter (e.g. is:unseen label:bug crash)'],
+  ['t', 'triage with the cheap model'],
+  ['p  P', 'plan · plan with the deep model'],
+  ['r', 'refine the plan'],
+  ['e', 'edit the draft in $EDITOR'],
+  ['a', 'review and post the draft (asks first)'],
+  ['d', 'discard the draft'],
+  ['i', 'implement the plan in a local worktree (asks first)'],
+  ['v', 'view the implementation diff'],
+  ['o', 'push and open the pull request (asks first)'],
+  ['g', 'open on GitHub'],
+  ['s  x  D', 'star · ignore · done'],
+  ['n  R', 'watch a repo · remove the selected repo'],
+  ['space  u', 'pause or resume the repo · poll now'],
+  ['c', 'spend and budget'],
+  ['q', 'quit'],
+];
+
+export function Dashboard(props: DashboardProps) {
+  const { exit, suspendTerminal } = useApp();
+  const { columns, rows: termRows } = useWindowSize();
+  const [ui, dispatch] = useReducer(reducer, initialState);
+  const [conn, setConn] = useState<Conn | null>(null);
+  const [connState, setConnState] = useState<ConnState>('connecting');
+  const [connError, setConnError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [active, setActive] = useState<Record<number, WireItem[]>>({});
+  const [groups, setGroups] = useState<Record<string, WireItem[]>>({});
+  const [filtered, setFiltered] = useState<WireItem[] | null>(null);
+  const [triage, setTriage] = useState<Record<number, TriageSummary>>({});
+  const [detail, setDetail] = useState<Detail | null>(null);
+
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const toast = useCallback(
+    (text: string, tone: 'info' | 'success' | 'error' = 'info') => dispatch({ type: 'toast', text, tone }),
+    [],
+  );
+
+  // ------------------------------------------------------------ connection
+
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  useEffect(() => {
+    let disposed = false;
+    let current: Conn | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    let refreshTimer: NodeJS.Timeout | undefined;
+    let delay = props.reconnectMs ?? 1000;
+    const attempt = async () => {
+      setConnState('connecting');
+      try {
+        const c = await propsRef.current.connect();
+        if (disposed) return c.close();
+        c.onNotification((method, params) => {
+          if (!REFRESH_EVENTS.has(method)) return;
+          if (method === 'item.analyzed') {
+            const p = params as { ref?: string; title?: string; summary?: string };
+            dispatch({
+              type: 'toast',
+              text: `Analysed ${p.ref ?? ''}: ${line1(p.summary ?? p.title ?? '')}`,
+              tone: 'info',
+            });
+            propsRef.current.bell?.();
+          }
+          // Events arrive in bursts (a poll touches many items): refresh once.
+          clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(refresh, 250);
+        });
+        c.onClose(() => {
+          if (disposed || current !== c) return;
+          current = null;
+          setConn(null);
+          setConnState('disconnected');
+          schedule();
+        });
+        await c.call('subscribe');
+        current = c;
+        delay = propsRef.current.reconnectMs ?? 1000;
+        setConn(c);
+        setConnError(null);
+        setConnState('connected');
+        refresh();
+      } catch (err) {
+        if (disposed) return;
+        setConnError(describeError(err));
+        setConnState('disconnected');
+        schedule();
+      }
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void attempt(), delay);
+      delay = Math.min(delay * 2, 30_000);
+    };
+    void attempt();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      clearTimeout(refreshTimer);
+      current?.close();
+    };
+  }, [props.reconnectMs, refresh]);
+
+  // ------------------------------------------------------------ data
+
+  const repos = overview?.repos ?? [];
+  const repo = repos[Math.min(ui.repoIndex, Math.max(0, repos.length - 1))];
+  const repoId = repo?.id;
+  const filter = useMemo(() => parseFilter(ui.filter), [ui.filter]);
+  const filtering = !isEmptyFilter(filter);
+
+  /** Run a load; connection errors are shown in the header, others as a toast. */
+  const load = useCallback(
+    (fn: (c: Conn) => Promise<void>) => {
+      if (!conn) return;
+      fn(conn).catch((err: unknown) => toast(describeError(err), 'error'));
+    },
+    [conn, toast],
+  );
+
+  useEffect(() => load(async (c) => setOverview(await loadOverview(c.call.bind(c)))), [load, tick]);
+
+  useEffect(() => {
+    if (repoId === undefined) return;
+    load(async (c) => {
+      const call = c.call.bind(c);
+      const items = await loadActive(call, repoId);
+      setActive((a) => ({ ...a, [repoId]: items }));
+      const t = await loadTriage(
+        call,
+        items.map((i) => i.id),
+      );
+      setTriage((cur) => ({ ...cur, ...t }));
+    });
+  }, [load, tick, repoId]);
+
+  const openGroups = ui.open[ui.kind];
+  useEffect(() => {
+    if (repoId === undefined) return;
+    for (const g of openGroups) {
+      load(async (c) => {
+        const items = await loadGroup(c.call.bind(c), repoId, ui.kind, g);
+        setGroups((cur) => ({ ...cur, [`${repoId}:${ui.kind}:${g}`]: items }));
+      });
+    }
+  }, [load, tick, repoId, ui.kind, openGroups]);
+
+  useEffect(() => {
+    if (repoId === undefined || !filtering) return setFiltered(null);
+    load(async (c) => {
+      const call = c.call.bind(c);
+      const items = await loadItems(call, repoId);
+      const t = await loadTriage(
+        call,
+        items.map((i) => i.id),
+      );
+      setTriage((cur) => ({ ...cur, ...t }));
+      setFiltered(items.filter((i) => matchesFilter(i, t[i.id], filter)));
+    });
+  }, [load, tick, repoId, filtering, filter]);
+
+  const rows: Row[] = useMemo(
+    () =>
+      repo
+        ? buildRows({
+            kind: ui.kind,
+            active: active[repo.id] ?? [],
+            groups: Object.fromEntries(
+              openGroups.map((g) => [g, groups[`${repo.id}:${ui.kind}:${g}`]]).filter(([, v]) => v),
+            ),
+            open: new Set(openGroups),
+            counts: overview?.counts[repo.id]?.byKind?.[ui.kind],
+            ...(filtered ? { filtered } : {}),
+          })
+        : [],
+    [repo, ui.kind, active, groups, openGroups, overview, filtered],
+  );
+  useEffect(
+    () => dispatch({ type: 'clamp', repos: repos.length, rows: rows.length }),
+    [repos.length, rows.length],
+  );
+
+  const row = rows[ui.rowIndex];
+  const selected = row?.type === 'item' ? row.item : undefined;
+  const selectedId = selected?.id;
+
+  // When the list changes underneath (an item moved from Backlog to the top after planning, a
+  // poll added items), keep the cursor on the same item.
+  const following = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const id = following.current;
+    if (id === undefined) return;
+    const index = rows.findIndex((r) => r.type === 'item' && r.item.id === id);
+    if (index >= 0) dispatch({ type: 'select', index, max: rows.length });
+  }, [rows]);
+  useEffect(() => {
+    following.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (selectedId === undefined) return setDetail(null);
+    const t = setTimeout(
+      () => load(async (c) => setDetail(await loadDetail(c.call.bind(c), selectedId))),
+      80,
+    );
+    return () => clearTimeout(t);
+  }, [load, tick, selectedId]);
+
+  // Looking at an item for a moment marks it seen, as opening it did in the old sidebar.
+  const shownId = detail?.item.id === selectedId ? selectedId : undefined;
+  const shownUnseen = detail ? !detail.item.seen : false;
+  useEffect(() => {
+    if (shownId === undefined || !shownUnseen) return;
+    const t = setTimeout(
+      () =>
+        load(async (c) => {
+          await c.call('items.update', { id: shownId, patch: { seen: true } });
+          refresh();
+        }),
+      props.seenAfterMs ?? 1500,
+    );
+    return () => clearTimeout(t);
+  }, [load, shownId, shownUnseen, props.seenAfterMs, refresh]);
+
+  // Toasts fade after a while (errors stay a little longer).
+  useEffect(() => {
+    if (!ui.toast) return;
+    const t = setTimeout(() => dispatch({ type: 'clearToast' }), ui.toast.tone === 'error' ? 8000 : 5000);
+    return () => clearTimeout(t);
+  }, [ui.toast]);
+
+  // ------------------------------------------------------------ layout
+
+  const wide = columns >= WIDE;
+  const bodyHeight = Math.max(6, termRows - 3);
+  /** Content rows inside a pane: the border takes 2 and the title 1. */
+  const innerHeight = bodyHeight - 3;
+  const itemsWidth = wide ? Math.floor((columns - REPO_PANE) * 0.5) : columns;
+  const detailWidth = wide ? columns - REPO_PANE - itemsWidth : columns;
+  const detailCols = detailWidth - 4;
+  const lines: Line[] = useMemo(
+    () =>
+      detail && detail.item.id === selectedId
+        ? wrapLines(detailLines(detail), detailCols)
+        : wrapLines(
+            [
+              {
+                text: selected ? 'Loading…' : 'Select an item to see its triage, plan and drafts.',
+                tone: 'dim',
+              },
+            ],
+            detailCols,
+          ),
+    [detail, selectedId, selected, detailCols],
+  );
+  const viewLines: Line[] = useMemo(
+    () =>
+      ui.mode.type === 'view'
+        ? wrapLines(
+            ui.mode.lines.map((text) => ({ text })),
+            columns - 4,
+          )
+        : [],
+    [ui.mode, columns],
+  );
+  const confirm = ui.mode.type === 'confirm' ? confirmContent(ui.mode.confirm) : null;
+  const confirmLines: Line[] = confirm
+    ? wrapLines(
+        confirm.lines.map((text) => ({ text })),
+        columns - 4,
+      )
+    : [];
+  /** Rows for the dialog body: the frame, title, a blank line and the key line take 5. */
+  const confirmRows = Math.max(1, bodyHeight - 6);
+  const maxConfirmScroll = Math.max(0, confirmLines.length - confirmRows);
+  const maxScroll = Math.max(0, (ui.mode.type === 'view' ? viewLines.length : lines.length) - innerHeight);
+  const visiblePanes: readonly Pane[] = wide ? ['repos', 'items', 'detail'] : ['repos', 'items', 'detail'];
+
+  // ------------------------------------------------------------ actions
+
+  const busy = useRef(false);
+  /** Run one daemon action at a time, report its outcome, then refresh. */
+  const act = useCallback(
+    async (label: string, fn: (c: Conn) => Promise<string | void>) => {
+      if (!conn) return toast('Not connected to the daemon.', 'error');
+      if (busy.current) return toast('Still working on the last action.', 'error');
+      busy.current = true;
+      dispatch({ type: 'busy', text: label });
+      try {
+        const msg = await fn(conn);
+        if (msg) toast(msg, 'success');
+      } catch (err) {
+        toast(describeError(err), 'error');
+      } finally {
+        busy.current = false;
+        dispatch({ type: 'busy', text: null });
+        refresh();
+      }
+    },
+    [conn, toast, refresh],
+  );
+  const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
+  const itemRef = (i: WireItem) => (repo ? `${repo.owner}/${repo.name}#${i.number}` : `#${i.number}`);
+  const needItem = (): WireItem | undefined => {
+    if (!selected) toast('Select an issue or pull request first.');
+    return selected;
+  };
+  const needDetail = (): Detail | undefined => {
+    const i = needItem();
+    if (!i) return undefined;
+    if (detail?.item.id !== i.id) toast('Still loading this item.');
+    else return detail;
+    return undefined;
+  };
+
+  const runConfirm = (c: Confirm, variant?: 'draft') => {
+    dispatch({ type: 'mode', mode: { type: 'normal' } });
+    switch (c.type) {
+      case 'post':
+        return act(`Posting to ${c.ref}`, async (conn) => {
+          try {
+            // The hash pins the exact text shown in the dialog: if it changed, nothing is posted.
+            const r = await conn.call<{ url: string }>('drafts.post', {
+              id: c.draftId,
+              bodyHash: draftBodyHash(c.body),
+              force: c.force,
+            });
+            return `Posted to ${c.ref}: ${r.url}`;
+          } catch (err) {
+            if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
+              dispatch({
+                type: 'mode',
+                mode: {
+                  type: 'view',
+                  title: 'An earlier attempt to post may already be on GitHub',
+                  lines: [
+                    err.message,
+                    '',
+                    'Check the item on GitHub (g). If the comment is not there, run',
+                    `  opencode draft post ${c.draftId} --force`,
+                  ],
+                },
+              });
+              return;
+            }
+            throw err;
+          }
+        });
+      case 'discardDraft':
+        return act('Discarding the draft', async (conn) => {
+          await conn.call('drafts.discard', { id: c.draftId });
+          return `Discarded draft #${c.draftId}. Nothing was posted.`;
+        });
+      case 'implement':
+        return act(`Implementing ${c.ref} (this can take a while)`, async (conn) => {
+          const r = await conn.call<{
+            output: { branch: string; commitSha: string | null; summary: string };
+            costUsd: number;
+          }>('implement.run', { itemId: c.itemId, restart: c.restart });
+          return r.output.commitSha
+            ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
+            : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`;
+        });
+      case 'openPr':
+        return act(`Opening a pull request for ${c.ref}`, async (conn) => {
+          const r = await conn.call<{ url: string; reused: boolean; warning?: string }>('pr.open', {
+            itemId: c.itemId,
+            bodyHash: draftBodyHash(c.body),
+            draft: variant === 'draft',
+          });
+          return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
+        });
+      case 'removeRepo':
+        return act(`Removing ${c.ref}`, async (conn) => {
+          await conn.call('repos.remove', { id: c.repoId, purge: false });
+          return `Stopped watching ${c.ref}.`;
+        });
+    }
+  };
+
+  const submitPrompt = (prompt: PromptKind, value: string) => {
+    dispatch({ type: 'mode', mode: { type: 'normal' } });
+    if (prompt === 'filter') return dispatch({ type: 'setFilter', filter: value });
+    if (!value.trim()) return;
+    if (prompt === 'addRepo') {
+      const m = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(value.trim());
+      if (!m) return toast('Enter a repo as owner/name.', 'error');
+      return act(`Adding ${m[1]}/${m[2]}`, async (c) => {
+        await c.call('repos.add', { owner: m[1], name: m[2] });
+        return `Watching ${m[1]}/${m[2]}. The first poll imports open items into the backlog.`;
+      });
+    }
+    const i = selected;
+    if (!i) return;
+    return act(`Refining the plan for ${itemRef(i)}`, async (c) => {
+      const r = await c.call<{ cached: boolean; costUsd: number }>('analyze.refine', {
+        itemId: i.id,
+        message: value.trim(),
+      });
+      return `Plan refined (${cost(r)}).`;
+    });
+  };
+
+  const editDraft = async () => {
+    const d = needDetail();
+    if (!d) return;
+    const draft = postableDraft(d) ?? prDraft(d);
+    if (!draft) return toast('No draft for this item. Press p to plan first.');
+    let body = draft.body;
+    try {
+      // Hand the terminal to the editor, then redraw.
+      await suspendTerminal(async () => {
+        body = await props.edit(draft.body, `draft-${draft.id}.md`);
+      });
+    } catch (err) {
+      return toast(describeError(err), 'error');
+    }
+    if (body === draft.body) return toast('No changes.');
+    if (!body.trim())
+      return toast('The draft is empty; nothing saved. Press d to discard it instead.', 'error');
+    await act('Saving the draft', async (c) => {
+      await c.call('drafts.update', { id: draft.id, body });
+      return `Saved draft #${draft.id}. It stays on your machine until you post it.`;
+    });
+  };
+
+  const onNormalKey = (input: string, key: Key) => {
+    const max = ui.pane === 'repos' ? repos.length : rows.length;
+    if (input === 'q' || (key.ctrl && input === 'c')) return exit();
+    if (key.upArrow || input === 'k')
+      return dispatch({ type: 'move', delta: -1, max: ui.pane === 'detail' ? maxScroll : max });
+    if (key.downArrow || input === 'j')
+      return dispatch({ type: 'move', delta: 1, max: ui.pane === 'detail' ? maxScroll : max });
+    if (key.pageUp)
+      return dispatch({ type: 'move', delta: -10, max: ui.pane === 'detail' ? maxScroll : max });
+    if (key.pageDown)
+      return dispatch({ type: 'move', delta: 10, max: ui.pane === 'detail' ? maxScroll : max });
+    if (key.home) return dispatch({ type: 'moveTo', index: 0, max });
+    if (key.end) return dispatch({ type: 'moveTo', index: max - 1, max });
+    if (key.leftArrow || input === 'h')
+      return dispatch({ type: 'cyclePane', delta: -1, panes: visiblePanes });
+    if (key.rightArrow || input === 'l')
+      return dispatch({ type: 'cyclePane', delta: 1, panes: visiblePanes });
+    if (key.tab) return dispatch({ type: 'toggleKind' });
+    if (input === '1' || input === '2') return dispatch({ type: 'setKind', kind: KINDS[Number(input) - 1]! });
+    if (key.escape) {
+      if (ui.pane === 'detail') return dispatch({ type: 'focus', pane: 'items' });
+      if (ui.filter) return dispatch({ type: 'setFilter', filter: '' });
+      return;
+    }
+    if (key.return) {
+      if (ui.pane === 'repos') return dispatch({ type: 'focus', pane: 'items' });
+      if (row?.type === 'group') return dispatch({ type: 'toggleGroup', group: row.group });
+      if (row?.type === 'item') return dispatch({ type: 'focus', pane: 'detail' });
+      return;
+    }
+    if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
+    if (input === '/')
+      return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: ui.filter } });
+    if (input === 'n')
+      return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'addRepo', value: '' } });
+    if (input === 'c') {
+      return void act('Loading spend', async (c) => {
+        const r = await c.call<{
+          today: number;
+          last7Days: number;
+          budget: { spentUsd: number; limitUsd: number };
+        }>('cost.summary');
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'view',
+            title: 'Claude spend',
+            lines: [
+              `Today         ${usd(r.today)} of ${usd(r.budget.limitUsd)} daily budget`,
+              `Last 7 days   ${usd(r.last7Days)}`,
+              '',
+              'Cached analyses cost $0: openCODE only calls Claude again when an item changes.',
+              'Change the budget with `opencode config set budget.dailyUsd <usd>`.',
+            ],
+          },
+        });
+      });
+    }
+
+    // Repo actions apply to the selected repo.
+    if (input === 'u' && repo) {
+      return void act(`Polling ${repo.owner}/${repo.name}`, async (c) => {
+        const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
+          id: repo.id,
+        });
+        return r.status === 'not-modified'
+          ? `${repo.owner}/${repo.name}: no changes on GitHub.`
+          : `${repo.owner}/${repo.name}: ${r.imported} new or updated, ${r.queued} queued for triage.`;
+      });
+    }
+    if (input === ' ' && repo) {
+      const paused = !repo.settings.paused;
+      return void act(paused ? 'Pausing' : 'Resuming', async (c) => {
+        await c.call('repos.update', { id: repo.id, patch: { settings: { paused: paused ? true : null } } });
+        return `${paused ? 'Paused' : 'Resumed'} ${repo.owner}/${repo.name}.`;
+      });
+    }
+    if (input === 'R' && repo) {
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: { type: 'removeRepo', repoId: repo.id, ref: `${repo.owner}/${repo.name}` },
+        },
+      });
+    }
+
+    // Item actions apply to the selected item.
+    if (input === 'g') {
+      const i = needItem();
+      if (!i?.htmlUrl) return;
+      return void props.openUrl(i.htmlUrl).catch((err: unknown) => toast(describeError(err), 'error'));
+    }
+    if (input === 't') {
+      const i = needItem();
+      if (!i) return;
+      return void act(`Triaging ${itemRef(i)}`, async (c) => {
+        const r = await c.call<{ output: TriageSummary; cached: boolean; costUsd: number }>(
+          'analyze.triage',
+          {
+            itemId: i.id,
+          },
+        );
+        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).`;
+      });
+    }
+    if (input === 'p' || input === 'P') {
+      const i = needItem();
+      if (!i) return;
+      const tier = input === 'P' ? 'deep' : 'plan';
+      return void act(
+        `Planning ${itemRef(i)}${tier === 'deep' ? ' with the deep model' : ''} (this can take a few minutes)`,
+        async (c) => {
+          const r = await c.call<{ cached: boolean; costUsd: number; drafts: unknown[] }>('analyze.plan', {
+            itemId: i.id,
+            tier,
+          });
+          return `Plan ready (${cost(r)}).${r.drafts.length ? ' A draft reply is waiting for your review; nothing is posted until you approve it.' : ''}`;
+        },
+      );
+    }
+    if (input === 'r') {
+      if (!needItem()) return;
+      return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'refine', value: '' } });
+    }
+    if (input === 'e') return void editDraft();
+    if (input === 'a') {
+      const d = needDetail();
+      if (!d) return;
+      const draft = postableDraft(d);
+      if (!draft) return toast('No draft to post. Press p to plan first.');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'post',
+            draftId: draft.id,
+            ref: itemRef(d.item),
+            what: draft.type === 'review' ? 'review' : 'comment',
+            body: draft.body,
+            force: false,
+          },
+        },
+      });
+    }
+    if (input === 'd') {
+      const d = needDetail();
+      if (!d) return;
+      const draft = postableDraft(d) ?? prDraft(d);
+      if (!draft) return toast('No draft to discard.');
+      return dispatch({
+        type: 'mode',
+        mode: { type: 'confirm', confirm: { type: 'discardDraft', draftId: draft.id, ref: itemRef(d.item) } },
+      });
+    }
+    if (input === 'i') {
+      const d = needDetail();
+      if (!d || !repo) return;
+      if (!workable(d)) return toast('Only open issues can be implemented.');
+      const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+      if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'implement',
+            itemId: d.item.id,
+            ref: itemRef(d.item),
+            branch: `opencode/${d.item.kind}-${d.item.number}`,
+            repo: `${repo.owner}/${repo.name}`,
+            restart: Boolean(d.impl),
+          },
+        },
+      });
+    }
+    if (input === 'v') {
+      const d = needDetail();
+      if (!d) return;
+      if (!d.impl) return toast('Nothing implemented yet (i).');
+      return void act('Loading the diff', async (c) => {
+        const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'view',
+            title: `Changes on ${line1(d.impl!.branch)}`,
+            lines: (diff.trimEnd() ? showDeceptiveChars(diff.trimEnd()) : '(no changes)').split('\n'),
+          },
+        });
+      });
+    }
+    if (input === 'o') {
+      const d = needDetail();
+      if (!d) return;
+      if (!d.impl?.commitSha) return toast('Nothing to open yet: implement the plan first (i).');
+      const draft = prDraft(d);
+      if (!draft) return toast('No pull request description; re-run the implementation.', 'error');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'openPr',
+            itemId: d.item.id,
+            ref: itemRef(d.item),
+            branch: d.impl.branch,
+            body: draft.body,
+          },
+        },
+      });
+    }
+    const patches: Record<string, [object, string]> = {
+      s: [{ starred: !selected?.starred }, selected?.starred ? 'Unstarred' : 'Starred'],
+      x: [{ status: 'ignored' }, 'Ignored'],
+      D: [{ status: 'done' }, 'Marked done'],
+    };
+    const patch = patches[input];
+    if (patch) {
+      const i = needItem();
+      if (!i) return;
+      return void act('Updating', async (c) => {
+        await c.call('items.update', { id: i.id, patch: patch[0] });
+        return `${patch[1]} ${itemRef(i)}.`;
+      });
+    }
+  };
+
+  useInput((input, key) => {
+    const m = ui.mode;
+    if (m.type === 'prompt') {
+      if (key.escape) return dispatch({ type: 'mode', mode: { type: 'normal' } });
+      if (key.return) return submitPrompt(m.prompt, m.value);
+      if (key.backspace || key.delete) return dispatch({ type: 'promptInput', value: m.value.slice(0, -1) });
+      if (key.ctrl && input === 'u') return dispatch({ type: 'promptInput', value: '' });
+      if (input && !key.ctrl && !key.meta)
+        return dispatch({ type: 'promptInput', value: m.value + input.replace(/[\r\n]/g, ' ') });
+      return;
+    }
+    if (m.type === 'confirm') {
+      if (key.upArrow || input === 'k') return dispatch({ type: 'scroll', delta: -1, max: maxConfirmScroll });
+      if (key.downArrow || input === 'j')
+        return dispatch({ type: 'scroll', delta: 1, max: maxConfirmScroll });
+      if (key.pageUp) return dispatch({ type: 'scroll', delta: -confirmRows, max: maxConfirmScroll });
+      if (key.pageDown || input === ' ')
+        return dispatch({ type: 'scroll', delta: confirmRows, max: maxConfirmScroll });
+      // Approve only after every line of the text has been on screen.
+      const seenAll = ui.scroll >= maxConfirmScroll;
+      if (input === 'y' && seenAll) return void runConfirm(m.confirm);
+      if (input === 'D' && seenAll && m.confirm.type === 'openPr') return void runConfirm(m.confirm, 'draft');
+      if (input === 'n' || key.escape || input === 'q')
+        return dispatch({ type: 'mode', mode: { type: 'normal' } });
+      return;
+    }
+    if (m.type === 'help' || m.type === 'view') {
+      if (key.escape || input === 'q' || input === '?')
+        return dispatch({ type: 'mode', mode: { type: 'normal' } });
+      if (m.type === 'view') {
+        if (key.upArrow || input === 'k') dispatch({ type: 'scroll', delta: -1, max: maxScroll });
+        if (key.downArrow || input === 'j') dispatch({ type: 'scroll', delta: 1, max: maxScroll });
+        if (key.pageUp) dispatch({ type: 'scroll', delta: -innerHeight, max: maxScroll });
+        if (key.pageDown || input === ' ') dispatch({ type: 'scroll', delta: innerHeight, max: maxScroll });
+      }
+      return;
+    }
+    onNormalKey(input, key);
+  });
+
+  // ------------------------------------------------------------ render
+
+  const status = overview?.status;
+  const header = (
+    <Box width={columns} justifyContent="space-between">
+      <Text>
+        <Text bold>openCODE</Text>
+        <Text dimColor> {props.version} </Text>
+        {connState === 'connected' ? (
+          <Text color="green">● connected</Text>
+        ) : connState === 'connecting' ? (
+          <Text color="yellow">● connecting…</Text>
+        ) : (
+          <Text color="red">● daemon offline, retrying{connError ? `: ${connError}` : ''}</Text>
+        )}
+      </Text>
+      {status && (
+        <Text dimColor>
+          queue {status.queue.running} running, {status.queue.pending} waiting · today{' '}
+          {usd(status.budget.spentUsd)} of {usd(status.budget.limitUsd)}
+        </Text>
+      )}
+    </Box>
+  );
+
+  const footer = (
+    <Box flexDirection="column" width={columns}>
+      <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, ui.busy)}>
+        {ui.busy ? `⋯ ${ui.busy}…` : ui.toast ? ui.toast.text : ' '}
+      </Text>
+      <Text dimColor wrap="truncate-end">
+        {ui.pane === 'repos'
+          ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
+          : ui.pane === 'detail'
+            ? '↑↓ scroll  esc back  t triage  p plan  r refine  e edit  a post  i implement  o PR  g GitHub  ? help'
+            : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
+      </Text>
+    </Box>
+  );
+
+  let body: React.ReactNode;
+  if (ui.mode.type === 'help') {
+    body = (
+      <Pane title="Keys" width={columns} height={bodyHeight} focused>
+        {HELP.slice(0, innerHeight).map(([k, v]) => (
+          <Text key={k} wrap="truncate-end">
+            <Text color="cyan">{k.padEnd(12)}</Text>
+            {v}
+          </Text>
+        ))}
+      </Pane>
+    );
+  } else if (ui.mode.type === 'view') {
+    body = (
+      <Pane title={`${ui.mode.title}   (esc to close)`} width={columns} height={bodyHeight} focused>
+        {viewLines.slice(ui.scroll, ui.scroll + innerHeight).map((l, i) => (
+          <Text key={i} wrap="truncate-end" {...diffStyle(l.text)}>
+            {l.text || ' '}
+          </Text>
+        ))}
+      </Pane>
+    );
+  } else if (ui.mode.type === 'confirm') {
+    body = (
+      <ConfirmView
+        {...confirm!}
+        lines={confirmLines}
+        scroll={ui.scroll}
+        bodyRows={confirmRows}
+        width={columns}
+        height={bodyHeight}
+      />
+    );
+  } else {
+    const repoPane = (
+      <Pane
+        title="Repos"
+        width={wide ? REPO_PANE : columns}
+        height={bodyHeight}
+        focused={ui.pane === 'repos'}
+      >
+        {repos.length === 0 ? (
+          <Text dimColor>{overview ? 'No repos yet.\nPress n to watch one.' : 'Loading…'}</Text>
+        ) : (
+          window(repos, ui.repoIndex, innerHeight).map(({ value: r, index }) => {
+            const c = overview?.counts[r.id];
+            const sel = index === ui.repoIndex;
+            return (
+              <Box key={r.id} justifyContent="space-between">
+                <Text wrap="truncate-end" inverse={sel && ui.pane === 'repos'} bold={sel}>
+                  {r.settings.paused ? '⏸ ' : '  '}
+                  {r.owner}/{r.name}
+                </Text>
+                {c?.unseen ? <Text color="yellow"> {c.unseen} new</Text> : null}
+              </Box>
+            );
+          })
+        )}
+      </Pane>
+    );
+    const counts = repo ? overview?.counts[repo.id]?.byKind : undefined;
+    const tabs = (
+      <Text>
+        {KINDS.map((k, n) => (
+          <Text key={k} bold={k === ui.kind} underline={k === ui.kind} dimColor={k !== ui.kind}>
+            {n ? '   ' : ''}
+            {KIND_LABEL[k]} {counts?.[k]?.open ?? ''}
+          </Text>
+        ))}
+        {ui.filter ? <Text color="yellow"> filter: {ui.filter}</Text> : null}
+      </Text>
+    );
+    const itemPane = (
+      <Pane
+        title={repo ? `${repo.owner}/${repo.name}` : 'Items'}
+        width={itemsWidth}
+        height={bodyHeight}
+        focused={ui.pane === 'items'}
+      >
+        {tabs}
+        {window(rows, ui.rowIndex, innerHeight - 1).map(({ value: r, index }) => (
+          <RowView
+            key={index}
+            row={r}
+            selected={index === ui.rowIndex}
+            focused={ui.pane === 'items'}
+            triage={r.type === 'item' ? triage[r.item.id] : undefined}
+            width={itemsWidth - 4}
+          />
+        ))}
+      </Pane>
+    );
+    const detailPane = (
+      <Pane
+        title={selected ? itemRef(selected) : 'Details'}
+        width={detailWidth}
+        height={bodyHeight}
+        focused={ui.pane === 'detail'}
+      >
+        {lines.slice(ui.scroll, ui.scroll + innerHeight).map((l, i) => (
+          <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
+            {l.text || ' '}
+          </Text>
+        ))}
+      </Pane>
+    );
+    body = wide ? (
+      <Box>
+        {repoPane}
+        {itemPane}
+        {detailPane}
+      </Box>
+    ) : ui.pane === 'repos' ? (
+      repoPane
+    ) : ui.pane === 'detail' ? (
+      detailPane
+    ) : (
+      itemPane
+    );
+  }
+
+  return (
+    <Box flexDirection="column" width={columns} height={termRows}>
+      {header}
+      {body}
+      {ui.mode.type === 'prompt' ? (
+        <Box flexDirection="column" width={columns}>
+          <Text wrap="truncate-end">
+            <Text bold color="cyan">
+              {PROMPT[ui.mode.prompt].title}:{' '}
+            </Text>
+            {ui.mode.value}
+            <Text inverse> </Text>
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            {PROMPT[ui.mode.prompt].hint} · enter to apply · esc to cancel
+          </Text>
+        </Box>
+      ) : (
+        footer
+      )}
+    </Box>
+  );
+}
+
+/** The slice of a list that fits `height` rows, keeping `index` in view. */
+export function window<T>(list: T[], index: number, height: number): { value: T; index: number }[] {
+  const h = Math.max(1, height);
+  const start = Math.max(0, Math.min(index - Math.floor(h / 2), list.length - h));
+  return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
+}
+
+function toastStyle(tone: string | undefined, busy: string | null) {
+  if (busy) return { color: 'cyan' };
+  return tone === 'error' ? { color: 'red' } : tone === 'success' ? { color: 'green' } : {};
+}
+
+function diffStyle(text: string) {
+  if (text.startsWith('+++') || text.startsWith('---')) return { bold: true };
+  if (text.startsWith('+')) return { color: 'green' };
+  if (text.startsWith('-')) return { color: 'red' };
+  if (text.startsWith('@@')) return { color: 'cyan' };
+  return {};
+}
+
+function Pane(props: {
+  title: string;
+  width: number;
+  height: number;
+  focused: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Box
+      flexDirection="column"
+      width={props.width}
+      height={props.height}
+      borderStyle="round"
+      borderColor={props.focused ? 'cyan' : 'gray'}
+      paddingX={1}
+      overflow="hidden"
+    >
+      <Text bold color={props.focused ? 'cyan' : undefined} wrap="truncate-end">
+        {props.title}
+      </Text>
+      {props.children}
+    </Box>
+  );
+}
+
+function RowView(props: {
+  row: Row;
+  selected: boolean;
+  focused: boolean;
+  triage?: TriageSummary;
+  width: number;
+}) {
+  const { row, selected, focused } = props;
+  if (row.type === 'empty') return <Text dimColor> {row.text}</Text>;
+  if (row.type === 'group') {
+    return (
+      <Text inverse={selected && focused} bold={selected} dimColor={!selected}>
+        {row.open ? '▾' : '▸'} {GROUP_LABEL[row.group]}
+        {row.count !== undefined ? ` (${row.count})` : ''}
+      </Text>
+    );
+  }
+  const i = row.item;
+  const irrelevant = props.triage?.relevant === false;
+  const unseen = isUnseen(i);
+  // Labels get at most a third of the row, so titles stay readable.
+  const room = Math.max(8, Math.floor(props.width / 3));
+  const labels = i.labels.map(line1).join(', ');
+  const right = [labels.length > room ? `${labels.slice(0, room - 1)}…` : labels, shortAge(i.ghUpdatedAt)]
+    .filter(Boolean)
+    .join('  ');
+  return (
+    <Box width={props.width}>
+      <Text color="yellow">{unseen ? '●' : ' '}</Text>
+      <Text color="yellow">{i.starred ? '★' : ' '}</Text>
+      <Box flexGrow={1} flexShrink={1} marginLeft={1}>
+        <Text
+          wrap="truncate-end"
+          inverse={selected && focused}
+          bold={selected || unseen}
+          dimColor={irrelevant && !selected}
+          color={selected ? undefined : STATUS_COLOR[i.status]}
+        >
+          #{i.number} {line1(i.title)}
+        </Text>
+      </Box>
+      {right ? (
+        <Box flexShrink={0} marginLeft={1}>
+          <Text dimColor>{right}</Text>
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
+
+const GROUP_LABEL: Record<GroupKey, string> = { backlog: 'Backlog', closed: 'Done & ignored' };
+
+/** Title, body and keys of a confirmation dialog. */
+export function confirmContent(c: Confirm): { title: string; lines: string[]; keys: string } {
+  switch (c.type) {
+    case 'post':
+      return {
+        title: `Post this ${c.what} publicly to ${c.ref} on GitHub?`,
+        // The full text, with control characters made visible: approve exactly what is posted.
+        lines: showDeceptiveChars(c.body).split('\n'),
+        keys: 'y  post it      n  cancel',
+      };
+    case 'discardDraft':
+      return {
+        title: `Discard draft #${c.draftId} for ${c.ref}?`,
+        lines: ['Nothing has been posted. The draft is kept in the history as discarded.'],
+        keys: 'y  discard      n  cancel',
+      };
+    case 'implement':
+      return {
+        title: `${c.restart ? 'Start over: implement' : 'Implement'} the approved plan for ${c.ref}?`,
+        lines: [
+          `Claude will edit files and run commands (including ${c.repo}'s own build and test scripts) in a separate git worktree on your machine, then commit the result locally on ${c.branch}. Nothing is pushed or posted.`,
+          ...(c.restart ? ['', 'The existing implementation on this branch is replaced.'] : []),
+        ],
+        keys: 'y  implement      n  cancel',
+      };
+    case 'openPr':
+      return {
+        title: `Push ${c.branch} (to your fork, created if needed) and open this pull request on ${c.ref.split('#')[0]}?`,
+        lines: showDeceptiveChars(c.body).split('\n'),
+        keys: 'y  open the pull request      D  open it as a draft PR      n  cancel',
+      };
+    case 'removeRepo':
+      return {
+        title: `Stop watching ${c.ref}?`,
+        lines: [
+          'This deletes its items, plans, drafts and notes from openCODE on this machine. Nothing on GitHub changes.',
+        ],
+        keys: 'y  remove      n  cancel',
+      };
+  }
+}
+
+function ConfirmView(props: {
+  title: string;
+  lines: Line[];
+  keys: string;
+  scroll: number;
+  bodyRows: number;
+  width: number;
+  height: number;
+}) {
+  const more = props.lines.length - props.scroll - props.bodyRows;
+  return (
+    <Box
+      flexDirection="column"
+      width={props.width}
+      height={props.height}
+      borderStyle="double"
+      borderColor="yellow"
+      paddingX={1}
+    >
+      <Text bold color="yellow" wrap="truncate-end">
+        {props.title}
+      </Text>
+      <Text> </Text>
+      {props.lines.slice(props.scroll, props.scroll + props.bodyRows).map((l, i) => (
+        <Text key={i} wrap="truncate-end">
+          {l.text || ' '}
+        </Text>
+      ))}
+      <Box flexGrow={1} />
+      {more > 0 ? (
+        <Text color="yellow">
+          ↓ {more} more line{more === 1 ? '' : 's'}: scroll to the end to confirm
+        </Text>
+      ) : (
+        <Text bold>{props.keys}</Text>
+      )}
+    </Box>
+  );
+}

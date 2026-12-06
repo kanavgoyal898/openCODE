@@ -15,7 +15,7 @@ openCODE is a local tool for open-source contributors and maintainers. You tell 
 
 Nothing is posted to GitHub and no code is written until you approve it. When you do approve, openCODE can post your edited draft, implement the approved plan in an isolated git worktree, and open the pull request for you.
 
-You use it from **VS Code** (a sidebar, editable plans and drafts, notifications) or from the **`opencode` CLI**. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping.
+You use it from the **terminal dashboard** (`opencode`: a full-screen, live view of every issue and PR with its plan and drafts), the one-shot **`opencode` commands**, or **VS Code**. All of them talk to a small **local daemon** that does the polling, analysis and bookkeeping.
 
 > **Status: 1.0.** It isn't published to npm or the VS Code Marketplace yet; install it from a checkout ([Install](#install)).
 
@@ -25,6 +25,7 @@ You use it from **VS Code** (a sidebar, editable plans and drafts, notifications
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
 - [Install](#install)
+- [Using the dashboard](#using-the-dashboard)
 - [Using the CLI](#using-the-cli)
 - [Using the VS Code extension](#using-the-vs-code-extension)
 - [Configuration](#configuration)
@@ -131,9 +132,51 @@ Then add a repository with `opencode add owner/name`, or use the **+** button in
 - **Upgrading:** `git pull && npm ci && npm run package`, reinstall the `.vsix`, then `opencode daemon restart`. With the service installed, `daemon start` and `daemon restart` go through launchd/systemd, so the daemon stays supervised.
 - **Data** lives in `~/.opencode`. To move it, set `OPENCODE_HOME`, and set the extension's `opencode.home` to match.
 
+## Using the dashboard
+
+Run `opencode` (or `opencode dashboard`) in a terminal. It starts the daemon if needed and opens a full-screen view that updates live as items arrive and analyses finish:
+
+```text
+openCODE 1.3.0 ● connected                              queue 0 running, 1 waiting · today $0.42 of $5.00
+╭ Repos ─────────────╮╭ facebook/react ─────────────────────────╮╭ facebook/react#123 ───────────────────╮
+│   facebook/react 2 ││ Issues 41   Pull requests 2             ││ Crash when the config is empty        │
+│   octo/lib         ││ ●★ #123 Crash when the c…  bug  2h      ││ facebook/react#123 · issue · open ·   │
+│ ⏸ old/repo         ││    #98 Question about the…      3d      ││ [bug] [good first issue]              │
+│                    ││ ▸ Backlog (37)                          ││ Triage · haiku · $0.0012              │
+│                    ││ ▸ Done & ignored (12)                   ││ relevant · bug · easy                 │
+│                    ││                                         ││ Plan · sonnet · $0.08 · 1h ago        │
+│                    ││                                         ││ Comment draft #7 · only on your mach… │
+╰────────────────────╯╰─────────────────────────────────────────╯╰───────────────────────────────────────╯
+Plan ready ($0.08). A draft reply is waiting for your review; nothing is posted until you approve it.
+↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit
+```
+
+- **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
+- **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
+- **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing and opening a pull request ask first too.
+- **e** opens the draft in `$EDITOR`; your text is what gets posted. **/** filters the list with the same syntax as before: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name`, `status:analyzed`.
+- If the daemon stops, the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
+
+| Keys          | Action                                                    |
+| ------------- | --------------------------------------------------------- |
+| `↑ ↓` `j k`   | move; scroll the details                                  |
+| `← →` `h l`   | switch pane                                               |
+| `tab` `1` `2` | Issues / Pull requests                                    |
+| `enter` `esc` | open an item or expand a group; go back                   |
+| `t`           | triage (cheap model)                                      |
+| `p` `P`       | plan; plan with the deep model                            |
+| `r`           | refine the plan with your instructions                    |
+| `e` `a` `d`   | edit, review and post, or discard the draft               |
+| `i` `v` `o`   | implement in a local worktree, view the diff, open the PR |
+| `g`           | open on GitHub                                            |
+| `s` `x` `D`   | star, ignore, mark done                                   |
+| `n` `R`       | watch a repo, remove the selected repo                    |
+| `space` `u`   | pause or resume the repo, poll it now                     |
+| `c` `?` `q`   | spend and budget, help, quit                              |
+
 ## Using the CLI
 
-The CLI talks to a background daemon. The daemon starts automatically the first time you need it, and all data lives in `~/.opencode` (override with `OPENCODE_HOME`).
+For scripts and quick lookups, every dashboard action is also a one-shot command. The CLI talks to a background daemon. The daemon starts automatically the first time you need it, and all data lives in `~/.opencode` (override with `OPENCODE_HOME`).
 
 ```bash
 opencode add facebook/react            # watch a repo; already-open items go to the backlog

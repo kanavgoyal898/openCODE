@@ -1,0 +1,200 @@
+/**
+ * The detail pane as plain lines with a tone each, wrapped to the pane's width. Text from GitHub
+ * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
+ * they can't restyle or overwrite the screen.
+ */
+import { TriageOutputSchema } from '@opencode/core';
+import { showDeceptiveChars } from '@opencode/core/rpc';
+import { ago, usd, width } from '../format.js';
+import type { Detail, WireDraft } from './data.js';
+
+export type LineTone =
+  'title' | 'heading' | 'dim' | 'accent' | 'success' | 'warn' | 'danger' | 'code' | 'label';
+export interface Line {
+  text: string;
+  tone?: LineTone;
+}
+
+export const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
+export const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** Word-wrap one line of plain text to `cols` terminal columns (long words are split). */
+export function wrap(text: string, cols: number): string[] {
+  if (cols < 4 || width(text) <= cols) return [text];
+  const indent = /^\s*/.exec(text)![0];
+  const out: string[] = [];
+  let cur = indent;
+  const push = () => {
+    out.push(cur.trimEnd());
+    cur = indent;
+  };
+  for (const word of text.slice(indent.length).split(/(\s+)/)) {
+    if (!word) continue;
+    if (width(cur + word) <= cols) {
+      cur += word;
+      continue;
+    }
+    if (/^\s+$/.test(word)) {
+      push();
+      continue;
+    }
+    if (cur.trim()) push();
+    for (const { segment } of segmenter.segment(word)) {
+      if (width(cur + segment) > cols && cur.trim()) push();
+      cur += segment;
+    }
+  }
+  if (cur.trim()) out.push(cur.trimEnd());
+  return out.length ? out : [''];
+}
+
+export const wrapLines = (lines: Line[], cols: number): Line[] =>
+  lines.flatMap((l) => wrap(l.text, cols).map((text) => ({ text, ...(l.tone ? { tone: l.tone } : {}) })));
+
+const DRAFT_LABEL: Record<string, string> = {
+  comment: 'Comment',
+  review: 'Review',
+  pr: 'Pull request description',
+};
+
+/** The comment or review the `a` key would post (PR descriptions are used by `o` instead). */
+export const postableDraft = (d: Detail): WireDraft | undefined =>
+  d.drafts.find((x) => x.status === 'draft' && x.type !== 'pr');
+export const prDraft = (d: Detail): WireDraft | undefined =>
+  d.drafts.find((x) => x.status === 'draft' && x.type === 'pr');
+
+/** Same preconditions as the implement pipeline, so the hints never offer an action that fails. */
+export const workable = (d: Detail) =>
+  d.item.kind === 'issue' &&
+  d.item.state === 'open' &&
+  d.item.status !== 'done' &&
+  d.item.status !== 'ignored';
+
+export function detailLines(d: Detail, now = Date.now()): Line[] {
+  const { item, repo } = d;
+  const L: Line[] = [];
+  const blank = () => L.push({ text: '' });
+  const section = (title: string, meta = '') => {
+    blank();
+    L.push({ text: meta ? `${title}  ·  ${meta}` : title, tone: 'heading' });
+  };
+
+  L.push({ text: line1(item.title), tone: 'title' });
+  L.push({
+    text: [
+      `${repo.owner}/${repo.name}#${item.number}`,
+      item.kind === 'pr' ? 'pull request' : 'issue',
+      item.state,
+      item.status,
+      item.starred ? '★ starred' : '',
+      item.author ? `by ${line1(item.author)}` : '',
+      item.ghUpdatedAt ? `updated ${ago(item.ghUpdatedAt, now)}` : '',
+    ]
+      .filter(Boolean)
+      .join('  ·  '),
+    tone: 'dim',
+  });
+  if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
+
+  const triage = d.analyses.find((a) => a.stage === 'triage');
+  const parsed = triage ? TriageOutputSchema.partial().safeParse(triage.output) : undefined;
+  if (triage && parsed?.success) {
+    const t = parsed.data;
+    section('Triage', [triage.model, usd(triage.costUsd)].join('  ·  '));
+    L.push({
+      text: [t.relevant === false ? 'not relevant' : 'relevant', t.category, t.difficulty]
+        .filter(Boolean)
+        .map((x) => line1(String(x)))
+        .join('  ·  '),
+      tone: t.relevant === false ? 'dim' : 'accent',
+    });
+    if (t.summary) L.push({ text: line1(t.summary) });
+    if (t.reason) L.push({ text: line1(t.reason), tone: 'dim' });
+  } else if (item.status === 'backlog' || item.status === 'new') {
+    section('Triage');
+    L.push({ text: 'Not triaged yet. Press t to triage with the cheap model.', tone: 'dim' });
+  }
+
+  const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+  if (plan) {
+    section(
+      'Plan',
+      [plan.model, usd(plan.costUsd), ago(plan.createdAt, now), plan.userEdited ? 'edited by you' : '']
+        .filter(Boolean)
+        .join('  ·  '),
+    );
+    let fence = false;
+    for (const raw of clean((plan.outputMd ?? '').trim()).split('\n')) {
+      if (/^\s*(```|~~~)/.test(raw)) {
+        fence = !fence;
+        continue;
+      }
+      const h = /^#{1,6}\s+(.*)$/.exec(raw);
+      if (fence) L.push({ text: `  ${raw}`, tone: 'code' });
+      else if (h) L.push({ text: h[1]!, tone: 'heading' });
+      // Emphasis markers are noise in a terminal: **bold** and _italic_ become plain text.
+      else
+        L.push({
+          text: raw.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|\s)_([^_]+)_(?=$|[\s.,;:])/g, '$1$2'),
+        });
+    }
+  } else {
+    section('Plan');
+    L.push({ text: 'No plan yet. Press p to plan (P uses the deep model).', tone: 'dim' });
+  }
+
+  if (d.impl) {
+    const tests =
+      d.impl.tests?.passed === true
+        ? 'tests passed'
+        : d.impl.tests?.passed === false
+          ? 'tests failed'
+          : 'tests not run';
+    section('Implementation', line1(d.impl.branch));
+    L.push({
+      text: `${d.impl.commitSha ? `commit ${d.impl.commitSha.slice(0, 7)}` : 'nothing committed'}  ·  ${tests}`,
+      tone: d.impl.tests?.passed === false ? 'danger' : d.impl.commitSha ? 'success' : 'warn',
+    });
+    if (d.impl.summary) L.push({ text: line1(d.impl.summary) });
+    L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
+  }
+
+  const open = d.drafts.filter((x) => x.status === 'draft');
+  for (const x of open) {
+    section(
+      `${DRAFT_LABEL[x.type] ?? x.type} draft #${x.id}`,
+      ['only on your machine', x.userEdited ? 'edited by you' : ''].filter(Boolean).join('  ·  '),
+    );
+    for (const raw of clean(x.body.trim()).split('\n')) L.push({ text: raw });
+  }
+  const closed = d.drafts.length - open.length;
+  if (closed)
+    L.push({ text: `${closed} earlier draft${closed === 1 ? '' : 's'} posted or discarded`, tone: 'dim' });
+
+  if (d.notes.length) {
+    section('Notes');
+    for (const n of d.notes) L.push({ text: `• ${line1(n.body)}` });
+  }
+
+  const next = nextSteps(d);
+  if (next.length) {
+    section('Next');
+    for (const n of next) L.push({ text: n, tone: 'accent' });
+  }
+  return L;
+}
+
+/** Key hints for what makes sense next, mirroring `opencode show`'s "Next" section. */
+export function nextSteps(d: Detail): string[] {
+  const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+  const next: string[] = [];
+  if (!plan) return ['p  plan this item'];
+  if (postableDraft(d)) next.push('a  review and post the draft    e  edit it    d  discard it');
+  if (!d.impl && workable(d) && plan.outputMd?.trim()) next.push('i  implement the plan in a local worktree');
+  if (d.impl?.commitSha && workable(d)) next.push('o  push and open the pull request');
+  if (d.impl) next.push('v  view the changes');
+  next.push('r  refine the plan');
+  return next;
+}

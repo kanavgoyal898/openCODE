@@ -57,6 +57,8 @@ export interface CliOptions {
   control?: DaemonControl;
   /** Injected for tests (default: this machine, real launchctl/systemctl). */
   serviceHost?: ServiceHost;
+  /** Injected for tests (default: the Ink dashboard, loaded on first use). */
+  dashboard?: (control: DaemonControl) => Promise<void>;
 }
 
 const execFileAsync = promisify(execFile);
@@ -359,6 +361,20 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .configureOutput({ writeOut: (t) => io.out(t.trimEnd()), writeErr: (t) => io.err(t.trimEnd()) })
     .exitOverride()
     .showHelpAfterError();
+
+  program
+    .command('dashboard')
+    .alias('ui')
+    .description(
+      'full-screen dashboard: browse items, read plans, review and post drafts (also: `opencode` alone)',
+    )
+    .action(async () => {
+      if (!io.isTTY) throw new UsageError('The dashboard needs an interactive terminal.');
+      if (opts.dashboard) return opts.dashboard(control);
+      // Loaded on demand so the one-shot commands don't pay for React and Ink.
+      const { runDashboard } = await import('./dashboard/index.js');
+      await runDashboard({ control, version: opts.version, env: io.env });
+    });
 
   // status / daemon
   program
@@ -1216,6 +1232,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
 /** Run the CLI; returns the process exit code. */
 export async function runCli(argv: string[], io: Io, opts: CliOptions): Promise<number> {
   const { program, done } = buildProgram(io, opts);
+  // `opencode` alone opens the dashboard in a terminal, and prints help otherwise.
+  if (argv.length === 0) argv = [io.isTTY ? 'dashboard' : '--help'];
   try {
     await program.parseAsync(argv, { from: 'user' });
     return 0;

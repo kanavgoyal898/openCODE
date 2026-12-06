@@ -1,0 +1,252 @@
+import { EventEmitter } from 'node:events';
+import { render } from 'ink';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stripAnsi } from '../format.js';
+import { posted, startFakeDaemon, type FakeDaemon } from '../testing/fake-daemon.js';
+import { Dashboard, window } from './App.js';
+import type { Conn } from './data.js';
+
+// ---------------------------------------------------------------- a fake terminal
+
+/** Any terminal control sequence (cursor moves, erases), not just colours. */
+const CSI = new RegExp(`${String.fromCharCode(27)}\\[[^a-zA-Z]*[a-zA-Z]`, 'g');
+
+class FakeStdout extends EventEmitter {
+  constructor(
+    public columns: number,
+    public rows: number,
+  ) {
+    super();
+  }
+  isTTY = true;
+  frame = '';
+  /** The last full frame (control-only writes, like the clear before $EDITOR, are skipped). */
+  write = (s: string, done?: () => void) => {
+    if (stripAnsi(s).replace(CSI, '').trim()) this.frame = s;
+    done?.(); // Ink waits on the callback before redrawing after $EDITOR
+    return true;
+  };
+}
+class FakeStdin extends EventEmitter {
+  isTTY = true;
+  private data: string | null = null;
+  setEncoding() {}
+  setRawMode() {}
+  resume() {}
+  pause() {}
+  ref() {}
+  unref() {}
+  read = () => {
+    const d = this.data;
+    this.data = null;
+    return d;
+  };
+  press(s: string) {
+    this.data = s;
+    this.emit('readable');
+  }
+}
+
+const KEY = {
+  down: '\x1b[B',
+  up: '\x1b[A',
+  right: '\x1b[C',
+  left: '\x1b[D',
+  enter: '\r',
+  esc: '\x1b',
+  tab: '\t',
+  pageDown: '\x1b[6~',
+};
+
+let daemon: FakeDaemon;
+let conns: Conn[];
+beforeEach(async () => {
+  daemon = await startFakeDaemon();
+  conns = [];
+});
+afterEach(async () => {
+  for (const c of conns) c.close();
+  await daemon.stop();
+});
+
+function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promise<string> } = {}) {
+  const stdout = new FakeStdout(o.columns ?? 140, o.rows ?? 40);
+  const stdin = new FakeStdin();
+  const openUrl = vi.fn(async () => {});
+  const app = render(
+    <Dashboard
+      version="9.9.9"
+      connect={async () => {
+        const c = await daemon.control.connect();
+        conns.push(c);
+        return c;
+      }}
+      openUrl={openUrl}
+      edit={o.edit ?? (async (t) => t)}
+      seenAfterMs={20}
+      reconnectMs={20}
+    />,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  );
+  const screen = () => stripAnsi(stdout.frame);
+  /** Wait until the screen shows `text` (the daemon answers asynchronously). */
+  const waitFor = async (text: string | RegExp, ms = 3000) => {
+    const t0 = Date.now();
+    for (;;) {
+      const s = screen();
+      if (typeof text === 'string' ? s.includes(text) : text.test(s)) return s;
+      if (Date.now() - t0 > ms) throw new Error(`Timed out waiting for ${String(text)}. Screen:\n${s}`);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  const press = async (...keys: string[]) => {
+    for (const k of keys) {
+      stdin.press(k);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  return { app, screen, waitFor, press, openUrl, stdout };
+}
+
+/** Watch the fixture repo and wait for its first poll (2 issues and 1 PR land in the backlog). */
+async function addRepo() {
+  const c = await daemon.control.connect();
+  await c.call('repos.add', { owner: 'octo', name: 'repo' });
+  c.close();
+  await daemon.settle();
+}
+
+describe('dashboard (end-to-end over RPC)', () => {
+  it('starts empty, then shows a repo the user adds from the dashboard', async () => {
+    const ui = mount();
+    await ui.waitFor('● connected');
+    await ui.waitFor('Press n to watch one.');
+    await ui.press('n', ...'octo/repo', KEY.enter);
+    await ui.waitFor('Watching octo/repo');
+    await daemon.settle();
+    const s = await ui.waitFor(/Issues 2\s+Pull requests 1/);
+    expect(s).toContain('octo/repo');
+    expect(s).toContain('▸ Backlog (2)');
+    ui.app.unmount();
+  });
+
+  it('browses tabs and groups, shows details, and marks the item seen', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    // Row 0 is "Nothing needs a look", then Backlog: open it.
+    await ui.press(KEY.down, KEY.enter);
+    await ui.waitFor('▾ Backlog (2)');
+    await ui.press(KEY.down);
+    let s = await ui.waitFor('Docs typo');
+    expect(s).toContain('Crash on');
+    // The newest activity is first: #2 Docs typo.
+    s = await ui.waitFor('No plan yet. Press p to plan');
+    expect(s).toContain('octo/repo#2');
+
+    await ui.press(KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+
+    await ui.press(KEY.tab);
+    await ui.waitFor('▸ Backlog (1)');
+    await ui.press(KEY.down, KEY.enter, KEY.down);
+    await ui.waitFor('#3 Bump deps');
+    await ui.press('g');
+    await vi.waitFor(() => expect(ui.openUrl).toHaveBeenCalledWith('https://github.com/octo/repo/issues/3'));
+    ui.app.unmount();
+  });
+
+  it('plans, then posts the draft only after showing it and getting y', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    await ui.waitFor('Comment draft');
+    expect(ui.screen()).toContain('I can take this.');
+
+    posted.length = 0;
+    await ui.press('a');
+    const s = await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
+    expect(s).toContain('I can take this.');
+    expect(s).toContain('y  post it');
+    await ui.press('n');
+    await ui.waitFor('octo/repo#1');
+    expect(posted).toHaveLength(0); // cancelled: nothing posted
+
+    await ui.press('a');
+    await ui.waitFor('Post this comment publicly');
+    await ui.press('y');
+    await ui.waitFor('Posted to octo/repo#1');
+    expect(posted).toEqual([expect.objectContaining({ body: 'I can take this.', issue_number: 1 })]);
+    ui.app.unmount();
+  });
+
+  it('saves edits from $EDITOR and filters the list', async () => {
+    await addRepo();
+    const edit = vi.fn(async (t: string) => `${t}\nEdited.`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment draft');
+    await ui.press('e');
+    await ui.waitFor('Saved draft');
+    expect(edit).toHaveBeenCalledWith('I can take this.', expect.stringMatching(/^draft-\d+\.md$/));
+    // The draft sits below the plan: focus the detail pane and scroll down to it.
+    await ui.press(KEY.right, KEY.pageDown, KEY.pageDown);
+    await ui.waitFor('Edited.');
+    await ui.press(KEY.esc);
+
+    await ui.press('/', ...'label:bug', KEY.enter);
+    const s = await ui.waitFor('filter: label:bug');
+    expect(s).toContain('Crash on');
+    expect(s).not.toContain('Docs typo');
+    await ui.press(KEY.esc);
+    await ui.waitFor('▾ Backlog (1)'); // #1 left the backlog when it was planned
+    ui.app.unmount();
+  });
+
+  it('stacks panes on a narrow terminal and shows help', async () => {
+    await addRepo();
+    const ui = mount({ columns: 80, rows: 30 });
+    await ui.waitFor('▸ Backlog (2)');
+    expect(ui.screen()).not.toContain('Select an item');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.enter);
+    await ui.waitFor('No plan yet');
+    await ui.press(KEY.esc);
+    await ui.waitFor('▾ Backlog (2)');
+    await ui.press('?');
+    await ui.waitFor('review and post the draft (asks first)');
+    ui.app.unmount();
+  });
+
+  it('reconnects after the daemon connection drops', async () => {
+    const ui = mount();
+    await ui.waitFor('● connected');
+    conns[0]!.close();
+    await vi.waitFor(() => expect(conns.length).toBe(2));
+    await ui.waitFor('● connected');
+    ui.app.unmount();
+  });
+});
+
+describe('list window', () => {
+  it('keeps the selection in view', () => {
+    const list = Array.from({ length: 10 }, (_, i) => i);
+    expect(window(list, 0, 4).map((x) => x.value)).toEqual([0, 1, 2, 3]);
+    expect(window(list, 5, 4).map((x) => x.value)).toEqual([3, 4, 5, 6]);
+    expect(window(list, 9, 4).map((x) => x.value)).toEqual([6, 7, 8, 9]);
+    expect(window([1], 0, 10).map((x) => x.value)).toEqual([1]);
+  });
+});

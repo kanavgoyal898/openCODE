@@ -1,0 +1,141 @@
+/**
+ * The dashboard's UI state (what is selected, which pane has focus, which dialog is open) and a
+ * pure reducer for it. Data from the daemon lives elsewhere; actions carry the sizes they clamp to.
+ */
+import type { GroupKey, ItemKind } from './model.js';
+
+export type Pane = 'repos' | 'items' | 'detail';
+export const PANES: readonly Pane[] = ['repos', 'items', 'detail'];
+
+export type PromptKind = 'filter' | 'refine' | 'addRepo';
+
+/** An action that changes something outside this machine (or deletes local work) waits for `y`. */
+export type Confirm =
+  | { type: 'post'; draftId: number; ref: string; what: string; body: string; force: boolean }
+  | { type: 'discardDraft'; draftId: number; ref: string }
+  | { type: 'implement'; itemId: number; ref: string; branch: string; repo: string; restart: boolean }
+  | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
+  | { type: 'removeRepo'; repoId: number; ref: string };
+
+export type Mode =
+  | { type: 'normal' }
+  | { type: 'help' }
+  | { type: 'prompt'; prompt: PromptKind; value: string }
+  | { type: 'confirm'; confirm: Confirm }
+  /** A read-only text view (cost summary, implementation diff); scrolls like the detail pane. */
+  | { type: 'view'; title: string; lines: string[] };
+
+export type Tone = 'info' | 'success' | 'error';
+
+export interface UiState {
+  pane: Pane;
+  repoIndex: number;
+  kind: ItemKind;
+  rowIndex: number;
+  /** First visible line of the detail pane (or of a text view). */
+  scroll: number;
+  /** Expanded groups, per tab. */
+  open: Record<ItemKind, GroupKey[]>;
+  /** The applied filter ('' = none). */
+  filter: string;
+  mode: Mode;
+  toast: { text: string; tone: Tone } | null;
+  /** Something is running (an analysis, a post); shown in the status line. */
+  busy: string | null;
+}
+
+export const initialState: UiState = {
+  pane: 'items',
+  repoIndex: 0,
+  kind: 'issue',
+  rowIndex: 0,
+  scroll: 0,
+  open: { issue: [], pr: [] },
+  filter: '',
+  mode: { type: 'normal' },
+  toast: null,
+  busy: null,
+};
+
+export type Action =
+  | { type: 'move'; delta: number; max: number }
+  | { type: 'moveTo'; index: number; max: number }
+  /** Put the item cursor on a row without resetting the detail scroll (the item is the same). */
+  | { type: 'select'; index: number; max: number }
+  | { type: 'focus'; pane: Pane }
+  | { type: 'cyclePane'; delta: 1 | -1; panes?: readonly Pane[] }
+  | { type: 'setKind'; kind: ItemKind }
+  | { type: 'toggleKind' }
+  | { type: 'toggleGroup'; group: GroupKey }
+  | { type: 'scroll'; delta: number; max: number }
+  | { type: 'setFilter'; filter: string }
+  | { type: 'mode'; mode: Mode }
+  | { type: 'promptInput'; value: string }
+  | { type: 'toast'; text: string; tone?: Tone }
+  | { type: 'clearToast' }
+  | { type: 'busy'; text: string | null }
+  /** The data changed underneath: keep the cursor inside the lists. */
+  | { type: 'clamp'; repos: number; rows: number };
+
+const clamp = (n: number, max: number) => Math.max(0, Math.min(n, Math.max(0, max - 1)));
+
+export function reducer(s: UiState, a: Action): UiState {
+  switch (a.type) {
+    case 'move': {
+      if (s.mode.type === 'view' || s.pane === 'detail')
+        return reducer(s, { type: 'scroll', delta: a.delta, max: a.max });
+      if (s.pane === 'repos') {
+        const repoIndex = clamp(s.repoIndex + a.delta, a.max);
+        // A different repo starts at the top of its list.
+        return repoIndex === s.repoIndex ? s : { ...s, repoIndex, rowIndex: 0, scroll: 0 };
+      }
+      const rowIndex = clamp(s.rowIndex + a.delta, a.max);
+      return rowIndex === s.rowIndex ? s : { ...s, rowIndex, scroll: 0 };
+    }
+    case 'moveTo':
+      return reducer(s, {
+        type: 'move',
+        delta: a.index - (s.pane === 'repos' ? s.repoIndex : s.rowIndex),
+        max: a.max,
+      });
+    case 'select': {
+      const rowIndex = clamp(a.index, a.max);
+      return rowIndex === s.rowIndex ? s : { ...s, rowIndex };
+    }
+    case 'focus':
+      return { ...s, pane: a.pane };
+    case 'cyclePane': {
+      const panes = a.panes ?? PANES;
+      const i = Math.max(0, panes.indexOf(s.pane));
+      return { ...s, pane: panes[(i + a.delta + panes.length) % panes.length]! };
+    }
+    case 'setKind':
+      return a.kind === s.kind ? s : { ...s, kind: a.kind, rowIndex: 0, scroll: 0 };
+    case 'toggleKind':
+      return reducer(s, { type: 'setKind', kind: s.kind === 'issue' ? 'pr' : 'issue' });
+    case 'toggleGroup': {
+      const cur = s.open[s.kind];
+      const next = cur.includes(a.group) ? cur.filter((g) => g !== a.group) : [...cur, a.group];
+      return { ...s, open: { ...s.open, [s.kind]: next } };
+    }
+    case 'scroll':
+      return { ...s, scroll: Math.max(0, Math.min(s.scroll + a.delta, Math.max(0, a.max))) };
+    case 'setFilter':
+      return { ...s, filter: a.filter.trim(), rowIndex: 0, scroll: 0, mode: { type: 'normal' } };
+    case 'mode':
+      return { ...s, mode: a.mode, scroll: 0 };
+    case 'promptInput':
+      return s.mode.type === 'prompt' ? { ...s, mode: { ...s.mode, value: a.value } } : s;
+    case 'toast':
+      return { ...s, toast: { text: a.text, tone: a.tone ?? 'info' } };
+    case 'clearToast':
+      return s.toast ? { ...s, toast: null } : s;
+    case 'busy':
+      return { ...s, busy: a.text };
+    case 'clamp': {
+      const repoIndex = clamp(s.repoIndex, a.repos);
+      const rowIndex = clamp(s.rowIndex, a.rows);
+      return repoIndex === s.repoIndex && rowIndex === s.rowIndex ? s : { ...s, repoIndex, rowIndex };
+    }
+  }
+}
