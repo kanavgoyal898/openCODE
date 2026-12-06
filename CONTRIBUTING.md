@@ -25,7 +25,7 @@ To try the dashboard from source, run `npm run build && OPENCODE_HOME=/tmp/oc no
 
    Closes #12
    ```
-   Scopes: `core`, `daemon`, `cli`, `website`, `repo`, `ci`, `docs`, `deps`.
+   Scopes: `core`, `daemon`, `cli`, `repo`, `ci`, `docs`, `deps`.
 4. **Keep up to date** with `git pull --rebase origin main`.
 5. **Open a PR.** The title must be a Conventional Commit, because it becomes the squash commit. Fill in the template.
 6. **CI must be green** (`ci`, `pr-title`), and review conversations must be resolved.

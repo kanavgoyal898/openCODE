@@ -17,7 +17,6 @@ packages/core/     Shared library: SQLite store (CRUD), GitHub client/poller, re
                    Claude runner, prompts + zod schemas, triage/plan/implement pipelines, cache, budget
 packages/daemon/   Long-running process: scheduler, persistent job queue, JSON-RPC over a unix socket
 packages/cli/      `opencode` binary (commander) and the terminal dashboard (Ink, src/dashboard/); thin RPC clients
-website/           Landing page: standalone Next.js app (own package-lock, NOT a workspace), deployed on Vercel
 docs/              ARCHITECTURE.md, ADRs
 .github/           CI workflows, templates, CODEOWNERS, dependabot
 ```
@@ -26,15 +25,14 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 
 ## 3. Commands
 
-| Task                   | Command                                                                          |
-| ---------------------- | -------------------------------------------------------------------------------- |
-| Install                | `npm ci` (Node 24; see `.nvmrc`)                                                 |
-| Build all              | `npm run build` (`tsc -b`, project references)                                   |
-| Lint / format          | `npm run lint` · `npm run format` · `npm run format:check`                       |
-| Test                   | `npm test` (vitest). Single file: `npx vitest run packages/core/src/x.test.ts`   |
-| **Everything CI runs** | `npm run check`, which must pass before every commit                             |
-| Dashboard from source  | `npm run build && OPENCODE_HOME=/tmp/oc node packages/cli/dist/bin.js`           |
-| Website                | `cd website && npm ci && npm run dev` (CI: `npm run typecheck && npm run build`) |
+| Task                   | Command                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| Install                | `npm ci` (Node 24; see `.nvmrc`)                                               |
+| Build all              | `npm run build` (`tsc -b`, project references)                                 |
+| Lint / format          | `npm run lint` · `npm run format` · `npm run format:check`                     |
+| Test                   | `npm test` (vitest). Single file: `npx vitest run packages/core/src/x.test.ts` |
+| **Everything CI runs** | `npm run check`, which must pass before every commit                           |
+| Dashboard from source  | `npm run build && OPENCODE_HOME=/tmp/oc node packages/cli/dist/bin.js`         |
 
 ## 4. Git & GitHub workflow (mandatory)
 
@@ -56,7 +54,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 <optional footers: Closes #12 · BREAKING CHANGE: … · Co-Authored-By: …>
 ```
 
-- Scopes: `core`, `daemon`, `cli` (including the dashboard), `website`, `repo`, `ci`, `docs`, `deps`.
+- Scopes: `core`, `daemon`, `cli` (including the dashboard), `repo`, `ci`, `docs`, `deps`.
 - A breaking change uses `feat(core)!: …` and/or a `BREAKING CHANGE:` footer.
 - Each commit should be atomic and leave the build green.
 - Commits authored by an AI agent end with the agent's `Co-Authored-By:` trailer.
@@ -96,7 +94,6 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - Errors: throw typed errors from `core`. The CLI and the dashboard present them to the user (`describeError`), never as raw stack traces.
 - Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose. The root `overrides` entry forces a patched `esbuild` under `drizzle-kit`'s deprecated `@esbuild-kit/core-utils` (it pins esbuild 0.18, GHSA-67mh-4wv8-2f99); delete it once `drizzle-kit` stops depending on `@esbuild-kit`.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
-- **Website:** `website/` is a standalone Next.js app with its own lockfile, outside the npm workspaces, so the root `npm ci` stays lean. Root ESLint ignores it; Prettier still formats it. The `website` workflow type-checks and builds it on changes.
 - Formatting comes from Prettier, so don't argue with it. Lint must pass with zero errors.
 
 ## 6. Product safety rules (must not regress)
