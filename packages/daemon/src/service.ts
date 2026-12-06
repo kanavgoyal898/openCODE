@@ -112,6 +112,8 @@ export interface Emitter {
 const Id = z.number().int().positive();
 const RepoRef = z.object({ id: Id }).strict();
 const ItemRef = z.object({ itemId: Id }).strict();
+/** `checksHash` of the check commands the user was shown (see `repos.checks`). */
+const ChecksHash = z.string().regex(/^[0-9a-f]{64}$/);
 
 const GhRepoSchema = z.object({
   name: z.string(),
@@ -571,13 +573,14 @@ export class DaemonService {
             itemId: Id,
             tier: z.enum(['plan', 'deep']).default('plan'),
             restart: z.boolean().default(false),
+            checksHash: ChecksHash,
           })
           .strict(),
-        ({ itemId, tier, restart }) =>
+        ({ itemId, tier, restart, checksHash }) =>
           this.analysisJob('implement', itemId, 'user', async () => {
             const { repoId } = getItem(db, itemId);
             try {
-              return await implementItem(this.analysisDeps, itemId, { tier, restart });
+              return await implementItem(this.analysisDeps, itemId, { tier, restart, checksHash });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId });
             }
@@ -591,14 +594,16 @@ export class DaemonService {
         diff: await implementationDiff(this.analysisDeps, itemId),
       })),
       // Re-run the repo's checks on the current implementation: no Claude call, no cost.
-      'implement.check': h(ItemRef, ({ itemId }) =>
-        this.analysisJob('implement-check', itemId, 'user', async () => {
-          try {
-            return await recheckImplementation(this.analysisDeps, itemId);
-          } finally {
-            this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
-          }
-        }),
+      'implement.check': h(
+        z.object({ itemId: Id, checksHash: ChecksHash }).strict(),
+        ({ itemId, checksHash }) =>
+          this.analysisJob('implement-check', itemId, 'user', async () => {
+            try {
+              return await recheckImplementation(this.analysisDeps, itemId, { checksHash });
+            } finally {
+              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            }
+          }),
       ),
       'implement.discard': h(ItemRef, ({ itemId }) =>
         this.analysisJob('implement-discard', itemId, 'user', async () => {

@@ -14,6 +14,7 @@ import {
   type RepoProfile,
 } from '@opencode/core';
 import {
+  checksHash,
   draftBodyHash,
   PROTOCOL_VERSION,
   RpcError,
@@ -922,13 +923,27 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (diffStat.trim()) out(`\n${diffStat.trimEnd()}`);
     for (const f of r.followUps) out(s.yellow(`! ${f}`));
   };
+  const listChecks = (checks: readonly CheckCommand[]) =>
+    checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n');
   program
     .command('check <item>')
     .description("run the repo's test and lint commands on the item's implementation (no Claude, no cost)")
-    .action(async (ref: string) => {
-      const { item } = await itemByRef(ref);
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { yes?: boolean }) => {
+      const { repo, item } = await itemByRef(ref);
+      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      if (!checks.length) {
+        throw new UsageError(
+          `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+        );
+      }
+      out(listChecks(checks));
+      await confirm('Run these commands in the worktree on your machine?', o.yes, 'run the checks');
       running('Running checks');
-      const res = await rpc<{ checks: CheckResult[] }>('implement.check', { itemId: item.id });
+      const res = await rpc<{ checks: CheckResult[] }>('implement.check', {
+        itemId: item.id,
+        checksHash: checksHash(checks),
+      });
       showChecks(res.checks);
       // A failed check exits non-zero, so scripts can rely on `opencode check`.
       const failed = res.checks.filter((c) => c.exitCode !== 0).length;
@@ -945,7 +960,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
       out(
         checks.length
-          ? `Afterwards openCODE runs these checks itself:\n${checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n')}`
+          ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
           : s.dim(
               'No test or lint command is known, so openCODE runs no checks afterwards (see `opencode repo set --help`).',
             ),
@@ -962,7 +977,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         diffStat: string;
         costUsd: number;
         prDraft: WDraft | null;
-      }>('implement.run', { itemId: item.id, tier: o.deep ? 'deep' : 'plan', restart: o.restart ?? false });
+      }>('implement.run', {
+        itemId: item.id,
+        tier: o.deep ? 'deep' : 'plan',
+        restart: o.restart ?? false,
+        checksHash: checksHash(checks), // refused if they change before the run
+      });
       showImplementation(res.output, res.diffStat);
       out('');
       out(s.dim(`Cost: ${usd(res.costUsd)}`));

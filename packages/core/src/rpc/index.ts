@@ -3,5 +3,6 @@
 export * from './protocol.js';
 export * from './client.js';
 export * from './drafts.js';
+export * from './checks.js';
 export { opencodeHome, opencodePaths, type OpencodePaths } from '../paths.js';
 export { VERSION_STRING as VERSION } from '../version.js';

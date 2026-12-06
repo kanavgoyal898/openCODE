@@ -19,10 +19,18 @@ import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, type Item } from '../store/items.js';
 import { listNotes } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
-import { getRepo } from '../store/repos.js';
+import { getRepo, type Repo } from '../store/repos.js';
+import type { ProfileCommands } from '../db/schema.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
-import { CheckResultSchema, resolveCheckCommands, runChecks, type CheckResult } from './checks.js';
+import {
+  CheckResultSchema,
+  resolveCheckCommands,
+  runChecks,
+  type CheckCommand,
+  type CheckResult,
+} from './checks.js';
+import { checksHash } from '../rpc/checks.js';
 
 /** The implementation can't run (no plan, closed item, …); the message says what to do. */
 export class ImplementError extends Error {
@@ -79,7 +87,12 @@ export function currentImplementation(deps: AnalysisDeps, itemId: number) {
 export async function implementItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep'; restart?: boolean } = {},
+  opts: {
+    tier?: 'plan' | 'deep';
+    restart?: boolean;
+    /** `checksHash` of the commands the user confirmed; the run is refused if they changed. */
+    checksHash?: string;
+  } = {},
 ): Promise<ImplementResult> {
   const { db } = deps;
   const item = getItem(db, itemId);
@@ -104,12 +117,13 @@ export async function implementItem(
       `${ref} is already implemented on ${branch}. Review it, or restart to discard it.`,
     );
   }
+  const profile = getProfile(db, repo.id);
+  const commands = confirmedChecks(repo, profile?.commands, opts.checksHash);
 
   const defaultBranch = await mirror.freshen();
   const baseSha =
     item.kind === 'pr' ? await mirror.fetchPullHead(item.number) : await mirror.resolve(defaultBranch);
   const model = modelFor(repo, deps.config, opts.tier ?? 'plan');
-  const profile = getProfile(db, repo.id);
   const notes = listNotes(db, { repoId: repo.id, itemId: item.id }).map((n) => n.body);
 
   const reservation = reserveBudget(db, deps.ledger, {
@@ -171,6 +185,7 @@ export async function implementItem(
       costUsd: result.costUsd,
       detail: { stage: 'implement', model, turns: result.numTurns },
     });
+    reservation.release(); // the spend is counted; the checks below can take a while
     const out = result.data as ImplementOutput;
     await mirror.commitAll(worktree, `${out.prTitle}\n\n${out.summary}\n\nRefs ${ref}`);
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
@@ -179,7 +194,7 @@ export async function implementItem(
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
     const checks = commitSha
-      ? await runChecks(worktree, resolveCheckCommands(repo.settings, profile?.commands), {
+      ? await runChecks(worktree, commands, {
           exec: deps.exec,
           env: implementRunEnv(process.env, ghConfig),
         })
@@ -230,6 +245,26 @@ export async function implementItem(
   }
 }
 
+/**
+ * The checks to run, refusing if they differ from the ones the user confirmed. Profile commands
+ * come from Claude reading the repo and refresh when its default branch moves, so they can change
+ * between the confirmation and the run.
+ */
+function confirmedChecks(
+  repo: Repo,
+  profile: ProfileCommands | null | undefined,
+  confirmed: string | undefined,
+): CheckCommand[] {
+  const commands = resolveCheckCommands(repo.settings, profile);
+  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
+    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
+    throw new ConflictError(
+      `The check commands for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
+    );
+  }
+  return commands;
+}
+
 /** `{lint: 0, test: 1}`-style summary for the audit log (null = didn't finish). */
 const summarizeChecks = (checks: readonly CheckResult[]) =>
   Object.fromEntries(checks.map((c) => [c.kind, c.exitCode]));
@@ -241,12 +276,13 @@ const summarizeChecks = (checks: readonly CheckResult[]) =>
 export async function recheckImplementation(
   deps: AnalysisDeps,
   itemId: number,
+  opts: { checksHash?: string } = {},
 ): Promise<{ analysis: Analysis; checks: CheckResult[] }> {
   const cur = currentImplementation(deps, itemId);
   if (!cur) throw new ImplementError('No implementation to check. Implement the item first.');
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
-  const commands = resolveCheckCommands(repo.settings, getProfile(deps.db, repo.id)?.commands);
+  const commands = confirmedChecks(repo, getProfile(deps.db, repo.id)?.commands, opts.checksHash);
   if (!commands.length) {
     throw new ImplementError(
       `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,

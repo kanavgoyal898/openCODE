@@ -1,4 +1,4 @@
-import { draftBodyHash, RpcError, showDeceptiveChars } from '@opencode/core/rpc';
+import { checksHash, draftBodyHash, RpcError, showDeceptiveChars } from '@opencode/core/rpc';
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
@@ -487,10 +487,20 @@ export function Dashboard(props: DashboardProps) {
           const r = await conn.call<{
             output: { branch: string; commitSha: string | null; summary: string };
             costUsd: number;
-          }>('implement.run', { itemId: c.itemId, restart: c.restart });
+          }>('implement.run', { itemId: c.itemId, restart: c.restart, checksHash: c.checksHash });
           return r.output.commitSha
             ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
             : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`;
+        });
+      case 'runChecks':
+        return act('Running the checks', async (conn) => {
+          const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
+            'implement.check',
+            { itemId: c.itemId, checksHash: c.checksHash },
+          );
+          const failed = checks.filter((k) => k.exitCode !== 0).map((k) => k.kind);
+          if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
+          return `All checks passed (${checks.map((k) => k.kind).join(', ')}).`;
         });
       case 'openPr':
         return act(`Opening a pull request for ${c.ref}`, async (conn) => {
@@ -740,6 +750,7 @@ export function Dashboard(props: DashboardProps) {
               repo: `${d.repo.owner}/${d.repo.name}`,
               restart: Boolean(d.impl),
               checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(checks),
             },
           },
         });
@@ -749,14 +760,27 @@ export function Dashboard(props: DashboardProps) {
       const d = needDetail();
       if (!d) return;
       if (!d.impl) return toast('Nothing implemented yet (i).');
-      return void act('Running the checks', async (c) => {
-        const { checks } = await c.call<{ checks: { kind: string; exitCode: number | null }[] }>(
-          'implement.check',
-          { itemId: d.item.id },
-        );
-        const failed = checks.filter((k) => k.exitCode !== 0).map((k) => k.kind);
-        if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
-        return `All checks passed (${checks.map((k) => k.kind).join(', ')}).`;
+      // Show exactly what will run first: the commands can change after the implementation.
+      return void act('Preparing', async (c) => {
+        const checks = await c.call<{ kind: string; command: string }[]>('repos.checks', { id: d.repo.id });
+        if (!checks.length) {
+          throw new Error(
+            `No test or lint command is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
+          );
+        }
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'runChecks',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(checks),
+            },
+          },
+        });
       });
     }
     if (input === 'v') {
@@ -1171,6 +1195,16 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           ...(c.restart ? ['', 'The existing implementation on this branch is replaced.'] : []),
         ],
         keys: 'y  implement      n  cancel',
+      };
+    case 'runChecks':
+      return {
+        title: `Run these checks on the implementation of ${c.ref}?`,
+        lines: [
+          ...c.checks.map((k) => `  ${k}`),
+          '',
+          'They run in its worktree on your machine, with no GitHub credentials. No Claude, no cost.',
+        ],
+        keys: 'y  run them      n  cancel',
       };
     case 'openPr':
       return {

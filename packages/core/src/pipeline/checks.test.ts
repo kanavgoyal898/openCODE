@@ -44,6 +44,12 @@ describe('tail', () => {
     expect(t.endsWith('last line\n')).toBe(true);
     expect(t.startsWith('…\n')).toBe(true);
   });
+
+  it('never starts inside a multi-byte character', () => {
+    const t = tail(`${'✓'.repeat(OUTPUT_TAIL)}`); // 3 bytes each: the cut lands mid-character
+    expect(t).not.toContain('\ufffd');
+    expect(t.endsWith('✓')).toBe(true);
+  });
 });
 
 describe('hostExecutor', () => {
@@ -67,6 +73,27 @@ describe('hostExecutor', () => {
     expect(r.output).toContain(dir.split('/').at(-1));
   });
 
+  it('finishes when the command exits, stopping what it left running', async () => {
+    const started = Date.now();
+    // A test script that starts a server in the background and exits 0.
+    const r = await hostExecutor('sleep 30 & echo done', { cwd: dir, env, timeoutMs: 20_000 });
+    expect(r).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(r.output).toContain('done');
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('settles even when a descendant escaped the process group and holds the output open', async () => {
+    const started = Date.now();
+    const r = await hostExecutor(`perl -MPOSIX -e 'POSIX::setsid(); sleep 6' & echo done`, {
+      cwd: dir,
+      env,
+      timeoutMs: 20_000,
+    });
+    expect(r).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(r.output).toContain('done');
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it('stops the whole process tree on timeout', async () => {
     const started = Date.now();
     // The child keeps the pipe open; only killing the process group ends it.
@@ -77,6 +104,27 @@ describe('hostExecutor', () => {
 });
 
 describe('runChecks', () => {
+  it('records an executor failure as a failed check instead of throwing', async () => {
+    const results = await runChecks(
+      dir,
+      [
+        { kind: 'lint', command: 'lint', source: 'profile' },
+        { kind: 'test', command: 'test', source: 'profile' },
+      ],
+      {
+        exec: (command) => {
+          if (command === 'lint') throw new Error('sandbox is not running');
+          return Promise.reject(new Error('image missing'));
+        },
+        env: {},
+      },
+    );
+    expect(results).toMatchObject([
+      { kind: 'lint', exitCode: null, outputTail: 'Could not run the check: sandbox is not running' },
+      { kind: 'test', exitCode: null, outputTail: 'Could not run the check: image missing' },
+    ]);
+  });
+
   it('runs each command in order through the executor and records the results', async () => {
     const exec = vi.fn<CommandExecutor>(async (command) =>
       command === 'lint'

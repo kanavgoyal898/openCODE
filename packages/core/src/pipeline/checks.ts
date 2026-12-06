@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
 
@@ -63,29 +64,51 @@ export const CHECK_TIMEOUT_MS = 15 * 60 * 1000;
 
 /** Keep the last `max` bytes of output, starting at a line boundary when one is near. */
 export function tail(text: string, max = OUTPUT_TAIL): string {
-  if (Buffer.byteLength(text) <= max) return text;
-  const cut = Buffer.from(text).subarray(-max).toString('utf8');
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= max) return text;
+  let start = bytes.length - max;
+  // Never start inside a multi-byte character (continuation bytes are 0b10xxxxxx).
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  const cut = bytes.subarray(start).toString('utf8');
   const nl = cut.indexOf('\n');
   return `…\n${nl >= 0 && nl < 200 ? cut.slice(nl + 1) : cut}`;
 }
 
+/** How long to wait for output after the command exits (pipes held by leftover processes). */
+const EXIT_GRACE_MS = 2000;
+/** How long after SIGTERM before SIGKILL. */
+const KILL_GRACE_MS = 5000;
+
 /**
- * Run `sh -c command` on this machine. The process gets its own group, so a timeout stops the
- * whole tree (test runners start children). Output is kept to a bounded tail as it streams.
+ * Run `sh -c command` on this machine. The process gets its own group: when the command exits,
+ * or on timeout, the whole group is stopped (test runners start children, and a server left
+ * running would hold the output pipes open). Output is decoded safely across chunk boundaries and
+ * kept to a bounded tail as it streams. Always settles, even if a descendant escaped the group.
  */
 export const hostExecutor: CommandExecutor = (command, { cwd, env, timeoutMs }) =>
   new Promise((resolve) => {
     let output = '';
     let timedOut = false;
-    const append = (chunk: Buffer) => {
-      output = tail(output + chunk.toString('utf8'), OUTPUT_TAIL * 2);
-    };
+    let exitCode: number | null = null;
+    let settled = false;
+    const timers: NodeJS.Timeout[] = [];
+    const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms));
+
     const child = spawn('sh', ['-c', command], {
       cwd,
       env,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    for (const stream of [child.stdout, child.stderr]) {
+      const decoder = new StringDecoder('utf8');
+      stream.on('data', (chunk: Buffer) => {
+        output = tail(output + decoder.write(chunk), OUTPUT_TAIL * 2);
+      });
+      stream.on('end', () => {
+        output = tail(output + decoder.end(), OUTPUT_TAIL * 2);
+      });
+    }
     const kill = (signal: NodeJS.Signals) => {
       try {
         if (child.pid) process.kill(-child.pid, signal);
@@ -93,21 +116,36 @@ export const hostExecutor: CommandExecutor = (command, { cwd, env, timeoutMs }) 
         // already gone
       }
     };
-    const timer = setTimeout(() => {
+    const settle = (r: { exitCode: number | null; timedOut: boolean; output: string }) => {
+      if (settled) return;
+      settled = true;
+      for (const t of timers) clearTimeout(t);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve(r);
+    };
+    const finish = () => settle({ exitCode: timedOut ? null : exitCode, timedOut, output });
+
+    later(timeoutMs, () => {
       timedOut = true;
       kill('SIGTERM');
-      setTimeout(() => kill('SIGKILL'), 5000).unref();
-    }, timeoutMs);
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ exitCode: null, timedOut: false, output: `Could not start the command: ${err.message}` });
+      later(KILL_GRACE_MS, () => {
+        kill('SIGKILL');
+        // Pipes still open now belong to something outside the group: stop waiting for them.
+        later(EXIT_GRACE_MS, finish);
+      });
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: timedOut ? null : code, timedOut, output });
+    child.on('error', (err) =>
+      settle({ exitCode: null, timedOut: false, output: `Could not start the command: ${err.message}` }),
+    );
+    child.on('exit', (code) => {
+      exitCode = code;
+      // The command is done: stop whatever it left running in its group, then collect the rest of
+      // the output (or give up on pipes held by a process that escaped the group).
+      kill('SIGTERM');
+      later(EXIT_GRACE_MS, finish);
     });
+    child.on('close', finish);
   });
 
 /** Run the checks one after another (they may share build output) and report each one. */
@@ -120,7 +158,20 @@ export async function runChecks(
   const results: CheckResult[] = [];
   for (const c of commands) {
     const started = Date.now();
-    const r = await exec(c.command, { cwd, env: opts.env, timeoutMs: opts.timeoutMs ?? CHECK_TIMEOUT_MS });
+    // An executor failure (e.g. a sandbox that won't start) is a failed check, never a lost run.
+    const r = await Promise.resolve()
+      .then(() =>
+        exec(c.command, {
+          cwd,
+          env: opts.env,
+          timeoutMs: opts.timeoutMs ?? CHECK_TIMEOUT_MS,
+        }),
+      )
+      .catch((err: unknown) => ({
+        exitCode: null,
+        timedOut: false,
+        output: `Could not run the check: ${err instanceof Error ? err.message : String(err)}`,
+      }));
     results.push({
       kind: c.kind,
       command: c.command,

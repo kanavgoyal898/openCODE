@@ -82,11 +82,10 @@ export function updateAnalysisByUser(db: Db, id: number, outputMd: string): Anal
 
 /** openCODE's own update of a stored result (e.g. re-run checks); never touches a user's edit flag. */
 export function replaceAnalysisOutput(db: Db, id: number, output: unknown, outputMd: string): Analysis {
-  return must(
-    db.update(analyses).set({ output, outputMd }).where(eq(analyses.id, id)).returning().get(),
-    'analysis',
-    id,
-  );
+  const cur = must(db.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+  // The structured output is openCODE's; the Markdown, once the user edited it, is theirs (§6.4).
+  const set = cur.userEdited ? { output } : { output, outputMd };
+  return must(db.update(analyses).set(set).where(eq(analyses.id, id)).returning().get(), 'analysis', id);
 }
 
 export function deleteAnalysis(db: Db, id: number): Analysis {

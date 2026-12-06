@@ -224,6 +224,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await c.call('repos.update', { id: repo!.id, patch: { settings: { checks: { lint: '' } } } });
     c.close();
     await ui.press('T');
+    const ask = await ui.waitFor('Run these checks on the implementation of octo/repo#1?');
+    expect(ask).toContain('test: test -f README.md');
+    expect(ask).not.toContain('lint: echo');
+    await ui.press('y');
     await ui.waitFor('All checks passed (test).');
     // The detail refreshes when the daemon reports the change: the lint result goes away.
     await ui.waitFor(/^(?![\s\S]*lint failed)[\s\S]*test passed: test -f/);

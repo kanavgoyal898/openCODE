@@ -255,12 +255,20 @@ describe('opencode CLI (end-to-end over RPC)', () => {
       /Checks \(run by openCODE\):\n {2}lint failed.*\n {4}lint: 2 problems\n {2}test passed/,
     );
     expect((await cli('show octo/repo#1')).out).toMatch(/commit [0-9a-f]{7} · lint failed · test passed/);
-    const failing = await cli('check octo/repo#1');
+    // It lists the commands and asks first; a script must say --yes.
+    expect((await cli('check octo/repo#1')).err).toMatch(/Refusing to run the checks without confirmation/);
+    const asked: string[] = [];
+    const failing = await cli('check octo/repo#1', {
+      isTTY: true,
+      confirm: async (q) => (asked.push(q), true),
+    });
+    expect(plain(failing.out)).toMatch(/ {2}lint: echo lint.*\(repo setting\)\n {2}test: test -f README\.md/);
+    expect(asked).toEqual(['Run these commands in the worktree on your machine?']);
     expect(failing).toMatchObject({ code: 1, err: expect.stringContaining('1 of 2 checks failed') });
 
     // "" turns a check off; "auto" goes back to the profile's (none here).
     await cli('repo set octo/repo --lint-cmd ""');
-    const passing = await cli('check octo/repo#1');
+    const passing = await cli('check octo/repo#1 --yes');
     expect(passing.code).toBe(0);
     expect(passing.out).toMatch(/test passed/);
     expect(passing.out).not.toContain('lint');
