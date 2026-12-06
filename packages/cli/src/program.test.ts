@@ -159,9 +159,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await settle();
     // No draft yet: the error says how to get one.
     expect((await cli('draft show octo/repo#1')).err).toMatch(
-      /octo\/repo#1 has no open draft\. Run `opencode plan octo\/repo#1`/,
+      /octo\/repo#1 has no reply draft\. Run `opencode plan octo\/repo#1`/,
     );
-    const draftId = /Draft #(\d+)/.exec((await cli('plan octo/repo#1')).out)![1];
+    const planned = (await cli('plan octo/repo#1')).out;
+    const draftId = /Draft #(\d+)/.exec(planned)![1];
+    expect(planned).toContain('edit with `opencode draft edit octo/repo#1`');
 
     // Every form of the item reaches the same draft as its id.
     for (const ref of [
@@ -180,13 +182,29 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     );
     expect((await cli('draft show not-a-ref')).err).toMatch(/Expected a draft id \(e\.g\. 7\) or an item/);
     expect((await cli('draft show 0')).err).toMatch(/Not a draft id/);
+    expect((await cli(`draft edit ${draftId} --pr --body x`)).err).toMatch(
+      /is a comment, not a PR description/,
+    );
+    expect((await cli('draft show octo/repo#3 --pr')).err).toMatch(
+      /Pull requests have no PR description draft/,
+    );
 
     const ok = await cli('draft post octo/repo#1', { isTTY: true, confirm: async () => true });
     expect(ok.out).toContain(`Draft #${draftId} → a comment on octo/repo#1`);
     expect(posted).toEqual([expect.objectContaining({ body: 'By ref', issue_number: 1 })]);
     // Posted drafts aren't open any more, so the item has none left to post.
     expect((await cli('draft post octo/repo#1 --yes')).err).toMatch(/has no reply draft/);
-    expect((await cli('draft discard octo/repo#2')).err).toMatch(/octo\/repo#2 has no open draft/);
+    expect((await cli('draft discard octo/repo#2')).err).toMatch(/octo\/repo#2 has no reply draft/);
+
+    // With only a PR description left, a bare item never reaches it: that takes --pr.
+    await cli('implement octo/repo#1', { isTTY: true, confirm: async () => true });
+    expect((await cli('draft discard octo/repo#1')).err).toMatch(
+      /has no reply draft\. It has a PR description draft: add --pr/,
+    );
+    expect((await cli('draft show octo/repo#1 --pr')).out).toMatch(/Draft #\d+ · pr · draft/);
+    expect((await cli('draft rm octo/repo#1 --pr')).err).toContain('--yes');
+    expect((await cli('draft rm octo/repo#1 --pr --yes')).out).toContain('Deleted');
+    expect((await cli('draft show octo/repo#1 --pr')).err).toMatch(/no PR description draft/);
   });
 
   it('implements only after confirmation, then shows, diffs and discards the change', async () => {

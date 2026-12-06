@@ -159,11 +159,14 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
    * its one open reply (comment or review), or with `pr` its open PR description. Refuses to guess:
    * no match or several matches is an error that lists the draft ids.
    */
-  const draftByArg = async (arg: string, o: { pr?: boolean; postable?: boolean } = {}): Promise<WDraft> => {
+  const draftByArg = async (arg: string, o: { pr?: boolean } = {}): Promise<WDraft> => {
     const id = /^#?\d+$/.test(arg.trim()) ? Number(arg.trim().replace(/^#/, '')) : undefined;
     if (id !== undefined) {
       if (!Number.isSafeInteger(id) || id <= 0) throw new UsageError(`Not a draft id: ${arg}`);
-      return rpc<WDraft>('drafts.get', { id });
+      const d = await rpc<WDraft>('drafts.get', { id });
+      if (o.pr && d.type !== 'pr')
+        throw new UsageError(`Draft #${d.id} is a ${d.type}, not a PR description.`);
+      return d;
     }
     try {
       parseItemRef(arg);
@@ -175,14 +178,19 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const open = await rpc<WDraft[]>('drafts.list', { itemId: found.item.id, status: 'draft' });
     const replies = open.filter((d) => d.type !== 'pr');
     const prs = open.filter((d) => d.type === 'pr');
-    // A bare item means its reply; with no reply, `show`/`edit`/`discard` fall back to the PR description.
-    const candidates = o.pr ? prs : replies.length || o.postable ? replies : prs;
+    // A bare item always means its reply, never the PR description (that takes --pr), so a
+    // command can't quietly act on the other kind of draft.
+    const candidates = o.pr ? prs : replies;
     if (candidates.length === 1) return candidates[0]!;
-    const what = o.pr ? 'PR description draft' : o.postable ? 'reply draft' : 'open draft';
+    const what = o.pr ? 'PR description draft' : 'reply draft';
     if (!candidates.length) {
       const hint = o.pr
-        ? `Run \`opencode implement ${ref}\` first.`
-        : `Run \`opencode plan ${ref}\` to write one, or \`opencode drafts ${ref} --status posted\` for earlier ones.`;
+        ? found.item.kind === 'pr'
+          ? 'Pull requests have no PR description draft of their own.'
+          : `Run \`opencode implement ${ref}\` first.`
+        : prs.length
+          ? `It has a PR description draft: add --pr to use it.`
+          : `Run \`opencode plan ${ref}\` to write one, or \`opencode drafts ${ref} --status posted\` for earlier ones.`;
       throw new UsageError(`${ref} has no ${what}. ${hint}`);
     }
     throw new UsageError(
@@ -371,12 +379,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (!io.isTTY) throw new UsageError(`Refusing to ${what} without confirmation; pass --yes.`);
     if (!(await io.confirm(question))) throw new UsageError('Cancelled.');
   };
-  const showPlanResult = (res: {
-    analysis: WAnalysis;
-    cached: boolean;
-    costUsd: number;
-    drafts?: WDraft[];
-  }) => {
+  const showPlanResult = async (
+    res: { analysis: WAnalysis; cached: boolean; costUsd: number; drafts?: WDraft[] },
+    item: { id: number; ref: string },
+  ) => {
     out(res.analysis.outputMd ?? JSON.stringify(res.analysis.output, null, 2));
     out();
     out(
@@ -386,8 +392,15 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           : `Claude cost: ${usd(res.costUsd)}`,
       ),
     );
-    for (const d of res.drafts ?? [])
-      out(s.dim(`Draft #${d.id} (${d.type}) created; edit with \`opencode draft edit ${d.id}\``));
+    if (!res.drafts?.length) return;
+    // Same rule as `draftByArg`: the item ref works when it has exactly one open reply.
+    const replies = (await rpc<WDraft[]>('drafts.list', { itemId: item.id, status: 'draft' })).filter(
+      (d) => d.type !== 'pr',
+    );
+    for (const d of res.drafts) {
+      const target = d.type !== 'pr' && replies.length === 1 ? item.ref : `${d.id}`;
+      out(s.dim(`Draft #${d.id} (${d.type}) created; edit with \`opencode draft edit ${target}\``));
+    }
   };
   const running = (what: string) => io.err(s.dim(`${what}… (this can take a few minutes)`));
 
@@ -809,7 +822,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--deep', 'use the deep model tier (Opus by default; costs more)')
     .option('--edit', 'edit the latest plan in $EDITOR instead (your version is kept)')
     .action(async (ref: string, o: { deep?: boolean; edit?: boolean }) => {
-      const { item } = await itemByRef(ref);
+      const { item, ref: r } = await itemByRef(ref);
       if (o.edit) {
         const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
         const latest = analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
@@ -820,15 +833,21 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         return out('Saved your plan. Automatic re-plans will keep it; `opencode refine` builds on it.');
       }
       running(o.deep ? 'Planning with the deep model' : 'Planning');
-      showPlanResult(await rpc('analyze.plan', { itemId: item.id, tier: o.deep ? 'deep' : 'plan' }));
+      await showPlanResult(await rpc('analyze.plan', { itemId: item.id, tier: o.deep ? 'deep' : 'plan' }), {
+        id: item.id,
+        ref: formatRef(r),
+      });
     });
   program
     .command('refine <item> <message...>')
     .description('revise the latest plan with your instructions (resumes the same Claude session)')
     .action(async (ref: string, message: string[]) => {
-      const { item } = await itemByRef(ref);
+      const { item, ref: r } = await itemByRef(ref);
       running('Refining');
-      showPlanResult(await rpc('analyze.refine', { itemId: item.id, message: message.join(' ') }));
+      await showPlanResult(await rpc('analyze.refine', { itemId: item.id, message: message.join(' ') }), {
+        id: item.id,
+        ref: formatRef(r),
+      });
     });
   // ------------------------------------------------------------ implementation (approved)
   interface WImplementation {
@@ -1059,7 +1078,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'post without asking (the text is still printed first)')
     .option('--force', 'post even though an earlier attempt may already have reached GitHub')
     .action(async (arg: string, o: { yes?: boolean; force?: boolean }) => {
-      const d = await draftByArg(arg, { postable: true });
+      const d = await draftByArg(arg);
       if (d.status !== 'draft') throw new UsageError(`Draft #${d.id} is already ${d.status}.`);
       if (d.type === 'pr') {
         throw new UsageError(`Draft #${d.id} is a pull request description; it is used when opening a PR.`);
@@ -1082,11 +1101,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     });
   draft
     .command('rm')
-    .argument('<id>', 'draft id', int)
+    .argument('<draft>', 'a draft id (7) or an item (owner/name#12)')
+    .option('--pr', 'with an item: its pull request description instead of its reply')
     .option('-y, --yes')
-    .action(async (id: number, o: { yes?: boolean }) => {
-      await confirm(`Delete draft #${id}?`, o.yes);
-      await rpc('drafts.delete', { id });
+    .action(async (arg: string, o: { pr?: boolean; yes?: boolean }) => {
+      const d = await draftByArg(arg, o);
+      await confirm(`Delete draft #${d.id} (${d.type})?`, o.yes);
+      await rpc('drafts.delete', { id: d.id });
       out('Deleted.');
     });
 
