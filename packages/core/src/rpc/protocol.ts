@@ -2,7 +2,7 @@
  * openCODE daemon protocol: JSON-RPC 2.0, one JSON message per line (NDJSON), over a unix
  * socket (`~/.opencode/opencode.sock`, mode 0600).
  *
- * This module and the client must stay free of native/DB imports: the VS Code extension bundles
+ * This module and the client must stay free of native/DB imports: light clients load
  * them (`@opencode/core/rpc`).
  */
 
@@ -81,7 +81,7 @@ export class RpcError extends Error {
 /** Handshake: the first call on every connection. */
 export interface HelloParams {
   protocolVersion: number;
-  /** Free-form client name, e.g. `cli/0.1.0` or `vscode/0.1.0` (for logs). */
+  /** Free-form client name, e.g. `cli/0.1.0` (for logs). */
   client: string;
 }
 export interface HelloResult {

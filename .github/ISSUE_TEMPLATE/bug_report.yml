@@ -23,7 +23,7 @@ body:
     id: area
     attributes:
       label: Area
-      options: [core, daemon, cli, vscode, docs, other]
+      options: [core, daemon, cli, docs, other]
     validations:
       required: true
   - type: input
@@ -34,7 +34,7 @@ body:
     id: env
     attributes:
       label: Environment
-      description: OS, Node version, VS Code version, `claude --version`, `gh --version`
+      description: OS, Node version, terminal, `claude --version`, `gh --version`
       render: text
   - type: textarea
     id: logs

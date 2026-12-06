@@ -55,7 +55,7 @@ describe('RpcError', () => {
 });
 
 describe('@opencode/core/rpc purity', () => {
-  it('imports only node: builtins and modules inside rpc/ (VS Code bundles it)', () => {
+  it('imports only node: builtins and modules inside rpc/ (clients load it without native modules)', () => {
     const dir = dirname(fileURLToPath(import.meta.url));
     const seen = new Set<string>();
     const visit = (file: string) => {

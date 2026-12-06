@@ -62,7 +62,7 @@ export function saveGeneratedProfile(
   });
 }
 
-/** User edit (e.g. saved from VS Code). Marks the profile authoritative and bumps the revision. */
+/** User edit (e.g. saved from `opencode profile edit`). Marks the profile authoritative and bumps the revision. */
 export function updateProfileByUser(db: Db, repoId: number, profileMd: string): RepoProfile {
   const row = db
     .update(repoProfiles)

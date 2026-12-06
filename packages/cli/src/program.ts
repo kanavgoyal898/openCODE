@@ -177,7 +177,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const parsed = TriageOutputSchema.partial().safeParse(output);
     return parsed.success ? parsed.data : undefined;
   };
-  /** Same colours as the VS Code sidebar: orange-ish new, blue analysed, purple in progress, green done. */
+  /** Same colours as the dashboard: yellow new, blue analysed, purple in progress, green done. */
   const statusColor = (st: string) =>
     st === 'new' || st === 'triaged'
       ? s.yellow(st)

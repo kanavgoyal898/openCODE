@@ -70,6 +70,22 @@ pre code {
   font-size: 100%;
 }
 
+/* A keyboard key, as GitHub renders <kbd>. */
+kbd {
+  display: inline-block;
+  padding: 0 var(--base-size-4);
+  font-family: var(--fontStack-monospace);
+  font-size: 85%;
+  line-height: 1.5;
+  color: var(--fgColor-default);
+  vertical-align: middle;
+  background: var(--bgColor-muted);
+  border: var(--borderWidth-thin) solid var(--borderColor-neutral-muted);
+  border-bottom-color: var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  box-shadow: inset 0 -1px 0 var(--borderColor-neutral-muted);
+}
+
 h1,
 h2,
 h3,
@@ -796,7 +812,7 @@ p {
   font-weight: var(--base-text-weight-semibold);
 }
 
-/* Items triaged as not relevant are dimmed, as in the VS Code sidebar. */
+/* Items triaged as not relevant are dimmed, as in the dashboard. */
 .row--muted .row__title a,
 .row--muted .row__icon {
   color: var(--fgColor-muted);

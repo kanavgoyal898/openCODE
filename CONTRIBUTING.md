@@ -10,7 +10,7 @@ npm ci
 npm run check      # lint, format check, build, tests: exactly what CI runs
 ```
 
-To debug the VS Code extension, open the repo in VS Code and press **F5**.
+To try the dashboard from source, run `npm run build && OPENCODE_HOME=/tmp/oc node packages/cli/dist/bin.js`.
 
 ## Workflow
 
@@ -25,7 +25,7 @@ To debug the VS Code extension, open the repo in VS Code and press **F5**.
 
    Closes #12
    ```
-   Scopes: `core`, `daemon`, `cli`, `vscode`, `repo`, `ci`, `docs`, `deps`.
+   Scopes: `core`, `daemon`, `cli`, `website`, `repo`, `ci`, `docs`, `deps`.
 4. **Keep up to date** with `git pull --rebase origin main`.
 5. **Open a PR.** The title must be a Conventional Commit, because it becomes the squash commit. Fill in the template.
 6. **CI must be green** (`ci`, `pr-title`), and review conversations must be resolved.

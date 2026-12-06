@@ -34,6 +34,12 @@ describe('config', () => {
     expect(c.models).toEqual({ triage: 'haiku', plan: 'opus', deep: 'opus' });
   });
 
+  it('still loads configs written for the removed VS Code extension', () => {
+    const p = join(tmp(), 'config.json');
+    writeFileSync(p, JSON.stringify({ notifications: { os: false, vscode: false } }));
+    expect(loadConfig(p).notifications).toEqual({ os: false });
+  });
+
   it('rejects invalid values with a readable error', () => {
     const p = join(tmp(), 'config.json');
     writeFileSync(p, JSON.stringify({ pollIntervalSec: 5 }));

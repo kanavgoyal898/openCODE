@@ -6,7 +6,7 @@ This is the canonical instruction file for **every AI coding agent** (Claude Cod
 
 **openCODE** watches GitHub repositories the user chooses for new or updated issues and pull requests. It alerts the user and uses the **Claude Code CLI in headless mode** (`claude -p`) to analyse each item. For each one it produces a summary, a plan of action, and a draft comment or review, all before any code is written. A per-repo persistent store (repo profile, cached analyses, notes) means Claude credits are not spent twice on the same thing.
 
-Users interact through a **VS Code extension** and an **`opencode` CLI**. Both are thin clients of a **local daemon**, which owns all state.
+Users interact through a **terminal dashboard** (`opencode`) and one-shot **`opencode` commands**. Both are thin clients of a **local daemon**, which owns all state.
 
 Design details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Decisions: [`docs/adr/`](docs/adr/).
 
@@ -17,7 +17,6 @@ packages/core/     Shared library: SQLite store (CRUD), GitHub client/poller, re
                    Claude runner, prompts + zod schemas, triage/plan/implement pipelines, cache, budget
 packages/daemon/   Long-running process: scheduler, persistent job queue, JSON-RPC over a unix socket
 packages/cli/      `opencode` binary (commander) and the terminal dashboard (Ink, src/dashboard/); thin RPC clients
-packages/vscode/   VS Code extension (esbuild bundle); a thin RPC client, with NO native deps
 website/           Landing page: standalone Next.js app (own package-lock, NOT a workspace), deployed on Vercel
 docs/              ARCHITECTURE.md, ADRs
 .github/           CI workflows, templates, CODEOWNERS, dependabot
@@ -34,7 +33,6 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 | Lint / format          | `npm run lint` · `npm run format` · `npm run format:check`                       |
 | Test                   | `npm test` (vitest). Single file: `npx vitest run packages/core/src/x.test.ts`   |
 | **Everything CI runs** | `npm run check`, which must pass before every commit                             |
-| Debug extension        | Open the repo in VS Code and press F5 (Extension Development Host)               |
 | Dashboard from source  | `npm run build && OPENCODE_HOME=/tmp/oc node packages/cli/dist/bin.js`           |
 | Website                | `cd website && npm ci && npm run dev` (CI: `npm run typecheck && npm run build`) |
 
@@ -58,7 +56,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 <optional footers: Closes #12 · BREAKING CHANGE: … · Co-Authored-By: …>
 ```
 
-- Scopes: `core`, `daemon`, `cli`, `vscode`, `website`, `repo`, `ci`, `docs`, `deps`.
+- Scopes: `core`, `daemon`, `cli` (including the dashboard), `website`, `repo`, `ci`, `docs`, `deps`.
 - A breaking change uses `feat(core)!: …` and/or a `BREAKING CHANGE:` footer.
 - Each commit should be atomic and leave the build green.
 - Commits authored by an AI agent end with the agent's `Co-Authored-By:` trailer.
@@ -89,12 +87,13 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - TypeScript `strict`, ESM (`"type": "module"`, `NodeNext`). Use `.js` extensions in relative imports.
 - Validate every external boundary with **zod**: GitHub responses used for logic, Claude output, RPC params, config files, and DB import files.
 - No `any` without a justifying comment. Prefer small pure functions in `core`, and keep I/O at the edges.
-- `packages/vscode` must **not** depend on native modules (better-sqlite3 and the like). It talks to the daemon over RPC only, and imports core **only** via `@opencode/core/rpc` (never `@opencode/core`). Keep `packages/core/src/rpc/` free of non-`node:` imports; a test enforces this. ESLint rejects runtime imports of `@opencode/core`, the daemon or SQLite in the extension (type-only imports are fine). `npm run build` also bundles the extension to `packages/vscode/bundle/`.
+- Clients (the CLI commands and the dashboard) never open the database: they talk to the daemon over RPC. Keep `packages/core/src/rpc/` free of non-`node:` imports so any client can load it without native modules; a test enforces this.
+- **Dashboard** (`packages/cli/src/dashboard/`, Ink + React, loaded only when it opens): keep logic in the pure `model.ts`/`state.ts`/`detail.ts`, and every action that posts, pushes or deletes behind a `Confirm` dialog that shows exactly what will happen (posting shows the exact text and pins it with `draftBodyHash`). Render untrusted text through `clean`/`line1` so terminal escapes can't reach the screen. Cover new keys in `App.test.tsx`, which drives the real daemon service through a fake terminal.
 - **RPC changes:** bump `PROTOCOL_VERSION` (`packages/core/src/rpc/protocol.ts`) for any incompatible change to methods, params or results. Adding a new method is compatible (clients report "method not found" from an older daemon with a hint to restart it). Adding a param to an existing method is **not** compatible, because the daemon's param schemas are strict, so bump.
 - **DB schema changes:** edit `packages/core/src/db/schema.ts`, then run `npm run db:generate -w @opencode/core -- --name <change>`, and commit the generated SQL plus `drizzle/meta`. **Never edit a migration that has been merged**; add a new one instead. Migrations run automatically in `openDb()`. Also add any new column to the row schemas in `packages/core/src/store/transfer.ts` (a test fails if the export schema and the tables diverge). If the backup shape changes incompatibly, bump `EXPORT_VERSION` and add an `upgrade()` step.
 - **Workspace packages** depend on each other with `"*"`, never an exact version, so release bumps can't break `npm ci`. A new package needs two `extra-files` entries in `release-please-config.json`: its `package.json` version and its `package-lock.json` entry (`$.packages['packages/<name>'].version`).
-- All DB access goes through `packages/core/src/store/*`. No ad-hoc SQL in the daemon, CLI or extension.
-- Errors: throw typed errors from `core`. The CLI and extension present them to the user, never as raw stack traces.
+- All DB access goes through `packages/core/src/store/*`. No ad-hoc SQL in the daemon or the CLI.
+- Errors: throw typed errors from `core`. The CLI and the dashboard present them to the user (`describeError`), never as raw stack traces.
 - Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
 - **Website:** `website/` is a standalone Next.js app with its own lockfile, outside the npm workspaces, so the root `npm ci` stays lean. Root ESLint ignores it; Prettier still formats it. The `website` workflow type-checks and builds it on changes.

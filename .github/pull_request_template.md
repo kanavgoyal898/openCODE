@@ -16,7 +16,7 @@ Closes #
 
 ## How was this tested?
 
-<!-- Commands run, new tests, screenshots for VS Code UI changes. -->
+<!-- Commands run, new tests, and a screenshot or text capture for dashboard changes. -->
 
 ## Checklist
 
