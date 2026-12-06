@@ -569,7 +569,6 @@ flowchart LR
   cli["@opencode/cli<br/>opencode binary + dashboard"] --> core["@opencode/core<br/>all the logic"]
   daemon["@opencode/daemon<br/>long-running process"] --> core
   cli -.->|"starts, then talks to over JSON-RPC"| daemon
-  website["website/<br/>Next.js landing page<br/>(not a workspace)"]
 ```
 
 Dependencies only point one way: `cli` and `daemon` depend on `core`. The CLI never imports the daemon at runtime; it starts it as a separate process and talks to it over the socket.
@@ -603,7 +602,6 @@ packages/
     src/daemon.ts            starting, stopping and connecting to the daemon
     src/service.ts           `daemon install`: launchd plist and systemd unit
     src/testing/             the in-process fake daemon the end-to-end tests share
-website/                     the landing page: a standalone Next.js app, not an npm workspace
 docs/
   ARCHITECTURE.md            the living design document
   adr/                       architecture decision records

@@ -8,9 +8,9 @@ export default tseslint.config(
       '**/dist/**',
       '**/node_modules/**',
       'coverage/**',
-      'website/**',
-      // Build output left behind by the removed VS Code extension (1.x) in existing clones.
+      // Leftovers of removed projects (the VS Code extension, the website) in existing clones.
       'packages/vscode/**',
+      'website/**',
     ],
   },
   js.configs.recommended,

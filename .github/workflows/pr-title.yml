@@ -35,7 +35,6 @@ jobs:
             ci
             docs
             deps
-            website
             main
           requireScope: false
           # Dependabot titles start with "Bump"; they are labelled `dependencies`, so skip the subject check.
