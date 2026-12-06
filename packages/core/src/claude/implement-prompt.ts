@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { fence } from './analysis-prompts.js';
+// Commands can come from a profile Claude wrote from repo content: never live Markdown in a PR.
+import { codeSpan } from './profile-prompt.js';
 
 export const ImplementOutputSchema = z.object({
   summary: z.string().describe('What you changed and why, in a few sentences'),
@@ -58,7 +60,7 @@ export function buildImplementPrompt(c: ImplementContext): string {
   if (c.notes.length) parts.push(fence('maintainer_notes', c.notes.map((n) => `- ${n}`).join('\n')));
   if (c.prTemplate) parts.push(fence('pull_request_template', c.prTemplate));
   parts.push(
-    'When done, report what you changed, the checks you ran and their result, and propose a PR title and description.',
+    'When done, report what you changed and the checks you ran with their results (in the report, not in the PR description), and propose a PR title and description.',
   );
   return parts.join('\n\n');
 }
@@ -103,11 +105,11 @@ export function buildFixPrompt(c: {
 }
 
 /** Marks the section openCODE appends to a PR description (and replaces when it refreshes it). */
-export const VERIFICATION_HEADING = '## Verification';
+export const VERIFICATION_MARKER = '<!-- opencode:verification -->';
 
 /**
- * The factual part of a PR description: the checks openCODE ran on the final commit and the
- * self-review's verdict. Deterministic, so it never claims more than what actually happened.
+ * The factual part of a PR description: the checks openCODE ran on the commit that is pushed,
+ * and the self-review's verdict. Deterministic, so it never claims more than what happened.
  * Empty when there is nothing to report.
  */
 export function renderPrVerification(v: {
@@ -129,28 +131,38 @@ export function renderPrVerification(v: {
         : c.exitCode === null
           ? 'could not run'
           : `failed (exit ${c.exitCode})`;
-    lines.push(`- \`${c.command}\`: ${verdict}`);
+    lines.push(`- ${codeSpan(c.command)}: ${verdict}`);
   }
   const r = v.review;
-  if (r) {
+  const findings = (n: number) => `${n} must-fix finding${n === 1 ? '' : 's'}`;
+  // A review of an earlier version says nothing about this one, unless its findings were fixed.
+  if (r && (!r.stale || r.fixedInRound)) {
     lines.push(
-      r.verdict === 'ready' && !r.mustFix
-        ? '- Automated read-only code review: no must-fix findings'
-        : r.fixedInRound
-          ? `- Automated read-only code review: ${r.mustFix} must-fix finding${r.mustFix === 1 ? '' : 's'}, addressed in a follow-up round`
-          : `- Automated read-only code review: ${r.mustFix} must-fix finding${r.mustFix === 1 ? '' : 's'} not yet addressed`,
+      `- Automated read-only code review: ${
+        !r.mustFix
+          ? 'no must-fix findings'
+          : r.fixedInRound
+            ? `${findings(r.mustFix)}, addressed in a follow-up round`
+            : `${findings(r.mustFix)} not yet addressed`
+      }`,
     );
   }
   if (!lines.length) return '';
   const at = v.commitSha ? ` on ${v.commitSha.slice(0, 7)}` : '';
-  return [VERIFICATION_HEADING, '', `Run locally with openCODE${at}:`, '', ...lines].join('\n');
+  return [VERIFICATION_MARKER, '## Verification', '', `Run locally with openCODE${at}:`, '', ...lines].join(
+    '\n',
+  );
 }
 
-/** `body` with its Verification section (re)placed at the end. */
+/**
+ * `body` with openCODE's Verification section (re)placed at the end. Only the section after
+ * openCODE's own marker is replaced, so a "Verification" heading from the repo's template stays.
+ */
 export function withVerification(body: string, verification: string): string {
-  const i = body.indexOf(`\n${VERIFICATION_HEADING}\n`);
+  const i = body.lastIndexOf(VERIFICATION_MARKER);
   const own = (i >= 0 ? body.slice(0, i) : body).trimEnd();
-  return verification ? `${own}\n\n${verification}\n` : `${own}\n`;
+  if (!verification) return own ? `${own}\n` : '';
+  return own ? `${own}\n\n${verification}\n` : `${verification}\n`;
 }
 
 /** A check openCODE ran itself, as the Markdown needs it (see `pipeline/checks.ts`). */

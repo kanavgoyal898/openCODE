@@ -1,6 +1,15 @@
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { z } from 'zod';
 import { BudgetExceededError, MIN_RUN_BUDGET_USD, reserveBudget } from '../budget.js';
 import { buildReviewFixPrompt } from '../claude/review-prompt.js';
@@ -533,7 +542,7 @@ export async function reviewImplementation(
     reviewNote: null,
   };
   replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
-  refreshPrDraft(deps, item, cur.analysis.id, record);
+  await refreshPrDraft(deps, item, cur.analysis.id, record);
   recordEvent(deps.db, {
     type: 'implement.reviewed',
     repoId: repo.id,
@@ -610,7 +619,7 @@ export async function recheckImplementation(
       record,
       renderImplementMd(record, { ...record, checks }),
     );
-    refreshPrDraft(deps, item, analysis.id, record);
+    await refreshPrDraft(deps, item, analysis.id, record);
     recordEvent(deps.db, {
       type: 'implement.checked',
       repoId: repo.id,
@@ -638,10 +647,21 @@ const prDraftBody = (r: ImplementRecord) =>
 
 /**
  * After a re-check or a new review, bring an untouched PR description's Verification section up
- * to date. A user-edited one is theirs (§6.4) and is left alone.
+ * to date, but only while the worktree is exactly the commit that gets pushed: results for other
+ * code (new commits, uncommitted edits) must not be claimed for it. A user-edited description is
+ * theirs (§6.4) and is left alone.
  */
-function refreshPrDraft(deps: AnalysisDeps, item: Item, analysisId: number, record: ImplementRecord): void {
+async function refreshPrDraft(
+  deps: AnalysisDeps,
+  item: Item,
+  analysisId: number,
+  record: ImplementRecord,
+): Promise<void> {
   if (item.kind !== 'issue' || !record.commitSha) return;
+  const mirror = deps.mirrorFor(getRepo(deps.db, item.repoId));
+  const head = (await mirror.git(['rev-parse', 'HEAD'], record.worktree)).trim();
+  const dirty = (await mirror.git(['status', '--porcelain'], record.worktree)).trim();
+  if (head !== record.commitSha || dirty) return;
   const open = listDrafts(deps.db, { itemId: item.id, type: 'pr', status: 'draft' });
   if (!open.length || open.some((d) => d.userEdited)) return;
   syncPrDraft(deps, item.id, analysisId, record);
@@ -659,18 +679,37 @@ const PR_TEMPLATE_PATHS = [
 const PR_TEMPLATE_LIMIT = 8 * 1024;
 
 /**
- * The repository's PR template, if any. Only a regular file inside the worktree is read (never a
- * symlink, which could point anywhere on the machine), and only its first few KB.
+ * The repository's PR template, if any. Only a regular file that really is inside the worktree is
+ * read: never through a symlink, the file's or a parent folder's (it could point anywhere on the
+ * machine), and never more than its first `PR_TEMPLATE_LIMIT` bytes.
  */
 export function readPrTemplate(worktree: string): string | null {
+  let root: string;
+  try {
+    root = realpathSync(worktree);
+  } catch {
+    return null;
+  }
   for (const rel of PR_TEMPLATE_PATHS) {
     const path = join(worktree, rel);
     try {
       if (!lstatSync(path).isFile()) continue;
-      const text = readFileSync(path, 'utf8').slice(0, PR_TEMPLATE_LIMIT).trim();
-      if (text) return text;
+      if (realpathSync(path) !== join(root, rel) || !realpathSync(path).startsWith(root + sep)) continue;
+      const fd = openSync(path, 'r');
+      try {
+        const buf = Buffer.alloc(PR_TEMPLATE_LIMIT);
+        const n = readSync(fd, buf, 0, PR_TEMPLATE_LIMIT, 0);
+        const text = buf
+          .subarray(0, n)
+          .toString('utf8')
+          .replace(/\uFFFD$/, '')
+          .trim();
+        if (text) return text;
+      } finally {
+        closeSync(fd);
+      }
     } catch {
-      // not there
+      // not there, or not readable
     }
   }
   return null;
