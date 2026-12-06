@@ -195,6 +195,28 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
       });
     }
     if (d.impl.fixStopped) L.push({ text: line1(d.impl.fixStopped), tone: 'warn' });
+    const review = d.impl.review;
+    if (review) {
+      const fixed = review.fixedInRound
+        ? `  ·  addressed in fix round ${review.fixedInRound}`
+        : review.stale
+          ? '  ·  of an earlier version (w reviews this one)'
+          : '';
+      L.push({
+        text:
+          review.verdict === 'ready'
+            ? `Self-review: ready${fixed}`
+            : `Self-review: needs changes, ${review.mustFix} must-fix${fixed}`,
+        tone: review.verdict === 'ready' || review.fixedInRound ? 'success' : 'warn',
+      });
+      for (const f of reviewFindings(d, review.analysisId)) {
+        L.push({
+          text: `  ${line1(f.severity)}  ${line1(f.path)}${f.line ? `:${f.line}` : ''}  ${line1(f.issue)}`,
+          tone: f.severity === 'must-fix' ? 'danger' : f.severity === 'should-fix' ? 'warn' : 'dim',
+        });
+      }
+    }
+    if (d.impl.reviewNote) L.push({ text: line1(d.impl.reviewNote), tone: 'warn' });
     L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
   }
 
@@ -223,6 +245,28 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
   return L;
 }
 
+interface Finding {
+  severity: string;
+  path: string;
+  line: number | null;
+  issue: string;
+}
+
+/** The findings of a stored self-review (the daemon validated it; this only guards the shape). */
+function reviewFindings(d: Detail, analysisId: number): Finding[] {
+  const out = d.analyses.find((a) => a.id === analysisId)?.output as { findings?: unknown } | undefined;
+  if (!Array.isArray(out?.findings)) return [];
+  return out.findings.filter(
+    (f): f is Finding =>
+      typeof f === 'object' &&
+      f !== null &&
+      typeof (f as Finding).severity === 'string' &&
+      typeof (f as Finding).path === 'string' &&
+      (typeof (f as Finding).line === 'number' || (f as Finding).line === null) &&
+      typeof (f as Finding).issue === 'string',
+  );
+}
+
 /** Key hints for what makes sense next, mirroring `opencode show`'s "Next" section. */
 export function nextSteps(d: Detail): string[] {
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
@@ -230,6 +274,9 @@ export function nextSteps(d: Detail): string[] {
   if (!plan) return ['p  plan this item'];
   if (postableDraft(d)) next.push('a  review and post the draft    e  edit it    d  discard it');
   if (!d.impl && workable(d) && plan.outputMd?.trim()) next.push('i  implement the plan in a local worktree');
+  if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {
+    next.push('w  review the changes (read-only)');
+  }
   if (d.impl?.commitSha && workable(d)) next.push('o  push and open the pull request');
   if (d.impl) next.push('v  view the changes');
   next.push('r  refine the plan');

@@ -71,8 +71,16 @@ export interface Implementation {
     timedOut: boolean;
     outputTail: string;
   }[];
-  fixRounds?: { round: number; costUsd: number }[];
+  fixRounds?: { round: number; costUsd: number; reason?: 'checks' | 'review' }[];
   fixStopped?: string | null;
+  review?: {
+    analysisId: number;
+    verdict: 'ready' | 'needs-changes';
+    mustFix: number;
+    fixedInRound: number | null;
+    stale?: boolean;
+  } | null;
+  reviewNote?: string | null;
 }
 
 export interface Detail {

@@ -21,7 +21,7 @@ export const ITEM_STATUSES = [
   'done',
   'ignored',
 ] as const;
-export const ANALYSIS_STAGES = ['triage', 'plan', 'refine', 'implement'] as const;
+export const ANALYSIS_STAGES = ['triage', 'plan', 'refine', 'implement', 'self-review'] as const;
 export const DRAFT_TYPES = ['comment', 'review', 'pr'] as const;
 export const DRAFT_STATUSES = ['draft', 'posted', 'discarded'] as const;
 

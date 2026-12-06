@@ -33,6 +33,8 @@ export * from './pipeline/profile.js';
 export * from './pipeline/analyze.js';
 export * from './pipeline/implement.js';
 export * from './pipeline/checks.js';
+export * from './pipeline/self-review.js';
+export * from './claude/review-prompt.js';
 export * from './pipeline/open-pr.js';
 export * from './claude/implement-prompt.js';
 export { openDb, MIGRATIONS_DIR, type Db, type DbHandle } from './db/client.js';

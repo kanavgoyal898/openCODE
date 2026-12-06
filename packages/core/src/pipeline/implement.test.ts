@@ -32,6 +32,8 @@ import {
   recheckImplementation,
 } from './implement.js';
 import type { CommandExecutor } from './checks.js';
+import { SelfReviewOutputSchema, type SelfReviewOutput } from '../claude/review-prompt.js';
+import { reviewImplementation } from './implement.js';
 import { checksHash } from '../rpc/checks.js';
 import { ConflictError } from '../store/errors.js';
 import { updateRepo } from '../store/repos.js';
@@ -99,7 +101,8 @@ beforeEach(() => {
   deps = {
     db: h.db,
     request: async () => ({ status: 200, headers: {}, data: [] }),
-    config: defaultConfig(),
+    // The self-review step has its own tests below.
+    config: { ...defaultConfig(), implement: { fixRounds: 2, selfReview: false } },
     ledger: new BudgetLedger(),
     mirrorFor: (r) =>
       new RepoMirror(
@@ -150,7 +153,7 @@ describe('implementItem', () => {
   it('runs the repo checks itself in the worktree, without credentials, and records real exit codes', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test', lint: 'npm run lint' } } });
-    deps.config = { ...deps.config, implement: { fixRounds: 0 } }; // just the checks (fix rounds: below)
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } }; // just the checks (fix rounds: below)
     const seen: { command: string; cwd: string; token: string | undefined; git: string | undefined }[] = [];
     deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
       seen.push({ command, cwd: o.cwd, token: o.env.GITHUB_TOKEN, git: o.env.GIT_CONFIG_GLOBAL });
@@ -299,7 +302,9 @@ describe('implementItem', () => {
       expect(git(r.output.worktree, 'rev-list', '--count', `${r.output.baseSha}..HEAD`)).toBe('1');
       expect(git(r.output.worktree, 'show', 'HEAD:src.js')).toContain('// 1');
       expect(r.output.checks[0]?.exitCode).toBe(0);
-      expect(r.output.fixRounds).toEqual([{ round: 1, costUsd: 0.4, checks: { test: 0 }, failed: false }]);
+      expect(r.output.fixRounds).toEqual([
+        { round: 1, reason: 'checks', costUsd: 0.4, checks: { test: 0 }, failed: false },
+      ]);
       expect(r.output.fixStopped).toBeNull();
       expect(r.costUsd).toBeCloseTo(0.8);
       expect(r.analysis.costUsd).toBeCloseTo(0.8);
@@ -317,7 +322,7 @@ describe('implementItem', () => {
       expect(r.output.commitSha).not.toBeNull(); // the work is kept, failing checks and all
 
       runner.mockClear();
-      deps.config = { ...deps.config, implement: { fixRounds: 0 } };
+      deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
       const again = await implementItem(deps, item.id, { restart: true });
       expect(runner).toHaveBeenCalledTimes(1);
       expect(again.output).toMatchObject({ fixRounds: [], fixStopped: null });
@@ -346,7 +351,9 @@ describe('implementItem', () => {
       });
       const failed = await implementItem(deps, item.id, { restart: true });
       expect(failed.output.fixStopped).toMatch(/^Fix round 1 failed: /);
-      expect(failed.output.fixRounds).toEqual([{ round: 1, costUsd: 0.2, checks: {}, failed: true }]);
+      expect(failed.output.fixRounds).toEqual([
+        { round: 1, reason: 'checks', costUsd: 0.2, checks: {}, failed: true },
+      ]);
       expect(failed.analysis.outputMd).toContain('- Round 1 ($0.20): failed; its changes were dropped');
       // Its half-finished edits are gone: the worktree is the last good commit again.
       expect(git(failed.output.worktree, 'status', '--porcelain')).toBe('');
@@ -655,5 +662,183 @@ describe('openPullRequest', () => {
 
   it('splits title and body', () => {
     expect(splitPrDraft('# fix: x\n\nbody\nmore')).toEqual({ title: 'fix: x', body: 'body\nmore' });
+  });
+});
+
+describe('self-review', () => {
+  let reviews: SelfReviewOutput[];
+  beforeEach(() => {
+    plan();
+    deps.config = { ...deps.config, implement: { fixRounds: 2, selfReview: true } };
+    reviews = [];
+    let n = 0;
+    edit = (cwd) => writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${n++}\n`);
+    const implement = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => {
+      if (o.schema !== SelfReviewOutputSchema) return implement(o);
+      const data = reviews.shift() ?? { verdict: 'ready', summary: 'Fine.', findings: [] };
+      return { ...(await implement({ ...o, cwd: baseDir })), data: data as never, costUsd: 0.1 };
+    });
+  });
+  const mustFix: SelfReviewOutput = {
+    verdict: 'needs-changes',
+    summary: 'Misses the undefined case.',
+    findings: [
+      {
+        severity: 'must-fix',
+        path: 'src.js',
+        line: 1,
+        issue: 'undefined config still crashes',
+        suggestion: 'check == null',
+      },
+      { severity: 'nit', path: 'src.js', line: 1, issue: 'style', suggestion: 'x' },
+    ],
+  };
+
+  it('reviews the diff read-only after implementing, and caches it on the diff', async () => {
+    const r = await implementItem(deps, item.id);
+    const call = runner.mock.calls[1]![0];
+    expect(call).toMatchObject({ mode: 'analysis', schema: SelfReviewOutputSchema, cwd: r.output.worktree });
+    expect(call.resumeSessionId).toBeUndefined(); // a fresh reviewer, not the implementer
+    expect(call.prompt).toContain('+if (config) run(config)');
+    expect(call.prompt).toContain('1. Add a null check');
+    expect(call.maxBudgetUsd).toBeLessThanOrEqual(deps.config.budget.perRunUsd);
+    expect(r.output.review).toMatchObject({ verdict: 'ready', mustFix: 0, fixedInRound: null });
+    expect(r.output.fixRounds).toEqual([]);
+    expect(r.costUsd).toBeCloseTo(0.5);
+    expect(r.analysis.costUsd).toBeCloseTo(0.4); // the review keeps its own record
+    expect(r.analysis.outputMd).toContain('## Self-review\n- Ready: 0 must-fix findings');
+
+    // Asking again about the same change is free.
+    const again = await reviewImplementation(deps, item.id);
+    expect(again).toMatchObject({ cached: true, costUsd: 0 });
+    expect(runner).toHaveBeenCalledTimes(2);
+    const forced = await reviewImplementation(deps, item.id, { force: true });
+    expect(forced.cached).toBe(false);
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives must-fix findings one fix round in the same session', async () => {
+    reviews.push(mustFix);
+    const r = await implementItem(deps, item.id);
+    expect(runner).toHaveBeenCalledTimes(3);
+    const fix = runner.mock.calls[2]![0];
+    expect(fix).toMatchObject({ mode: 'implement', resumeSessionId: 's' });
+    expect(fix.prompt).toContain('undefined config still crashes');
+    expect(fix.prompt).not.toContain('style'); // only must-fix findings
+    expect(fix.prompt).toContain('<review_findings>');
+    expect(fix.maxBudgetUsd).toBeCloseTo(3 - 0.4 - 0.1);
+    expect(r.output.fixRounds).toEqual([
+      { round: 1, reason: 'review', costUsd: 0.4, checks: {}, failed: false },
+    ]);
+    expect(r.output.review).toMatchObject({ verdict: 'needs-changes', mustFix: 1, fixedInRound: 1 });
+    expect(r.output.reviewNote).toBeNull();
+    expect(git(r.output.worktree, 'show', 'HEAD:src.js')).not.toContain('// 0'); // the fix is committed
+  });
+
+  it('gives must-fix findings their own round even when fixRounds is 0, and survives a failed review', async () => {
+    reviews.push(mustFix);
+    deps.config = { ...deps.config, implement: { fixRounds: 0, selfReview: true } };
+    const own = await implementItem(deps, item.id);
+    expect(own.output.fixRounds).toMatchObject([{ round: 1, reason: 'review', failed: false }]);
+    expect(own.output.review).toMatchObject({ fixedInRound: 1, stale: true });
+    expect(own.analysis.outputMd).toContain('- Needs changes: 1 must-fix finding (addressed in fix round 1)');
+
+    const implement = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => {
+      if (o.schema === SelfReviewOutputSchema)
+        throw new ClaudeRunError('timed out', 'error_timeout', 0.05, 's');
+      return implement(o);
+    });
+    const r = await implementItem(deps, item.id, { restart: true });
+    expect(r.output.review).toBeNull();
+    expect(r.output.reviewNote).toBe('Self-review skipped: timed out');
+    expect(r.output.commitSha).not.toBeNull();
+
+    // Any other failure of the optional review is a note too, never a lost implementation.
+    runner.mockImplementation(async (o) => {
+      if (o.schema === SelfReviewOutputSchema) throw new Error('unexpected');
+      return implement(o);
+    });
+    const odd = await implementItem(deps, item.id, { restart: true });
+    expect(odd.output).toMatchObject({ reviewNote: 'Self-review skipped: unexpected', review: null });
+    expect(odd.output.commitSha).not.toBeNull();
+
+    // With the implementation's own cap used up there is no review, and the note says which cap.
+    runner.mockImplementation(implement);
+    deps.config = { ...deps.config, budget: { ...deps.config.budget, implementRunUsd: 0.4 } };
+    const capped = await implementItem(deps, item.id, { restart: true });
+    expect(capped.output.reviewNote).toBe(
+      "Self-review skipped: this implementation's cap (budget.implementRunUsd) is used up.",
+    );
+  });
+
+  it('reviews against the plan that was implemented, not one refined since', async () => {
+    await implementItem(deps, item.id);
+    saveAnalysis(h.db, {
+      itemId: item.id,
+      stage: 'refine',
+      inputHash: 'r',
+      output: {},
+      outputMd: '# Plan B\n\nDo something else',
+    });
+    await reviewImplementation(deps, item.id, { force: true });
+    const prompt = runner.mock.calls.at(-1)![0].prompt;
+    expect(prompt).toContain('1. Add a null check');
+    expect(prompt).not.toContain('Plan B');
+  });
+
+  it("keeps the checks' stop reason when a review round fails, and only blames a review fix for checks it broke", async () => {
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    // Checks round 1 changes nothing; then the review round fails.
+    const implement = runner.getMockImplementation()!;
+    let calls = 0;
+    runner.mockImplementation(async (o) => {
+      calls++;
+      if (o.schema === SelfReviewOutputSchema) return implement(o);
+      if (calls === 2) return { ...(await implement({ ...o, cwd: baseDir })) }; // no change in the worktree
+      if (calls === 4) throw new ClaudeRunError('boom', 'error_during_execution', 0.1, 's');
+      return implement(o);
+    });
+    reviews.push(mustFix);
+    const r = await implementItem(deps, item.id);
+    expect(r.output.fixStopped).toBe('Claude made no further changes in fix round 1.');
+    expect(r.output.reviewNote).toMatch(/^Must-fix findings were not fixed: Fix round 2 failed: boom/);
+
+    // Checks that already failed before a successful review round are not blamed on it.
+    runner.mockImplementation(implement);
+    reviews.push(mustFix);
+    deps.config = { ...deps.config, implement: { fixRounds: 0, selfReview: true } };
+    const again = await implementItem(deps, item.id, { restart: true });
+    expect(again.output.review?.fixedInRound).toBe(1);
+    expect(again.output.reviewNote).toBeNull();
+  });
+
+  it('a re-check clears the "review fix broke checks" note once they pass, and marks a review of an older diff stale', async () => {
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi
+      .fn<CommandExecutor>()
+      .mockResolvedValueOnce({ exitCode: 0, timedOut: false, output: '' })
+      .mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    reviews.push(mustFix);
+    const r = await implementItem(deps, item.id);
+    expect(r.output.reviewNote).toBe('The review fix left failing checks.');
+
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record).toMatchObject({
+      reviewNote: null,
+      fixStopped: null,
+    });
+
+    // A fresh review of the current change, then the user commits something: it is out of date.
+    await reviewImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(false);
+    writeFileSync(join(r.output.worktree, 'extra.js'), 'x\n');
+    git(r.output.worktree, 'add', '.');
+    git(r.output.worktree, 'commit', '-qm', 'mine');
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(true);
   });
 });

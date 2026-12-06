@@ -106,6 +106,7 @@ export const HELP: [string, string][] = [
   ['i', 'implement the plan in a local worktree (asks first)'],
   ['v', 'view the implementation diff'],
   ['T', "run the repo's tests and lint again (free)"],
+  ['w', 'review the changes with a read-only run (free if already reviewed)'],
   ['o', 'push and open the pull request (asks first)'],
   ['g', 'open on GitHub'],
   ['s  x  D', 'star · ignore · done'],
@@ -788,6 +789,21 @@ export function Dashboard(props: DashboardProps) {
             },
           },
         });
+      });
+    }
+    if (input === 'w') {
+      const d = needDetail();
+      if (!d) return;
+      if (!d.impl?.commitSha) return toast('Nothing to review yet (i).');
+      return void act('Reviewing the changes', async (c) => {
+        const r = await c.call<{
+          output: { verdict: string; findings: { severity: string }[] };
+          cached: boolean;
+          costUsd: number;
+        }>('implement.review', { itemId: d.item.id });
+        const must = r.output.findings.filter((f) => f.severity === 'must-fix').length;
+        const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
+        return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
       });
     }
     if (input === 'v') {

@@ -7,6 +7,7 @@ import {
   openDb,
   opencodePaths,
   ImplementOutputSchema,
+  SelfReviewOutputSchema,
   ProfileOutputSchema,
   TriageOutputSchema,
   type DbHandle,
@@ -78,6 +79,19 @@ const request: RequestFn = async (route, params) => {
   throw new Error(`unexpected ${route} ${JSON.stringify(params)}`);
 };
 const outputs = {
+  selfReview: {
+    verdict: 'ready',
+    summary: 'Carries out the plan.',
+    findings: [
+      {
+        severity: 'should-fix',
+        path: 'README.md',
+        line: 3,
+        issue: 'Wording is vague',
+        suggestion: 'Say what was fixed',
+      },
+    ],
+  },
   implement: {
     summary: 'Updated the README',
     changes: [{ path: 'README.md', what: 'note' }],
@@ -157,11 +171,13 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
       text: '',
       data: (o.schema === ImplementOutputSchema
         ? outputs.implement
-        : o.schema === TriageOutputSchema
-          ? outputs.triage
-          : o.schema === ProfileOutputSchema
-            ? outputs.profile
-            : outputs.plan) as never,
+        : o.schema === SelfReviewOutputSchema
+          ? outputs.selfReview
+          : o.schema === TriageOutputSchema
+            ? outputs.triage
+            : o.schema === ProfileOutputSchema
+              ? outputs.profile
+              : outputs.plan) as never,
       costUsd: 0.05,
       usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
       numTurns: 1,
