@@ -94,7 +94,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - **Workspace packages** depend on each other with `"*"`, never an exact version, so release bumps can't break `npm ci`. A new package needs two `extra-files` entries in `release-please-config.json`: its `package.json` version and its `package-lock.json` entry (`$.packages['packages/<name>'].version`).
 - All DB access goes through `packages/core/src/store/*`. No ad-hoc SQL in the daemon or the CLI.
 - Errors: throw typed errors from `core`. The CLI and the dashboard present them to the user (`describeError`), never as raw stack traces.
-- Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose.
+- Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose. The root `overrides` entry forces a patched `esbuild` under `drizzle-kit`'s deprecated `@esbuild-kit/core-utils` (it pins esbuild 0.18, GHSA-67mh-4wv8-2f99); delete it once `drizzle-kit` stops depending on `@esbuild-kit`.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
 - **Website:** `website/` is a standalone Next.js app with its own lockfile, outside the npm workspaces, so the root `npm ci` stays lean. Root ESLint ignores it; Prettier still formats it. The `website` workflow type-checks and builds it on changes.
 - Formatting comes from Prettier, so don't argue with it. Lint must pass with zero errors.
