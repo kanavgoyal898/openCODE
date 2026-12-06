@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.0.0](https://github.com/kanavgoyal898/openCODE/compare/v1.3.0...v2.0.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the VS Code extension ([#40](https://github.com/kanavgoyal898/openCODE/issues/40))
+
+### Features
+
+* add the openCODE logo and a Next.js landing page ([#34](https://github.com/kanavgoyal898/openCODE/issues/34)) ([76a17e9](https://github.com/kanavgoyal898/openCODE/commit/76a17e952cf1086e4988a601b744eff3aee10fd9))
+* **cli:** add an interactive terminal dashboard ([#39](https://github.com/kanavgoyal898/openCODE/issues/39)) ([6b75e46](https://github.com/kanavgoyal898/openCODE/commit/6b75e46c209ff740ce823d5a451c610b28aa5c81))
+* remove the VS Code extension ([#40](https://github.com/kanavgoyal898/openCODE/issues/40)) ([c9010fe](https://github.com/kanavgoyal898/openCODE/commit/c9010fe026d2d99e61f4d5577f750f33143ea9ab))
+* restyle the website with GitHub's Primer and remove the logo ([#38](https://github.com/kanavgoyal898/openCODE/issues/38)) ([f37aa93](https://github.com/kanavgoyal898/openCODE/commit/f37aa93e23480e6b2fa56ec136f955521e555462))
+
+
+### Bug Fixes
+
+* **deps:** force a patched esbuild under drizzle-kit ([#41](https://github.com/kanavgoyal898/openCODE/issues/41)) ([0038699](https://github.com/kanavgoyal898/openCODE/commit/00386996a4188784d2846814c39a16d52a051988))
+
 ## [1.3.0](https://github.com/kanavgoyal898/openCODE/compare/v1.2.0...v1.3.0) (2026-12-05)
 
 
