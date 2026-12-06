@@ -903,6 +903,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       tests: { command: string | null; passed: boolean | null; notes: string };
       followUps: string[];
       checks?: CheckResult[];
+      fixRounds?: { round: number; costUsd: number }[];
+      fixStopped?: string | null;
     };
   }
   const showImplementation = (r: WImplementation['record'], diffStat: string) => {
@@ -913,6 +915,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (r.checks?.length) {
       out('Checks (run by openCODE):');
       showChecks(r.checks);
+      const n = r.fixRounds?.length ?? 0;
+      if (n) {
+        const cost = usd(r.fixRounds!.reduce((t, x) => t + x.costUsd, 0));
+        out(s.dim(`Claude had ${n} fix round${n === 1 ? '' : 's'} after failing checks (${cost}).`));
+      }
+      if (r.fixStopped) out(s.yellow(`! ${line1(r.fixStopped)}`));
     } else if (r.commitSha) {
       out(`Checks:   ${s.dim('none: no test or lint command is known (see `opencode repo set --help`)')}`);
     }
@@ -931,7 +939,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { yes?: boolean }) => {
       const { repo, item } = await itemByRef(ref);
-      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      const { commands: checks } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'repos.checks',
+        { id: repo.id },
+      );
       if (!checks.length) {
         throw new UsageError(
           `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
@@ -957,7 +968,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
       const { repo, item, ref: r } = await itemByRef(ref);
-      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      const { commands: checks, fixRounds } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'repos.checks',
+        { id: repo.id },
+      );
       out(
         checks.length
           ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
@@ -965,6 +979,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
               'No test or lint command is known, so openCODE runs no checks afterwards (see `opencode repo set --help`).',
             ),
       );
+      if (checks.length && fixRounds) {
+        out(
+          s.dim(
+            `If a check fails, Claude gets its output and tries to fix it (up to ${fixRounds} round${fixRounds === 1 ? '' : 's'}, same cap).`,
+          ),
+        );
+      }
       await confirm(
         `Let Claude edit files and run commands (including ${r.owner}/${r.name}'s own build and test scripts) ` +
           `in a separate worktree on your machine? Nothing is pushed or posted.`,

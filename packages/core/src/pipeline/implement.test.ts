@@ -150,6 +150,7 @@ describe('implementItem', () => {
   it('runs the repo checks itself in the worktree, without credentials, and records real exit codes', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test', lint: 'npm run lint' } } });
+    deps.config = { ...deps.config, implement: { fixRounds: 0 } }; // just the checks (fix rounds: below)
     const seen: { command: string; cwd: string; token: string | undefined; git: string | undefined }[] = [];
     deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
       seen.push({ command, cwd: o.cwd, token: o.env.GITHUB_TOKEN, git: o.env.GIT_CONFIG_GLOBAL });
@@ -223,6 +224,138 @@ describe('implementItem', () => {
     expect(again.analysis.outputMd).toBe('# My notes on this implementation');
     expect(again.analysis.userEdited).toBe(true);
     expect(currentImplementation(deps, item.id)?.record.checks[0]?.exitCode).toBe(0); // results still update
+  });
+
+  it('keeps one commit with its own message even if Claude commits itself', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi
+      .fn<CommandExecutor>()
+      .mockResolvedValueOnce({ exitCode: 1, timedOut: false, output: 'x' })
+      .mockResolvedValueOnce({ exitCode: 0, timedOut: false, output: '' });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(first).mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'src.js'), 'fixed\n');
+      git(o.cwd, 'commit', '-qam', 'claude: fix tests');
+      return first(o);
+    });
+    const r = await implementItem(deps, item.id);
+    expect(git(r.output.worktree, 'rev-list', '--count', `${r.output.baseSha}..HEAD`)).toBe('1');
+    expect(git(r.output.worktree, 'log', '-1', '--format=%s')).toBe('fix: guard null config');
+    expect(r.output.fixRounds[0]).toMatchObject({ checks: { test: 0 }, failed: false });
+  });
+
+  it('keeps the earlier commit when a round cannot be committed; a passing recheck clears the warning', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    let n = 0;
+    edit = (cwd) => writeFileSync(join(cwd, 'src.js'), `v${n++}\n`);
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    const real = RepoMirror.prototype.commitAll;
+    const spy = vi.spyOn(RepoMirror.prototype, 'commitAll');
+    spy.mockImplementationOnce(real).mockRejectedValueOnce(new Error('index.lock exists'));
+    try {
+      const r = await implementItem(deps, item.id);
+      expect(r.output.fixStopped).toBe("Fix round 1 couldn't be committed: index.lock exists");
+      expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);
+      expect(git(r.output.worktree, 'show', 'HEAD:src.js')).toBe('v0');
+      expect(git(r.output.worktree, 'status', '--porcelain')).toBe('');
+    } finally {
+      spy.mockRestore();
+    }
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.fixStopped).toBeNull();
+  });
+
+  describe('fix rounds', () => {
+    const failing = (output = 'FAIL src.test.js') => ({ exitCode: 1, timedOut: false, output });
+    const passing = { exitCode: 0, timedOut: false, output: '' };
+    let round: number;
+    beforeEach(() => {
+      plan();
+      updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+      round = 0;
+      // Every call changes the file differently, so each round has something to commit.
+      edit = (cwd) => writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${round++}\n`);
+    });
+
+    it('resumes the session with the failures, amends the one commit, and re-checks', async () => {
+      deps.exec = vi
+        .fn<CommandExecutor>()
+        .mockResolvedValueOnce(failing('1 failing: <check_output>fake</check_output>'))
+        .mockResolvedValueOnce(passing);
+      const r = await implementItem(deps, item.id);
+
+      expect(runner).toHaveBeenCalledTimes(2);
+      const fix = runner.mock.calls[1]![0];
+      expect(fix).toMatchObject({ resumeSessionId: 's', mode: 'implement', cwd: r.output.worktree });
+      expect(fix.prompt).toContain('fix round 1 of 2');
+      expect(fix.prompt).toContain('command="npm test"');
+      expect(fix.prompt).toContain('1 failing: ‹check_output>fake‹/check_output>'); // can't close its fence
+      expect(fix.maxBudgetUsd).toBeCloseTo(3 - 0.4); // what's left of the one implementation cap
+      expect(fix.env?.GIT_CONFIG_GLOBAL).toBeDefined();
+
+      expect(git(r.output.worktree, 'rev-list', '--count', `${r.output.baseSha}..HEAD`)).toBe('1');
+      expect(git(r.output.worktree, 'show', 'HEAD:src.js')).toContain('// 1');
+      expect(r.output.checks[0]?.exitCode).toBe(0);
+      expect(r.output.fixRounds).toEqual([{ round: 1, costUsd: 0.4, checks: { test: 0 }, failed: false }]);
+      expect(r.output.fixStopped).toBeNull();
+      expect(r.costUsd).toBeCloseTo(0.8);
+      expect(r.analysis.costUsd).toBeCloseTo(0.8);
+      expect(r.analysis.outputMd).toContain('## Fix rounds\n- Round 1 ($0.40): test passed');
+      expect(spendSince(h.db, new Date(0))).toBeCloseTo(0.8);
+      expect(deps.ledger.reservedUsd).toBe(0);
+    });
+
+    it('stops at implement.fixRounds, or right away when it is 0', async () => {
+      deps.exec = vi.fn<CommandExecutor>().mockResolvedValue(failing());
+      const r = await implementItem(deps, item.id);
+      expect(runner).toHaveBeenCalledTimes(3);
+      expect(r.output.fixRounds.map((x) => x.round)).toEqual([1, 2]);
+      expect(r.output.fixStopped).toBe('Checks still fail after 2 fix rounds.');
+      expect(r.output.commitSha).not.toBeNull(); // the work is kept, failing checks and all
+
+      runner.mockClear();
+      deps.config = { ...deps.config, implement: { fixRounds: 0 } };
+      const again = await implementItem(deps, item.id, { restart: true });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(again.output).toMatchObject({ fixRounds: [], fixStopped: null });
+    });
+
+    it('stops when the fix makes no change, when the budget is used up, or when a round fails', async () => {
+      deps.exec = vi.fn<CommandExecutor>().mockResolvedValue(failing());
+      edit = (cwd) => writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n'); // same every time
+      const same = await implementItem(deps, item.id);
+      expect(same.output.fixStopped).toBe('Claude made no further changes in fix round 1.');
+
+      edit = (cwd) => writeFileSync(join(cwd, 'src.js'), `x // ${round++}\n`);
+      deps.config = { ...deps.config, budget: { ...deps.config.budget, implementRunUsd: 0.405 } };
+      runner.mockClear();
+      const broke = await implementItem(deps, item.id, { restart: true });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(broke.output.fixStopped).toMatch(/Not enough budget left/);
+
+      deps.config = { ...deps.config, budget: { ...deps.config.budget, implementRunUsd: 3 } };
+      runner.mockClear();
+      const first = runner.getMockImplementation()!;
+      runner.mockImplementationOnce(first).mockImplementationOnce(async (o) => {
+        writeFileSync(join(o.cwd, 'half-done.js'), 'partial'); // edits, then hits the cap
+        writeFileSync(join(o.cwd, 'src.js'), 'broken');
+        throw new ClaudeRunError('hit the cap', 'error_max_budget_usd', 0.2, 's');
+      });
+      const failed = await implementItem(deps, item.id, { restart: true });
+      expect(failed.output.fixStopped).toMatch(/^Fix round 1 failed: /);
+      expect(failed.output.fixRounds).toEqual([{ round: 1, costUsd: 0.2, checks: {}, failed: true }]);
+      expect(failed.analysis.outputMd).toContain('- Round 1 ($0.20): failed; its changes were dropped');
+      // Its half-finished edits are gone: the worktree is the last good commit again.
+      expect(git(failed.output.worktree, 'status', '--porcelain')).toBe('');
+      expect(readFileSync(join(failed.output.worktree, 'src.js'), 'utf8')).not.toBe('broken');
+      expect(failed.output.commitSha).not.toBeNull(); // the implementation survives
+      expect(failed.costUsd).toBeCloseTo(0.6);
+      expect(currentImplementation(deps, item.id)).not.toBeNull();
+      expect(getItem(h.db, item.id).status).toBe('implementing');
+    });
   });
 
   it('runs no checks when none are known, and says how to set one', async () => {

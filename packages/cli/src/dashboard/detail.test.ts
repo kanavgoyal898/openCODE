@@ -122,6 +122,11 @@ describe('detail pane', () => {
         ...impl,
         tests: { passed: true },
         checks: [check('lint', 0), check('test', 1, 'ok 1\nnot ok 2 \x1b[31mboom\x1b[0m\n')],
+        fixRounds: [
+          { round: 1, costUsd: 0.2 },
+          { round: 2, costUsd: 0.1 },
+        ],
+        fixStopped: 'Checks still fail after 2 fix rounds.',
       },
     };
     const lines = detailLines(failing, NOW);
@@ -130,6 +135,11 @@ describe('detail pane', () => {
     const texts = lines.map((l) => l.text);
     expect(texts).toContain('lint passed: npm run lint');
     expect(texts).toContain('test failed: npm run test');
+    expect(texts).toContain('Claude had 2 fix rounds after failing checks');
+    expect(lines.find((l) => l.text.startsWith('Checks still fail'))).toEqual({
+      text: 'Checks still fail after 2 fix rounds.',
+      tone: 'warn',
+    });
     const boom = texts.find((t) => t.includes('boom'))!;
     expect(boom).not.toContain('\x1b'); // terminal escapes from the repo's output are made visible
     expect(boom).toMatch(/^ {2}not ok 2/);

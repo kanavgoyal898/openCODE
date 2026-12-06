@@ -55,6 +55,16 @@ export const ConfigSchema = z.object({
       implementRunUsd: z.number().min(0.01, 'implementRunUsd must be at least $0.01').default(3),
     })
     .prefault({}),
+  implement: z
+    .object({
+      /**
+       * When openCODE's own checks fail after an implementation, resume Claude's session this many
+       * times with the failures to fix them (0 turns it off). All rounds share one
+       * `budget.implementRunUsd` cap.
+       */
+      fixRounds: z.number().int().min(0).max(5).default(2),
+    })
+    .prefault({}),
   analysis: z
     .object({
       /** If true, plans never run automatically, only when the user asks for one. */

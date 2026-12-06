@@ -71,6 +71,8 @@ export interface Implementation {
     timedOut: boolean;
     outputTail: string;
   }[];
+  fixRounds?: { round: number; costUsd: number }[];
+  fixStopped?: string | null;
 }
 
 export interface Detail {

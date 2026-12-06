@@ -1,6 +1,6 @@
 # 4. Implementation runs follow the approved plan, in a local worktree, and never publish
 
-- Status: accepted
+- Status: accepted (amended by [ADR 0006](0006-verified-checks-and-fix-rounds.md): check output may reach fix rounds)
 - Date: 2026-12-05
 
 ## Context

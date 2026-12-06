@@ -454,7 +454,11 @@ export class DaemonService {
       /** The check commands an implementation of this repo will run, and where each comes from. */
       'repos.checks': h(RepoRef, ({ id }) => {
         const repo = getRepo(db, id);
-        return resolveCheckCommands(repo.settings, getProfile(db, id)?.commands);
+        // What the implement and check confirmations show (and pin with `checksHash`).
+        return {
+          commands: resolveCheckCommands(repo.settings, getProfile(db, id)?.commands),
+          fixRounds: this.analysisDeps.config.implement.fixRounds,
+        };
       }),
       'repos.update': h(z.object({ id: Id, patch: UpdateRepoSchema }).strict(), ({ id, patch }) => {
         const repo = updateRepo(db, id, patch);
