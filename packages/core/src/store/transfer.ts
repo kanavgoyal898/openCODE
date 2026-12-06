@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { FilterOverridesSchema } from '../config.js';
+import { ProfileOutputSchema } from '../claude/profile-prompt.js';
 import type { Db } from '../db/client.js';
 import {
   ANALYSIS_STAGES,
@@ -29,7 +30,7 @@ import { findRepo, RepoSettingsSchema } from './repos.js';
  * fresh ids and remaps every reference.
  */
 export const EXPORT_FORMAT = 'opencode-db';
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
 
 /** Rows reject unknown keys, so a misspelled column in a hand-edited backup is an error, not data loss. */
 const row = z.strictObject;
@@ -53,6 +54,7 @@ const ProfileRow = row({
   repoId: id,
   commitSha: z.string(),
   profileMd: z.string(),
+  commands: ProfileOutputSchema.shape.commands.nullable(),
   userEdited: z.boolean(),
   revision: z.number().int().positive(),
   claudeSessionId: z.string().nullable(),
@@ -207,8 +209,18 @@ export interface ImportSummary {
   replaced: string[];
 }
 
-/** Upgrade older export versions to the current shape (none yet). */
+/**
+ * Upgrade older export versions to the current shape, one version at a time.
+ * - 1 → 2: profiles gained `commands` (the check commands the profile found); older ones have none.
+ */
 function upgrade(data: unknown): unknown {
+  const file = data as { version: number; profiles?: unknown };
+  if (file.version === 1) {
+    const profiles = Array.isArray(file.profiles)
+      ? file.profiles.map((p: unknown) => (p && typeof p === 'object' ? { commands: null, ...p } : p))
+      : file.profiles;
+    return upgrade({ ...file, version: 2, profiles });
+  }
   return data;
 }
 

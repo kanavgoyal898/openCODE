@@ -1,0 +1,1 @@
+ALTER TABLE `repo_profiles` ADD `commands` text;

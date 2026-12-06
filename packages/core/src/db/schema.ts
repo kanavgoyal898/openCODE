@@ -25,12 +25,25 @@ export const ANALYSIS_STAGES = ['triage', 'plan', 'refine', 'implement'] as cons
 export const DRAFT_TYPES = ['comment', 'review', 'pr'] as const;
 export const DRAFT_STATUSES = ['draft', 'posted', 'discarded'] as const;
 
+/** Shell commands for a repo's checks, as the profile found them (null = unknown). */
+export interface ProfileCommands {
+  install: string | null;
+  build: string | null;
+  test: string | null;
+  lint: string | null;
+}
+
 /** Per-repo overrides of global config. Absent keys fall back to config.json. */
 export interface RepoSettings {
   pollIntervalSec?: number;
   models?: { triage?: string; plan?: string; deep?: string };
   lazy?: boolean;
   paused?: boolean;
+  /**
+   * The user's check commands, which win over the profile's. `""` turns a check off; an absent
+   * key uses the profile's command.
+   */
+  checks?: { test?: string; lint?: string };
 }
 
 export const repos = sqliteTable(
@@ -59,6 +72,8 @@ export const repoProfiles = sqliteTable('repo_profiles', {
     .references(() => repos.id, { onDelete: 'cascade' }),
   commitSha: text('commit_sha').notNull(),
   profileMd: text('profile_md').notNull(),
+  /** The commands Claude found (install/build/test/lint), used to run checks; null on older rows. */
+  commands: text('commands', { mode: 'json' }).$type<ProfileCommands>(),
   /** Set when the user edited the profile; auto-refresh must not overwrite it silently. */
   userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
   /** Bumped on every change; part of analysis input hashes. */

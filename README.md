@@ -368,6 +368,7 @@ flowchart TB
 | `r`           | refine the plan with your instructions                    |
 | `e` `a` `d`   | edit, review and post, or discard the draft               |
 | `i` `v` `o`   | implement in a local worktree, view the diff, open the PR |
+| `T`           | run the repo's tests and lint again (no Claude, free)     |
 | `g`           | open on GitHub                                            |
 | `s` `x` `D`   | star, ignore, mark done                                   |
 | `n` `R`       | watch a repo, remove the selected repo                    |
@@ -391,15 +392,15 @@ opencode cost                          # today's Claude spend vs. the daily budg
 
 Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. The `draft` commands take either an item, meaning its open reply (add `--pr` for its pull request description), or a draft number such as `7` from `opencode drafts`; if an item has more than one open reply, openCODE lists them and asks for the number. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.
 
-| Area              | Commands                                                                                                   |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- |
-| Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                        |
-| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models), `poll`        |
-| Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                      |
-| Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                         |
-| Implementation    | `implement [--deep \| --restart]`, `changes [--diff \| --discard]`, `pr [--draft]`                         |
-| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm` |
-| Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                   |
+| Area              | Commands                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                                 |
+| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models, check commands), `poll` |
+| Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                               |
+| Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                  |
+| Implementation    | `implement [--deep \| --restart]`, `check`, `changes [--diff \| --discard]`, `pr [--draft]`                         |
+| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm`          |
+| Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                            |
 
 What the output looks like:
 
@@ -448,7 +449,10 @@ If the draft changes after you reviewed it, nothing is posted. If an attempt's o
 ### Fix an issue and open a pull request
 
 1. **Implement.** Press **i** (or run `opencode implement <ref>`). Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/issue-<n>`, and the result is committed locally. Nothing is pushed. openCODE asks you to confirm first, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
-2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
+
+   **openCODE then runs the repo's checks itself**: its lint and test commands, in the same worktree, with no GitHub credentials. You see the real result (pass or fail, plus the end of the output of anything that failed), not just what Claude reported. The commands come from the repo's profile; set your own with `opencode repo set owner/name --test-cmd "npm test" --lint-cmd "npm run lint"` (`""` turns one off, `auto` goes back to the profile's). The confirmation lists the exact commands before anything runs, and openCODE refuses to run if they change before the run starts. Editing the profile's text doesn't change these commands, and profiles made before openCODE 2.1 have none until they are regenerated; use `repo set` in both cases.
+
+2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. After changing something in the worktree yourself, press **T** (or run `opencode check <ref>`) to run the checks again. It shows the commands and asks first (`--yes` skips the question). This costs nothing, and `opencode check` exits non-zero if a check fails. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
 3. **Open the PR.** Press **o** (or run `opencode pr <ref>`; add `--draft` for a draft PR). openCODE shows the PR description, which you can edit first with `opencode draft edit <ref> --pr`, and asks for confirmation. It then forks the repo if you can't push to it, pushes the branch, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push.
 
 ### Keep notes that guide Claude
@@ -499,7 +503,7 @@ opencode config set notifications.os false     # no OS notifications
 
 `opencode config set` refuses keys it doesn't know, so a typo can't silently do nothing.
 
-**Per-repo settings** (labels, poll interval, lazy mode, pause, models) are set with `opencode repo set`; see `opencode repo set --help`. A repo setting only replaces the keys you set, so later changes to the global defaults still reach that repo. Pausing is also **space** in the dashboard.
+**Per-repo settings** (labels, poll interval, lazy mode, pause, models, and the test and lint commands openCODE runs after implementing) are set with `opencode repo set`; see `opencode repo set --help`. A repo setting only replaces the keys you set, so later changes to the global defaults still reach that repo. Pausing is also **space** in the dashboard.
 
 ## FAQ
 

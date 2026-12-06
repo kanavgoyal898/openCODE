@@ -82,6 +82,7 @@ describe('@opencode/core/rpc purity', () => {
     expect([...seen].sort()).toEqual([
       '../paths.ts',
       '../version.ts',
+      'checks.ts',
       'client.ts',
       'drafts.ts',
       'index.ts',

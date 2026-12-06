@@ -15,6 +15,8 @@ const Segment = z
   .regex(/^[A-Za-z0-9._-]+$/, 'only letters, digits, ".", "_" and "-"')
   .refine((s) => s !== '.' && s !== '..', 'invalid name');
 
+const CheckCommand = z.string().max(2000);
+
 export const RepoSettingsSchema = z
   .object({
     pollIntervalSec: z.number().int().min(60).optional(),
@@ -24,6 +26,8 @@ export const RepoSettingsSchema = z
       .optional(),
     lazy: z.boolean().optional(),
     paused: z.boolean().optional(),
+    /** Check commands that win over the profile's (`""` = don't run that check). */
+    checks: z.object({ test: CheckCommand, lint: CheckCommand }).partial().strict().optional(),
   })
   .strict();
 
@@ -50,7 +54,15 @@ function nullablePatch<T extends z.ZodRawShape>(shape: T) {
 export const UpdateRepoSchema = z
   .object({
     filters: nullablePatch(FilterOverridesSchema.shape),
-    settings: nullablePatch(RepoSettingsSchema.shape),
+    // `checks` merges per command, and a command set to `null` goes back to the profile's.
+    settings: nullablePatch(RepoSettingsSchema.shape).extend({
+      checks: z
+        .object({ test: CheckCommand.nullable(), lint: CheckCommand.nullable() })
+        .partial()
+        .strict()
+        .nullable()
+        .optional(),
+    }),
   })
   .partial()
   .strict();
@@ -114,7 +126,7 @@ export function updateRepo(db: Db, id: number, patch: UpdateRepo): Repo {
   const current = getRepo(db, id);
   const set: Partial<typeof repos.$inferInsert> = {};
   if (v.filters) set.filters = mergePatch(current.filters, v.filters);
-  if (v.settings) set.settings = mergePatch(current.settings, v.settings, ['models']);
+  if (v.settings) set.settings = mergePatch(current.settings, v.settings, ['models', 'checks']);
   if (Object.keys(set).length === 0) return current;
   return db.update(repos).set(set).where(eq(repos.id, id)).returning().get();
 }

@@ -192,6 +192,48 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('names the checks before implementing, shows their real results, and reruns them with T', async () => {
+    await addRepo();
+    const c = await daemon.control.connect();
+    const [repo] = await c.call<{ id: number }[]>('repos.list');
+    await c.call('repos.update', {
+      id: repo!.id,
+      patch: { settings: { checks: { test: 'test -f README.md', lint: 'echo 2 style problems; exit 2' } } },
+    });
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment draft');
+
+    await ui.press('i');
+    const dialog = await ui.waitFor('Afterwards openCODE runs these checks itself:');
+    expect(dialog).toContain('lint: echo 2 style problems; exit 2');
+    expect(dialog).toContain('test: test -f README.md');
+    await ui.press('y');
+    await ui.waitFor('Implemented on opencode/issue-1');
+    await ui.waitFor('checks failed');
+    // The per-check lines sit below the plan: focus the detail pane and scroll down to them.
+    await ui.press(KEY.right, KEY.pageDown, KEY.pageDown);
+    await ui.waitFor('lint failed: echo 2 style');
+    expect(ui.screen()).toContain('test passed: test -f');
+    expect(ui.screen()).toContain('2 style problems'); // the end of the failing output
+
+    // Fix the lint command, then rerun the checks: no Claude call, just the commands.
+    await c.call('repos.update', { id: repo!.id, patch: { settings: { checks: { lint: '' } } } });
+    c.close();
+    await ui.press('T');
+    const ask = await ui.waitFor('Run these checks on the implementation of octo/repo#1?');
+    expect(ask).toContain('test: test -f README.md');
+    expect(ask).not.toContain('lint: echo');
+    await ui.press('y');
+    await ui.waitFor('All checks passed (test).');
+    // The detail refreshes when the daemon reports the change: the lint result goes away.
+    await ui.waitFor(/^(?![\s\S]*lint failed)[\s\S]*test passed: test -f/);
+    ui.app.unmount();
+  });
+
   it('saves edits from $EDITOR and filters the list', async () => {
     await addRepo();
     const edit = vi.fn(async (t: string) => `${t}\nEdited.`);

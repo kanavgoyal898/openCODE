@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { repoProfiles } from '../db/schema.js';
+import { repoProfiles, type ProfileCommands } from '../db/schema.js';
 
 export type RepoProfile = typeof repoProfiles.$inferSelect;
 
@@ -16,6 +16,7 @@ export interface GeneratedProfile {
   repoId: number;
   commitSha: string;
   profileMd: string;
+  commands: ProfileCommands | null;
   claudeSessionId: string | null;
   model: string;
   costUsd: number;
@@ -49,6 +50,7 @@ export function saveGeneratedProfile(
       .set({
         commitSha: p.commitSha,
         profileMd: p.profileMd,
+        commands: p.commands,
         claudeSessionId: p.claudeSessionId,
         model: p.model,
         // Lifetime spend on this profile, so the user can see what it cost.

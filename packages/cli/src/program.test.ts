@@ -38,6 +38,10 @@ async function cli(args: string, over: Partial<Io> = {}, extra: Partial<CliOptio
 }
 const settle = () => daemon.settle();
 
+/** Output without ANSI colour codes. */
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+const plain = (text: string) => text.replace(ANSI, '');
+
 // ---------------------------------------------------------------- tests
 
 describe('opencode CLI (end-to-end over RPC)', () => {
@@ -229,6 +233,47 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(posted.at(-1)).toMatchObject({ title: 'docs: note the fix', head: 'me:opencode/issue-1' });
     expect((await cli('changes octo/repo#1 --discard --yes')).out).toBe('Discarded.');
     expect((await cli('changes octo/repo#1')).err).toMatch(/No implementation/);
+  });
+
+  it('runs the repo checks itself after implementing, and again on demand', async () => {
+    await cli('add octo/repo');
+    await settle();
+    await cli('plan octo/repo#1');
+    // The profile knows no commands, so nothing runs until the user sets some.
+    const none = await cli('implement octo/repo#1', { isTTY: true, confirm: async () => true });
+    expect(none.out).toContain('No test or lint command is known');
+    expect((await cli('check octo/repo#1')).err).toMatch(/No test or lint command is known for octo\/repo/);
+
+    // Real commands, run in the implementation's worktree: one passes, one fails with output.
+    await cli('repo set octo/repo --test-cmd "test -f README.md" --lint-cmd "echo lint: 2 problems; exit 3"');
+    const r = await cli('implement octo/repo#1 --restart', { isTTY: true, confirm: async () => true });
+    r.out = plain(r.out); // a TTY gets colours
+    expect(r.out).toMatch(
+      /Afterwards openCODE runs these checks itself:\n {2}lint: echo lint.*\(repo setting\)\n {2}test: test -f README\.md/,
+    );
+    expect(r.out).toMatch(
+      /Checks \(run by openCODE\):\n {2}lint failed.*\n {4}lint: 2 problems\n {2}test passed/,
+    );
+    expect((await cli('show octo/repo#1')).out).toMatch(/commit [0-9a-f]{7} · lint failed · test passed/);
+    // It lists the commands and asks first; a script must say --yes.
+    expect((await cli('check octo/repo#1')).err).toMatch(/Refusing to run the checks without confirmation/);
+    const asked: string[] = [];
+    const failing = await cli('check octo/repo#1', {
+      isTTY: true,
+      confirm: async (q) => (asked.push(q), true),
+    });
+    expect(plain(failing.out)).toMatch(/ {2}lint: echo lint.*\(repo setting\)\n {2}test: test -f README\.md/);
+    expect(asked).toEqual(['Run these commands in the worktree on your machine?']);
+    expect(failing).toMatchObject({ code: 1, err: expect.stringContaining('1 of 2 checks failed') });
+
+    // "" turns a check off; "auto" goes back to the profile's (none here).
+    await cli('repo set octo/repo --lint-cmd ""');
+    const passing = await cli('check octo/repo#1 --yes');
+    expect(passing.code).toBe(0);
+    expect(passing.out).toMatch(/test passed/);
+    expect(passing.out).not.toContain('lint');
+    await cli('repo set octo/repo --test-cmd auto --lint-cmd auto');
+    expect((await cli('check octo/repo#1')).err).toMatch(/No test or lint command is known/);
   });
 
   it('shows GitHub labels in lists, and label tags plus triage in the card', async () => {

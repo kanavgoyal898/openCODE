@@ -12,16 +12,25 @@ import {
 } from '../claude/implement-prompt.js';
 import { ClaudeRunError, implementRunEnv, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RepoMirror } from '../repos/mirror.js';
-import { latestAnalysisOf, saveAnalysis, type Analysis } from '../store/analyses.js';
+import { latestAnalysisOf, replaceAnalysisOutput, saveAnalysis, type Analysis } from '../store/analyses.js';
 import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
 import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, type Item } from '../store/items.js';
 import { listNotes } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
-import { getRepo } from '../store/repos.js';
+import { getRepo, type Repo } from '../store/repos.js';
+import type { ProfileCommands } from '../db/schema.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
+import {
+  CheckResultSchema,
+  resolveCheckCommands,
+  runChecks,
+  type CheckCommand,
+  type CheckResult,
+} from './checks.js';
+import { checksHash } from '../rpc/checks.js';
 
 /** The implementation can't run (no plan, closed item, …); the message says what to do. */
 export class ImplementError extends Error {
@@ -35,6 +44,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   baseSha: Sha,
   commitSha: Sha.nullable(),
   worktree: z.string(),
+  /** The checks openCODE ran itself after the commit (older records have none). */
+  checks: z.array(CheckResultSchema).default([]),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -76,7 +87,12 @@ export function currentImplementation(deps: AnalysisDeps, itemId: number) {
 export async function implementItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep'; restart?: boolean } = {},
+  opts: {
+    tier?: 'plan' | 'deep';
+    restart?: boolean;
+    /** `checksHash` of the commands the user confirmed; the run is refused if they changed. */
+    checksHash?: string;
+  } = {},
 ): Promise<ImplementResult> {
   const { db } = deps;
   const item = getItem(db, itemId);
@@ -101,12 +117,13 @@ export async function implementItem(
       `${ref} is already implemented on ${branch}. Review it, or restart to discard it.`,
     );
   }
+  const profile = getProfile(db, repo.id);
+  const commands = confirmedChecks(repo, profile?.commands, opts.checksHash);
 
   const defaultBranch = await mirror.freshen();
   const baseSha =
     item.kind === 'pr' ? await mirror.fetchPullHead(item.number) : await mirror.resolve(defaultBranch);
   const model = modelFor(repo, deps.config, opts.tier ?? 'plan');
-  const profile = getProfile(db, repo.id);
   const notes = listNotes(db, { repoId: repo.id, itemId: item.id }).map((n) => n.body);
 
   const reservation = reserveBudget(db, deps.ledger, {
@@ -168,20 +185,28 @@ export async function implementItem(
       costUsd: result.costUsd,
       detail: { stage: 'implement', model, turns: result.numTurns },
     });
+    reservation.release(); // the spend is counted; the checks below can take a while
     const out = result.data as ImplementOutput;
     await mirror.commitAll(worktree, `${out.prTitle}\n\n${out.summary}\n\nRefs ${ref}`);
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
     const head = (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim();
     const commitSha = head === baseSha ? null : head;
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
-    const record: ImplementRecord = { ...out, branch, baseSha, commitSha, worktree };
+    // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
+    const checks = commitSha
+      ? await runChecks(worktree, commands, {
+          exec: deps.exec,
+          env: implementRunEnv(process.env, ghConfig),
+        })
+      : [];
+    const record: ImplementRecord = { ...out, branch, baseSha, commitSha, worktree, checks };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
       stage: 'implement',
       inputHash: sha256(JSON.stringify({ plan: plan.id, planMd: sha256(plan.outputMd), baseSha, model })),
       model,
       output: record,
-      outputMd: renderImplementMd(out, { branch, commitSha }),
+      outputMd: renderImplementMd(out, { branch, commitSha, checks }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,
       inputTokens: result.usage.inputTokens,
@@ -191,7 +216,14 @@ export async function implementItem(
       type: 'implement.done',
       repoId: repo.id,
       itemId: item.id,
-      detail: { analysisId: analysis.id, costEventId: costEvent.id, branch, baseSha, commitSha },
+      detail: {
+        analysisId: analysis.id,
+        costEventId: costEvent.id,
+        branch,
+        baseSha,
+        commitSha,
+        checks: summarizeChecks(checks),
+      },
     });
     // Only issues get a PR of their own; a PR item's implementation builds on the author's branch.
     const prDraft =
@@ -210,6 +242,74 @@ export async function implementItem(
       const restore = before === 'implementing' || before === 'approved' ? 'analyzed' : before;
       advanceItemStatus(db, item.id, ['implementing'], restore);
     }
+  }
+}
+
+/**
+ * The checks to run, refusing if they differ from the ones the user confirmed. Profile commands
+ * come from Claude reading the repo and refresh when its default branch moves, so they can change
+ * between the confirmation and the run.
+ */
+function confirmedChecks(
+  repo: Repo,
+  profile: ProfileCommands | null | undefined,
+  confirmed: string | undefined,
+): CheckCommand[] {
+  const commands = resolveCheckCommands(repo.settings, profile);
+  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
+    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
+    throw new ConflictError(
+      `The check commands for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
+    );
+  }
+  return commands;
+}
+
+/** `{lint: 0, test: 1}`-style summary for the audit log (null = didn't finish). */
+const summarizeChecks = (checks: readonly CheckResult[]) =>
+  Object.fromEntries(checks.map((c) => [c.kind, c.exitCode]));
+
+/**
+ * Run the repo's checks again on the current implementation (after the user changed something in
+ * the worktree, or the commands changed). No Claude call, no cost. Replaces the stored results.
+ */
+export async function recheckImplementation(
+  deps: AnalysisDeps,
+  itemId: number,
+  opts: { checksHash?: string } = {},
+): Promise<{ analysis: Analysis; checks: CheckResult[] }> {
+  const cur = currentImplementation(deps, itemId);
+  if (!cur) throw new ImplementError('No implementation to check. Implement the item first.');
+  const item = getItem(deps.db, itemId);
+  const repo = getRepo(deps.db, item.repoId);
+  const commands = confirmedChecks(repo, getProfile(deps.db, repo.id)?.commands, opts.checksHash);
+  if (!commands.length) {
+    throw new ImplementError(
+      `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+    );
+  }
+  const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
+  try {
+    const checks = await runChecks(cur.record.worktree, commands, {
+      exec: deps.exec,
+      env: implementRunEnv(process.env, ghConfig),
+    });
+    const record: ImplementRecord = { ...cur.record, checks };
+    const analysis = replaceAnalysisOutput(
+      deps.db,
+      cur.analysis.id,
+      record,
+      renderImplementMd(record, { branch: record.branch, commitSha: record.commitSha, checks }),
+    );
+    recordEvent(deps.db, {
+      type: 'implement.checked',
+      repoId: repo.id,
+      itemId: item.id,
+      detail: { analysisId: analysis.id, checks: summarizeChecks(checks) },
+    });
+    return { analysis, checks };
+  } finally {
+    rmSync(ghConfig, { recursive: true, force: true });
   }
 }
 

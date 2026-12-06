@@ -10,6 +10,7 @@ import {
   ClaudeCliError,
   ClaudeRunError,
   runClaude,
+  implementRunEnv,
 } from './runner.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'opencode-claude-'));
@@ -53,6 +54,22 @@ const withMode = (mode: string, extra: NodeJS.ProcessEnv = {}) => ({
   ...process.env,
   FAKE_MODE: mode,
   ...extra,
+});
+
+describe('implementRunEnv', () => {
+  it('leaves no way to reach GitHub: no tokens, no ssh agent, no git credential config', () => {
+    const env = implementRunEnv(
+      { PATH: '/bin', GITHUB_TOKEN: 't', GH_TOKEN: 't', SSH_AUTH_SOCK: '/s', GIT_ASKPASS: 'x' },
+      '/tmp/empty',
+    );
+    for (const k of ['GITHUB_TOKEN', 'GH_TOKEN', 'SSH_AUTH_SOCK']) expect(env[k]).toBeUndefined();
+    expect(env).toMatchObject({
+      PATH: '/bin',
+      GH_CONFIG_DIR: '/tmp/empty',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ASKPASS: 'false', // a credential prompt fails instead of asking
+    });
+  });
 });
 
 describe('buildClaudeArgs', () => {

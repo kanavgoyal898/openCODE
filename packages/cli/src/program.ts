@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import {
   TriageOutputSchema,
   type Analysis,
+  type CheckCommand,
+  type CheckResult,
   type Draft,
   type Item,
   type Note,
@@ -12,6 +14,7 @@ import {
   type RepoProfile,
 } from '@opencode/core';
 import {
+  checksHash,
   draftBodyHash,
   PROTOCOL_VERSION,
   RpcError,
@@ -99,6 +102,8 @@ interface ImplementationView {
   commitSha: string | null;
   summary?: string;
   tests?: { passed: boolean | null } | null;
+  /** The checks openCODE ran itself (absent on records from before it did). */
+  checks?: CheckResult[];
 }
 
 /** What `inbox` shows by default: things that need a look. */
@@ -215,6 +220,26 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
    */
   const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
   const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+  /** `lint passed · test failed`, coloured; from the checks openCODE ran itself. */
+  const checksSummary = (checks: readonly CheckResult[]) =>
+    checks
+      .map((c) =>
+        c.exitCode === 0
+          ? s.green(`${c.kind} passed`)
+          : s.red(`${c.kind} ${c.timedOut ? 'timed out' : c.exitCode === null ? "couldn't run" : 'failed'}`),
+      )
+      .join(' · ');
+  /** One line per check, plus the end of the output of each failed one. */
+  const showChecks = (checks: readonly CheckResult[]) => {
+    for (const c of checks) {
+      const secs = Math.max(1, Math.round(c.durationMs / 1000));
+      out(`  ${checksSummary([c])}  ${s.dim(`${line1(c.command)} · ${secs}s`)}`);
+      if (c.exitCode !== 0 && c.outputTail.trim()) {
+        const lastLines = clean(c.outputTail).trimEnd().split('\n').slice(-20);
+        for (const l of lastLines) out(s.dim(`    ${l}`));
+      }
+    }
+  };
   /** Stored triage output, validated (older or malformed rows are skipped, not trusted). */
   const triageOf = (output: unknown): TriageView | undefined => {
     const parsed = TriageOutputSchema.partial().safeParse(output);
@@ -324,12 +349,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     }
 
     if (impl) {
-      const tests =
-        impl.tests?.passed === true
-          ? s.green('tests passed')
+      const tests = impl.checks?.length
+        ? checksSummary(impl.checks)
+        : impl.tests?.passed === true
+          ? s.green("tests passed (Claude's report)")
           : impl.tests?.passed === false
-            ? s.red('tests failed')
-            : s.dim('tests not run');
+            ? s.red("tests failed (Claude's report)")
+            : s.dim('no checks run');
       section('Implementation', line1(impl.branch));
       lines.push(
         `  ${impl.commitSha ? `commit ${impl.commitSha.slice(0, 7)}` : s.yellow('nothing committed')} · ${tests}`,
@@ -634,6 +660,14 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .addOption(new Option('--model-triage <model>'))
     .addOption(new Option('--model-plan <model>'))
     .addOption(new Option('--model-deep <model>'))
+    .option(
+      '--test-cmd <command>',
+      'test command openCODE runs after implementing ("" = none, "auto" = the profile\'s)',
+    )
+    .option(
+      '--lint-cmd <command>',
+      'lint command openCODE runs after implementing ("" = none, "auto" = the profile\'s)',
+    )
     .action(async (ref: string, o: Record<string, unknown>) => {
       const repo = await repoByRef(ref);
       const settings: Record<string, unknown> = {};
@@ -646,6 +680,14 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (o.modelPlan) models.plan = o.modelPlan;
       if (o.modelDeep) models.deep = o.modelDeep;
       if (Object.keys(models).length) settings.models = models;
+      const checks: Record<string, string | null> = {};
+      for (const [kind, v] of [
+        ['test', o.testCmd],
+        ['lint', o.lintCmd],
+      ] as const) {
+        if (typeof v === 'string') checks[kind] = v.trim() === 'auto' ? null : v.trim();
+      }
+      if (Object.keys(checks).length) settings.checks = checks;
       const filters: Record<string, unknown> = {};
       if (o.labels) filters.labels = o.labels;
       if (o.clearLabels) filters.labels = null;
@@ -860,6 +902,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       summary: string;
       tests: { command: string | null; passed: boolean | null; notes: string };
       followUps: string[];
+      checks?: CheckResult[];
     };
   }
   const showImplementation = (r: WImplementation['record'], diffStat: string) => {
@@ -867,16 +910,45 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     out('');
     out(`Branch:   ${r.branch}${r.commitSha ? ` @ ${r.commitSha.slice(0, 12)}` : ' (no changes)'}`);
     out(`Worktree: ${r.worktree}`);
-    out(
-      `Checks:   ${
-        r.tests.command
-          ? `${r.tests.command}: ${r.tests.passed === null ? 'not run' : r.tests.passed ? s.green('passed') : s.red('failed')}`
-          : 'none run'
-      }`,
-    );
+    if (r.checks?.length) {
+      out('Checks (run by openCODE):');
+      showChecks(r.checks);
+    } else if (r.commitSha) {
+      out(`Checks:   ${s.dim('none: no test or lint command is known (see `opencode repo set --help`)')}`);
+    }
+    if (r.tests.command) {
+      const said = r.tests.passed === null ? 'not run' : r.tests.passed ? 'passed' : 'failed';
+      out(s.dim(`Claude reported: ${line1(r.tests.command)} ${said}`));
+    }
     if (diffStat.trim()) out(`\n${diffStat.trimEnd()}`);
     for (const f of r.followUps) out(s.yellow(`! ${f}`));
   };
+  const listChecks = (checks: readonly CheckCommand[]) =>
+    checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n');
+  program
+    .command('check <item>')
+    .description("run the repo's test and lint commands on the item's implementation (no Claude, no cost)")
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { yes?: boolean }) => {
+      const { repo, item } = await itemByRef(ref);
+      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      if (!checks.length) {
+        throw new UsageError(
+          `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+        );
+      }
+      out(listChecks(checks));
+      await confirm('Run these commands in the worktree on your machine?', o.yes, 'run the checks');
+      running('Running checks');
+      const res = await rpc<{ checks: CheckResult[] }>('implement.check', {
+        itemId: item.id,
+        checksHash: checksHash(checks),
+      });
+      showChecks(res.checks);
+      // A failed check exits non-zero, so scripts can rely on `opencode check`.
+      const failed = res.checks.filter((c) => c.exitCode !== 0).length;
+      if (failed) throw new UsageError(`${failed} of ${res.checks.length} checks failed.`);
+    });
   program
     .command('implement <item>')
     .description('carry out the approved plan in a local worktree on opencode/<kind>-<n> (nothing is pushed)')
@@ -884,7 +956,15 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--restart', 'discard the current implementation and start over')
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
-      const { item, ref: r } = await itemByRef(ref);
+      const { repo, item, ref: r } = await itemByRef(ref);
+      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      out(
+        checks.length
+          ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
+          : s.dim(
+              'No test or lint command is known, so openCODE runs no checks afterwards (see `opencode repo set --help`).',
+            ),
+      );
       await confirm(
         `Let Claude edit files and run commands (including ${r.owner}/${r.name}'s own build and test scripts) ` +
           `in a separate worktree on your machine? Nothing is pushed or posted.`,
@@ -897,7 +977,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         diffStat: string;
         costUsd: number;
         prDraft: WDraft | null;
-      }>('implement.run', { itemId: item.id, tier: o.deep ? 'deep' : 'plan', restart: o.restart ?? false });
+      }>('implement.run', {
+        itemId: item.id,
+        tier: o.deep ? 'deep' : 'plan',
+        restart: o.restart ?? false,
+        checksHash: checksHash(checks), // refused if they change before the run
+      });
       showImplementation(res.output, res.diffStat);
       out('');
       out(s.dim(`Cost: ${usd(res.costUsd)}`));
