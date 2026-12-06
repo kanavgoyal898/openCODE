@@ -1,6 +1,6 @@
 {
   "name": "@opencode/cli",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "private": true,
   "description": "opencode command-line interface",
   "license": "MIT",
