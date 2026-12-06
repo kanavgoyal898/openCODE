@@ -81,7 +81,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(show.out).toContain('My own words');
     expect(show.out).toMatch(/Plan {2}.*sonnet · \$0\.05/);
     expect(show.out).toMatch(
-      new RegExp(`Next\\n {2}opencode draft post ${draftId}\\n {2}opencode implement octo/repo#1`),
+      /Next\n {2}opencode draft post octo\/repo#1\n {2}opencode implement octo\/repo#1/,
     );
 
     expect((await cli('history octo/repo#1')).out).toMatch(/plan\s+sonnet\s+\$0\.05/);
@@ -151,6 +151,42 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(posted).toEqual([expect.objectContaining({ body: 'I can take this.', issue_number: 1 })]);
     expect((await cli(`draft post ${draftId} --yes`)).err).toMatch(/already posted/);
     expect((await cli('drafts --status posted')).out).toContain(`#${draftId}`);
+  });
+
+  it('finds a draft by its item, refusing to guess', async () => {
+    posted.length = 0;
+    await cli('add octo/repo');
+    await settle();
+    // No draft yet: the error says how to get one.
+    expect((await cli('draft show octo/repo#1')).err).toMatch(
+      /octo\/repo#1 has no open draft\. Run `opencode plan octo\/repo#1`/,
+    );
+    const draftId = /Draft #(\d+)/.exec((await cli('plan octo/repo#1')).out)![1];
+
+    // Every form of the item reaches the same draft as its id.
+    for (const ref of [
+      'octo/repo#1',
+      'octo/repo/1',
+      'https://github.com/octo/repo/issues/1',
+      `#${draftId}`,
+    ]) {
+      expect((await cli(`draft show ${ref}`)).out).toContain(`Draft #${draftId} · comment`);
+    }
+    expect((await cli('draft edit octo/repo#1 --body "By ref"')).out).toContain('Saved');
+    expect((await cli(`draft show ${draftId}`)).out).toContain('By ref');
+    // Only a PR description counts with --pr, and there is none before an implementation.
+    expect((await cli('draft show octo/repo#1 --pr')).err).toMatch(
+      /no PR description draft\. Run `opencode implement octo\/repo#1` first/,
+    );
+    expect((await cli('draft show not-a-ref')).err).toMatch(/Expected a draft id \(e\.g\. 7\) or an item/);
+    expect((await cli('draft show 0')).err).toMatch(/Not a draft id/);
+
+    const ok = await cli('draft post octo/repo#1', { isTTY: true, confirm: async () => true });
+    expect(ok.out).toContain(`Draft #${draftId} → a comment on octo/repo#1`);
+    expect(posted).toEqual([expect.objectContaining({ body: 'By ref', issue_number: 1 })]);
+    // Posted drafts aren't open any more, so the item has none left to post.
+    expect((await cli('draft post octo/repo#1 --yes')).err).toMatch(/has no reply draft/);
+    expect((await cli('draft discard octo/repo#2')).err).toMatch(/octo\/repo#2 has no open draft/);
   });
 
   it('implements only after confirmation, then shows, diffs and discards the change', async () => {
@@ -265,7 +301,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('bogus')).code).toBe(1);
     const badId = await cli('draft show abc');
     expect(badId.code).toBe(1);
-    expect(badId.err).toMatch(/positive integer/);
+    expect(badId.err).toMatch(
+      /Expected a draft id \(e\.g\. 7\) or an item \(e\.g\. owner\/name#12\), not "abc"/,
+    );
     await cli('plan octo/repo#1');
     expect((await cli('draft edit 1 --body ""')).err).toMatch(/cannot be empty/);
   });
