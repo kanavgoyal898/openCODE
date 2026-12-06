@@ -3,3 +3,5 @@ out/
 next-env.d.ts
 *.tsbuildinfo
 .vercel
+# Generated (and re-added) by `next dev`; project conventions live in ../AGENTS.md.
+/AGENTS.md

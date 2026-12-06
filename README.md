@@ -1,5 +1,3 @@
-<p align="center"><img src="docs/assets/logo.png" width="112" alt="openCODE logo: an eye drawn from code brackets"></p>
-
 # openCODE
 
 [![CI](https://github.com/kanavgoyal898/openCODE/actions/workflows/ci.yml/badge.svg)](https://github.com/kanavgoyal898/openCODE/actions/workflows/ci.yml)
@@ -192,7 +190,7 @@ To post a draft, run `opencode draft post <id>`. It prints the text and the targ
 Install the `.vsix` (see [Install](#install)), or press **F5** in a checkout to run it in an Extension Development Host. The extension needs the `opencode` CLI to start the daemon. If the CLI isn't on your PATH, set `opencode.cliPath`.
 
 - **Item details.** Click an issue or PR in the sidebar to open its detail panel. Everything about the item is in one place: triage badges (relevance, category, difficulty, effort), the rendered plan, drafts with **Edit**, **Approve & Post…** and **Discard**, the implementation (branch, tests, changed files) with **Open Pull Request…**, your notes, and the run history with costs. The buttons along the top always show the next steps: **Plan**, **Refine…**, **Implement…**, **Open on GitHub**, **Star**, **Mark done** and **Ignore**. The panel updates live as the daemon works. Every button goes through the same confirmations as the commands, so nothing is posted without your approval. To edit the plan as a file, use **Edit** on the plan card, or **Open Plan as Document** in the item's menu.
-- **openCODE sidebar** (the ‹•› icon in the activity bar). Each watched repo has two sections, **Issues** and **Pull requests**, like the tabs on GitHub. Each section shows its open count and how many items are new, lists its active items, and has its own **Backlog** and **Done & ignored** groups collapsed underneath:
+- **openCODE sidebar** (eye icon). Each watched repo has two sections, **Issues** and **Pull requests**, like the tabs on GitHub. Each section shows its open count and how many items are new, lists its active items, and has its own **Backlog** and **Done & ignored** groups collapsed underneath:
   - **Icons** show the kind (issue or PR) and status. The colour marks what needs you: orange for new or updated, blue for analysed, purple for implementing, green for done. Items triaged as not relevant are dimmed.
   - **Tags** next to each item are its **GitHub labels** (for example `bug · good first issue`), followed by the author and how long ago it changed on GitHub. Hover over an item for a card with its status, Claude's triage (category, difficulty, summary and reason) and labels.
   - **Counts:** repos show how many items are new and active, plus when they were last polled. The Issues and Pull requests sections show their open and new counts, and groups show how many items they hold. The view's badge counts unseen items.
@@ -260,12 +258,10 @@ packages/
     src/connection.ts        RPC connection with reconnect and backoff
     src/docs.ts, uris.ts     `opencode:` virtual documents (plans, drafts, profiles)
     scripts/package.mjs      builds the .vsix
-    media/                   extension icon (icon.png) and activity-bar icon (activity.svg)
 website/                     the landing page: a standalone Next.js app, not an npm workspace
 docs/
   ARCHITECTURE.md            the living design document
   adr/                       architecture decision records
-  assets/                    the logo (logo.svg is the source; logo.png is used in this README)
 .github/                     CI, CodeQL, PR-title check, release-please, issue and PR templates
 AGENTS.md                    conventions for every contributor, human or AI (the source of truth)
 ```

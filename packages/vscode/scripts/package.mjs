@@ -4,7 +4,6 @@
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -35,7 +34,6 @@ try {
   copyFileSync(join(here, 'bundle/extension.cjs'), join(stage, 'bundle/extension.cjs'));
   copyFileSync(join(root, 'LICENSE'), join(stage, 'LICENSE'));
   copyFileSync(join(root, 'README.md'), join(stage, 'README.md'));
-  if (existsSync(join(here, 'media'))) cpSync(join(here, 'media'), join(stage, 'media'), { recursive: true });
   const vsce = join(root, 'node_modules/.bin/vsce');
   const args = dryRun
     ? ['ls', '--no-dependencies']
