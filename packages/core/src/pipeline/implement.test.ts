@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -840,5 +840,75 @@ describe('self-review', () => {
     git(r.output.worktree, 'commit', '-qm', 'mine');
     await recheckImplementation(deps, item.id);
     expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(true);
+  });
+});
+
+describe('PR description', () => {
+  beforeEach(() => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { fixRounds: 0, selfReview: false } };
+  });
+  const prDraftBody = () => listDrafts(h.db, { itemId: item.id, type: 'pr', status: 'draft' })[0]?.body ?? '';
+
+  it("passes the repo's PR template to Claude", async () => {
+    mkdirSync(join(src, '.github'));
+    writeFileSync(
+      join(src, '.github', 'pull_request_template.md'),
+      '## What changed\n## How was it tested?\n',
+    );
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'template');
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await implementItem(deps, item.id);
+    expect(runner.mock.calls[0]![0].prompt).toContain('<pull_request_template>\n## What changed');
+    expect(runner.mock.calls[0]![0].appendSystemPrompt).toContain('following its pull request template');
+  });
+
+  it('never reads a PR template through a symlinked folder, nor more than 8 KB', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'oc-outside-'));
+    writeFileSync(join(outside, 'pull_request_template.md'), 'SECRET NOTES');
+    const { readPrTemplate } = await import('./implement.js');
+    const wt = mkdtempSync(join(tmpdir(), 'oc-wt-'));
+    symlinkSync(outside, join(wt, 'docs'));
+    expect(readPrTemplate(wt)).toBeNull();
+    mkdirSync(join(wt, '.github'));
+    writeFileSync(join(wt, '.github', 'pull_request_template.md'), `## T\n${'x'.repeat(100_000)}`);
+    expect(readPrTemplate(wt)!.length).toBeLessThanOrEqual(8 * 1024);
+  });
+
+  it('never reads a PR template behind a symlink (it could point anywhere on the machine)', async () => {
+    symlinkSync('/etc/hosts', join(src, 'PULL_REQUEST_TEMPLATE.md'));
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'symlink');
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await implementItem(deps, item.id);
+    expect(runner.mock.calls[0]![0].prompt).not.toContain('pull_request_template');
+  });
+
+  it('ends with a Verification section from the real results, refreshed by a re-check unless edited', async () => {
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    const r = await implementItem(deps, item.id);
+    expect(prDraftBody()).toBe(
+      `fix: guard null config\n\nFixes #7\n\n<!-- opencode:verification -->\n## Verification\n\nRun locally with openCODE on ${r.output.commitSha!.slice(0, 7)}:\n\n- \`npm test\`: failed (exit 1)`,
+    );
+
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await recheckImplementation(deps, item.id);
+    expect(prDraftBody()).toContain('- `npm test`: passed');
+    expect(prDraftBody()).not.toContain('failed');
+
+    // Results for code that won't be pushed (uncommitted edits) are never claimed for the commit.
+    writeFileSync(join(r.output.worktree, 'src.js'), 'uncommitted\n');
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    await recheckImplementation(deps, item.id);
+    expect(prDraftBody()).toContain('- `npm test`: passed');
+    git(r.output.worktree, 'checkout', '-q', '--', 'src.js');
+
+    const d = listDrafts(h.db, { itemId: item.id, type: 'pr', status: 'draft' })[0]!;
+    updateDraftBody(h.db, d.id, 'my own words');
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    await recheckImplementation(deps, item.id);
+    expect(prDraftBody()).toBe('my own words'); // the user's edit is authoritative
   });
 });
