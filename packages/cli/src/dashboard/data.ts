@@ -1,0 +1,156 @@
+/**
+ * What the dashboard reads from the daemon. Every call is one the `opencode` commands already
+ * make; the dashboard adds no RPC methods.
+ */
+import { RpcError, RpcErrorCode } from '@opencode/core/rpc';
+import {
+  ACTIVE_STATUSES,
+  GROUPS,
+  type GroupKey,
+  type ItemKind,
+  type RepoCounts,
+  type TriageSummary,
+  type WireItem,
+  type WireRepo,
+} from './model.js';
+
+/** The slice of `RpcClient` the dashboard uses (tests pass a fake). */
+export interface Conn {
+  call<T = unknown>(method: string, params?: unknown): Promise<T>;
+  onNotification(fn: (method: string, params: unknown) => void): () => void;
+  onClose(fn: (err?: Error) => void): () => void;
+  close(): void;
+}
+export type Call = Conn['call'];
+
+export interface DaemonStatus {
+  version: string;
+  queue: { running: number; pending: number };
+  budget: { spentUsd: number; limitUsd: number };
+}
+
+export interface Overview {
+  repos: WireRepo[];
+  counts: Record<number, RepoCounts>;
+  status: DaemonStatus | null;
+}
+
+export interface WireAnalysis {
+  id: number;
+  stage: string;
+  model: string;
+  costUsd: number;
+  output: unknown;
+  outputMd: string | null;
+  userEdited?: boolean;
+  createdAt: string;
+}
+export interface WireDraft {
+  id: number;
+  itemId: number;
+  type: string;
+  body: string;
+  status: string;
+  userEdited?: boolean;
+}
+export interface WireNote {
+  id: number;
+  body: string;
+}
+export interface Implementation {
+  branch: string;
+  worktree: string;
+  commitSha: string | null;
+  summary?: string;
+  tests?: { passed: boolean | null } | null;
+}
+
+export interface Detail {
+  item: WireItem;
+  repo: WireRepo;
+  analyses: WireAnalysis[];
+  drafts: WireDraft[];
+  notes: WireNote[];
+  impl: Implementation | null;
+}
+
+const PAGE = 500;
+/** Enough for any list a person scrolls through; filters search this many per repo. */
+const MAX_ITEMS = 5000;
+
+/** Only an older daemon without the method means "nothing"; anything else is a real error. */
+const optional =
+  <T>(fallback: T) =>
+  (err: unknown): T => {
+    if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) return fallback;
+    throw err;
+  };
+
+export async function loadOverview(call: Call): Promise<Overview> {
+  const [repos, status] = await Promise.all([
+    call<WireRepo[]>('repos.list'),
+    call<DaemonStatus>('status').catch(() => null),
+  ]);
+  const counts: Record<number, RepoCounts> = {};
+  await Promise.all(
+    repos.map(async (r) => {
+      counts[r.id] = await call<RepoCounts>('items.counts', { repoId: r.id });
+    }),
+  );
+  return { repos, counts, status };
+}
+
+/** Items of a repo with the given statuses (all statuses when omitted), newest activity first. */
+export async function loadItems(
+  call: Call,
+  repoId: number,
+  o: { statuses?: readonly string[]; kind?: ItemKind } = {},
+): Promise<WireItem[]> {
+  const out: WireItem[] = [];
+  for (let offset = 0; offset < MAX_ITEMS; offset += PAGE) {
+    const page = await call<WireItem[]>('items.list', {
+      repoId,
+      ...(o.statuses ? { status: [...o.statuses] } : {}),
+      ...(o.kind ? { kind: o.kind } : {}),
+      limit: PAGE,
+      offset,
+    });
+    out.push(...page);
+    if (page.length < PAGE) break;
+  }
+  return out;
+}
+
+export const loadActive = (call: Call, repoId: number) =>
+  loadItems(call, repoId, { statuses: ACTIVE_STATUSES });
+export const loadGroup = (call: Call, repoId: number, kind: ItemKind, group: GroupKey) =>
+  loadItems(call, repoId, { statuses: GROUPS[group].statuses, kind });
+
+/** Latest triage per item, for the list's markers and the filter. */
+export async function loadTriage(call: Call, itemIds: number[]): Promise<Record<number, TriageSummary>> {
+  const out: Record<number, TriageSummary> = {};
+  for (let i = 0; i < itemIds.length; i += 1000) {
+    const part = await call<Record<number, TriageSummary>>('items.triage', {
+      itemIds: itemIds.slice(i, i + 1000),
+    }).catch(optional({}));
+    Object.assign(out, part);
+  }
+  return out;
+}
+
+export async function loadDetail(call: Call, itemId: number): Promise<Detail> {
+  const [d, impl] = await Promise.all([
+    call<Omit<Detail, 'impl'>>('items.get', { id: itemId }),
+    call<{ record: Implementation } | null>('implement.get', { itemId }).catch(optional(null)),
+  ]);
+  return { ...d, impl: impl?.record ?? null };
+}
+
+/** Daemon events that mean the lists or the selected item may be stale. */
+export const REFRESH_EVENTS = new Set([
+  'item.changed',
+  'item.analyzed',
+  'repo.polled',
+  'repo.changed',
+  'queue.changed',
+]);

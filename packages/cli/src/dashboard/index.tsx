@@ -1,0 +1,42 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { render } from 'ink';
+import type { DaemonControl } from '../daemon.js';
+import { editInEditor } from '../editor.js';
+import { Dashboard } from './App.js';
+
+const execFileAsync = promisify(execFile);
+
+/** Open a GitHub page in the browser. The URL is an argument, never shell text. */
+export async function openUrl(url: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  if (!/^https:\/\/github\.com\//.test(url)) throw new Error(`Not opening ${url}: only github.com links`);
+  const [cmd, args] =
+    platform === 'darwin'
+      ? ['open', [url]]
+      : platform === 'win32'
+        ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+        : ['xdg-open', [url]];
+  await execFileAsync(cmd, args, { timeout: 10_000 });
+}
+
+/** The full-screen dashboard; resolves when the user quits. */
+export async function runDashboard(o: { control: DaemonControl; version: string; env: NodeJS.ProcessEnv }) {
+  let first = true;
+  const instance = render(
+    <Dashboard
+      version={o.version}
+      // Start the daemon on launch; later reconnects only wait for it (so `opencode daemon stop`
+      // in another terminal is respected).
+      connect={() => {
+        const autostart = first;
+        first = false;
+        return o.control.connect({ autostart });
+      }}
+      openUrl={(url) => openUrl(url)}
+      edit={(text, name) => editInEditor(text, name, o.env)}
+      bell={() => process.stdout.write('\x07')}
+    />,
+    { alternateScreen: true },
+  );
+  await instance.waitUntilExit();
+}

@@ -41,6 +41,10 @@ openCODE/                         # npm workspaces monorepo
     refine <ref> "<msg>"           | approve <ref> [--comment|--implement] | pr <ref>
     daemon start|stop|status|install   # `install` writes a launchd plist for always-on
     cost [--today]
+    src/dashboard/                # `opencode` / `opencode dashboard`: full-screen Ink (React) UI.
+                                  #   model.ts + state.ts are pure (rows, filter, reducer);
+                                  #   data.ts loads over RPC; App.tsx renders and handles keys;
+                                  #   subscribes to daemon events for live updates
   packages/vscode/                # VS Code extension (esbuild bundle, no native deps)
     src/extension.ts              # activate: ensure daemon running (spawn if not), connect RPC
     src/rpcClient.ts
@@ -319,7 +323,7 @@ Clicking an item opens a webview panel built from `items.get` and `implement.get
 ## Key dependencies
 
 - **core/daemon:** `octokit`, `better-sqlite3`, `drizzle-orm`, `zod`, `p-queue`, `simple-git`, `node-notifier`, `json-rpc-2.0`.
-- **cli:** `commander`, `picocolors`, `cli-table3`.
+- **cli:** `commander`; the dashboard uses `ink` and `react` (loaded only when it opens).
 - **vscode:** `@types/vscode`, `esbuild`, `@vscode/vsce`.
 - **dev:** `typescript`, `tsx`, `vitest`.
 
@@ -337,3 +341,4 @@ Clicking an item opens a webview panel built from `items.get` and `implement.get
    7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, VS Code **Implement…**).
    7c. ✅ Open a PR (`pr.open`, `opencode pr`, VS Code **Open Pull Request…**).
 8. ✅ Packaging: `npm run package` builds a local `.vsix` (staged with an unscoped manifest, since vsce rejects workspace names; CI runs a `vsce ls` dry run), and `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.
+9. ✅ Terminal dashboard (`opencode dashboard`, also `opencode` alone in a terminal): repos, Issues / Pull requests with Backlog and Done groups, and item details side by side; every approval action behind the same confirmations as the CLI (posting shows the exact text, pinned by its hash); live updates from the subscribe stream; reconnects with backoff. Tested end-to-end against an in-process daemon with faked GitHub and Claude.

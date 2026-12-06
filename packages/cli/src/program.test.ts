@@ -1,191 +1,24 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  defaultConfig,
-  openDb,
-  opencodePaths,
-  ImplementOutputSchema,
-  ProfileOutputSchema,
-  TriageOutputSchema,
-  type DbHandle,
-  type RequestFn,
-  type runClaude,
-} from '@opencode/core';
-import { DaemonService, mapError, RpcServer } from '@opencode/daemon';
+import { opencodePaths } from '@opencode/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
 import { runCli, type CliOptions } from './program.js';
+import { posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
-const issues: Record<string, unknown>[] = [
-  {
-    number: 1,
-    title: 'Crash on start',
-    state: 'open',
-    updated_at: '2026-01-01T00:00:00Z',
-    labels: [{ name: 'bug' }, { name: 'good first issue' }],
-  },
-  { number: 2, title: 'Docs typo', state: 'open', updated_at: '2026-01-02T00:00:00Z' },
-  {
-    number: 3,
-    title: 'Bump deps',
-    state: 'open',
-    updated_at: '2026-01-03T00:00:00Z',
-    labels: [{ name: 'dependencies' }],
-    pull_request: { merged_at: null },
-  },
-];
-const posted: Record<string, unknown>[] = [];
-const request: RequestFn = async (route, params) => {
-  if (route === 'GET /user') return { status: 200, headers: {}, data: { login: 'me' } };
-  if (route === 'POST /repos/{owner}/{repo}/forks') {
-    return { status: 202, headers: {}, data: { name: 'repo', owner: { login: 'me' } } };
-  }
-  if (route === 'GET /repos/{owner}/{repo}/pulls') return { status: 200, headers: {}, data: [] };
-  if (route === 'POST /repos/{owner}/{repo}/pulls') {
-    posted.push(params);
-    return { status: 201, headers: {}, data: { number: 5, html_url: 'https://github.com/octo/repo/pull/5' } };
-  }
-  if (route.startsWith('POST ')) {
-    posted.push(params);
-    return {
-      status: 201,
-      headers: {},
-      data: { html_url: 'https://github.com/octo/repo/issues/1#issuecomment-9' },
-    };
-  }
-  if (route === 'GET /repos/{owner}/{repo}') {
-    return {
-      status: 200,
-      headers: {},
-      data: { name: 'repo', owner: { login: 'octo' }, default_branch: 'main' },
-    };
-  }
-  if (route === 'GET /repos/{owner}/{repo}/issues') {
-    return {
-      status: 200,
-      headers: {},
-      data: issues.map((i) => ({
-        labels: [],
-        ...i,
-        html_url: `https://github.com/octo/repo/issues/${i.number}`,
-        comments: 0,
-        user: { login: 'a', type: 'User' },
-      })),
-    };
-  }
-  if (route.endsWith('/comments')) return { status: 200, headers: {}, data: [] };
-  throw new Error(`unexpected ${route} ${JSON.stringify(params)}`);
-};
-const outputs = {
-  implement: {
-    summary: 'Updated the README',
-    changes: [{ path: 'README.md', what: 'note' }],
-    tests: { command: null, passed: null, notes: 'no tests' },
-    followUps: [],
-    prTitle: 'docs: note the fix',
-    prBody: 'Closes #1',
-  },
-  triage: {
-    relevant: true,
-    category: 'bug',
-    difficulty: 'easy',
-    summary: 'Startup crash',
-    needsComment: true,
-    reason: 'r',
-  },
-  profile: {
-    summary: 'p',
-    languages: [],
-    architecture: 'a',
-    modules: [],
-    commands: { install: null, build: null, test: null, lint: null },
-    conventions: [],
-    contributing: [],
-    gotchas: [],
-  },
-  plan: {
-    summary: 'Guard the null config',
-    rootCause: 'config is null',
-    affectedFiles: [{ path: 'README.md', why: 'x' }],
-    steps: ['Add a guard'],
-    risks: [],
-    testPlan: ['npm test'],
-    effort: 'S',
-    openQuestions: [],
-    commentDraft: 'I can take this.',
-    reviewDraft: null,
-  },
-};
-
 let base: string;
-let remote: string;
-let h: DbHandle;
-let server: RpcServer;
-let svc: DaemonService;
 let control: DaemonControl;
-let runner: ReturnType<typeof vi.fn<typeof runClaude>>;
+let daemon: FakeDaemon;
 
 beforeEach(async () => {
-  base = mkdtempSync(join(tmpdir(), 'oc-cli-'));
-  const src = join(base, 'src');
-  mkdirSync(src);
-  const git = (...a: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...a], { cwd: src });
-  git('init', '-q', '-b', 'main');
-  git('config', 'uploadpack.allowFilter', 'true');
-  writeFileSync(join(src, 'README.md'), '# r');
-  git('add', '.');
-  git('commit', '-qm', 'i');
-
-  remote = join(base, 'remote.git');
-  execFileSync('git', ['init', '-q', '--bare', remote]);
-  const paths = opencodePaths(join(base, 'home'));
-  h = openDb(':memory:');
-  runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
-    if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), '# r\n\nFixed.\n');
-    return {
-      sessionId: 's',
-      text: '',
-      data: (o.schema === ImplementOutputSchema
-        ? outputs.implement
-        : o.schema === TriageOutputSchema
-          ? outputs.triage
-          : o.schema === ProfileOutputSchema
-            ? outputs.profile
-            : outputs.plan) as never,
-      costUsd: 0.05,
-      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      numTurns: 1,
-      durationMs: 1,
-      permissionDenials: 0,
-      attempts: 1,
-    };
-  });
-  svc = new DaemonService({
-    db: h.db,
-    config: defaultConfig(),
-    configPath: paths.config,
-    request,
-    reposDir: paths.repos,
-    version: '9.9.9',
-    cloneUrl: () => `file://${src}`,
-    pushUrl: () => remote,
-    runner,
-  });
-  server = new RpcServer(svc.handlers(), { daemonVersion: '9.9.9', mapError });
-  await server.listen(paths.socket);
-  control = new DaemonControl({ client: 'cli/test', paths });
+  daemon = await startFakeDaemon();
+  ({ base, control } = daemon);
 });
-afterEach(async () => {
-  await svc.stop();
-  await server.close();
-  h.close();
-});
+afterEach(() => daemon.stop());
 
 async function cli(args: string, over: Partial<Io> = {}, extra: Partial<CliOptions> = {}) {
   const out: string[] = [];
@@ -203,10 +36,7 @@ async function cli(args: string, over: Partial<Io> = {}, extra: Partial<CliOptio
   const code = await runCli(argv, io, { version: '9.9.9', control, ...extra });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
-const settle = async () => {
-  for (let i = 0; i < 300 && (svc.queue.stats.running || svc.queue.stats.pending); i++)
-    await new Promise((r) => setTimeout(r, 10));
-};
+const settle = () => daemon.settle();
 
 // ---------------------------------------------------------------- tests
 
@@ -435,6 +265,29 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(badId.err).toMatch(/positive integer/);
     await cli('plan octo/repo#1');
     expect((await cli('draft edit 1 --body ""')).err).toMatch(/cannot be empty/);
+  });
+  it('opens the dashboard alone in a terminal, and prints help otherwise', async () => {
+    const dashboard = vi.fn(async () => {});
+    const io = (isTTY: boolean, out: string[]): Io => ({
+      out: (t) => out.push(t),
+      err: (t) => out.push(t),
+      env: {},
+      isTTY,
+      confirm: async () => false,
+      edit: async (t) => t,
+    });
+    const help: string[] = [];
+    expect(await runCli([], io(false, help), { version: '9.9.9', control, dashboard })).toBe(0);
+    expect(help.join('\n')).toContain('dashboard|ui');
+    expect(dashboard).not.toHaveBeenCalled();
+
+    expect(await runCli([], io(true, []), { version: '9.9.9', control, dashboard })).toBe(0);
+    expect(await runCli(['ui'], io(true, []), { version: '9.9.9', control, dashboard })).toBe(0);
+    expect(dashboard).toHaveBeenCalledTimes(2);
+    expect(dashboard).toHaveBeenCalledWith(control);
+
+    // Piped output can't host a full-screen UI.
+    expect((await cli('dashboard', {}, { dashboard })).err).toMatch(/needs an interactive terminal/);
   });
 });
 
