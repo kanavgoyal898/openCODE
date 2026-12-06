@@ -24,6 +24,8 @@ export type Confirm =
       checks: string[];
       /** Pins them: the daemon refuses if they changed before the run. */
       checksHash: string;
+      /** `implement.fixRounds`: whether to say Claude will try to fix failing checks. */
+      fixRounds: number;
     }
   | { type: 'runChecks'; itemId: number; ref: string; checks: string[]; checksHash: string }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }

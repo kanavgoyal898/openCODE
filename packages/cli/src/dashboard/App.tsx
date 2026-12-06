@@ -737,7 +737,10 @@ export function Dashboard(props: DashboardProps) {
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
       // The dialog says which checks will run afterwards, so fetch them first.
       return void act('Preparing', async (c) => {
-        const checks = await c.call<{ kind: string; command: string }[]>('repos.checks', { id: d.repo.id });
+        const { commands: checks, fixRounds } = await c.call<{
+          commands: { kind: string; command: string }[];
+          fixRounds: number;
+        }>('repos.checks', { id: d.repo.id });
         dispatch({
           type: 'mode',
           mode: {
@@ -751,6 +754,7 @@ export function Dashboard(props: DashboardProps) {
               restart: Boolean(d.impl),
               checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
+              fixRounds,
             },
           },
         });
@@ -762,7 +766,10 @@ export function Dashboard(props: DashboardProps) {
       if (!d.impl) return toast('Nothing implemented yet (i).');
       // Show exactly what will run first: the commands can change after the implementation.
       return void act('Preparing', async (c) => {
-        const checks = await c.call<{ kind: string; command: string }[]>('repos.checks', { id: d.repo.id });
+        const { commands: checks } = await c.call<{
+          commands: { kind: string; command: string }[];
+          fixRounds: number;
+        }>('repos.checks', { id: d.repo.id });
         if (!checks.length) {
           throw new Error(
             `No test or lint command is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
@@ -1191,7 +1198,11 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
             ? [
                 'Afterwards openCODE runs these checks itself:',
                 ...c.checks.map((k) => `  ${k}`),
-                'If one fails, Claude gets its output and tries to fix it, within the same cost cap.',
+                ...(c.fixRounds
+                  ? [
+                      `If one fails, Claude gets its output and tries to fix it (up to ${c.fixRounds} round${c.fixRounds === 1 ? '' : 's'}, same cost cap).`,
+                    ]
+                  : []),
               ]
             : [
                 'No test or lint command is known, so no checks run afterwards (opencode repo set --test-cmd).',

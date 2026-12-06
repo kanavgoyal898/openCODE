@@ -939,7 +939,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { yes?: boolean }) => {
       const { repo, item } = await itemByRef(ref);
-      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      const { commands: checks } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'repos.checks',
+        { id: repo.id },
+      );
       if (!checks.length) {
         throw new UsageError(
           `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
@@ -965,7 +968,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
       const { repo, item, ref: r } = await itemByRef(ref);
-      const checks = await rpc<CheckCommand[]>('repos.checks', { id: repo.id });
+      const { commands: checks, fixRounds } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'repos.checks',
+        { id: repo.id },
+      );
       out(
         checks.length
           ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
@@ -973,10 +979,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
               'No test or lint command is known, so openCODE runs no checks afterwards (see `opencode repo set --help`).',
             ),
       );
-      if (checks.length) {
+      if (checks.length && fixRounds) {
         out(
           s.dim(
-            'If a check fails, Claude gets its output and tries to fix it (`implement.fixRounds`, same cap).',
+            `If a check fails, Claude gets its output and tries to fix it (up to ${fixRounds} round${fixRounds === 1 ? '' : 's'}, same cap).`,
           ),
         );
       }

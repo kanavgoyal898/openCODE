@@ -120,7 +120,12 @@ export function renderImplementMd(
     branch: string;
     commitSha: string | null;
     checks: readonly RenderedCheck[];
-    fixRounds?: readonly { round: number; costUsd: number; checks: Record<string, number | null> }[];
+    fixRounds?: readonly {
+      round: number;
+      costUsd: number;
+      checks: Record<string, number | null>;
+      failed?: boolean;
+    }[];
     fixStopped?: string | null;
   },
 ): string {
@@ -145,9 +150,11 @@ export function renderImplementMd(
           ...(extra.fixRounds ?? []).map(
             (r) =>
               `- Round ${r.round} ($${r.costUsd.toFixed(2)}): ${
-                Object.entries(r.checks)
-                  .map(([k, code]) => `${k} ${code === 0 ? 'passed' : 'failed'}`)
-                  .join(', ') || 'no checks'
+                r.failed
+                  ? 'failed; its changes were dropped'
+                  : Object.entries(r.checks)
+                      .map(([k, code]) => `${k} ${code === 0 ? 'passed' : 'failed'}`)
+                      .join(', ') || 'no checks'
               }`,
           ),
           ...(extra.fixStopped ? [`- Stopped: ${extra.fixStopped}`] : []),

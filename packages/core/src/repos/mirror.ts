@@ -211,7 +211,7 @@ export class RepoMirror {
    * Commit everything in a worktree (local only; never pushed here). Returns the new HEAD sha,
    * or null when there was nothing to commit. Uses the user's git identity, else openCODE's.
    */
-  async commitAll(path: string, message: string, opts: { amend?: boolean } = {}): Promise<string | null> {
+  async commitAll(path: string, message: string): Promise<string | null> {
     return this.locked(async () => {
       await this.git(['add', '--all'], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
@@ -224,12 +224,7 @@ export class RepoMirror {
           : ['-c', 'user.name=openCODE', '-c', 'user.email=opencode@localhost'];
       // An internal, unattended commit: no signing prompts and no repo hooks.
       const quiet = ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${devNull}`];
-      const amend = opts.amend ? ['--amend'] : [];
-      await this.git(
-        [...identity, ...quiet, 'commit', ...amend, '--quiet', '--no-verify', '-F', '-'],
-        path,
-        message,
-      );
+      await this.git([...identity, ...quiet, 'commit', '--quiet', '--no-verify', '-F', '-'], path, message);
       return (await this.git(['rev-parse', 'HEAD'], path)).trim();
     });
   }

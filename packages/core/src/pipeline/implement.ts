@@ -55,6 +55,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
         round: z.number().int().positive(),
         costUsd: z.number().nonnegative(),
         checks: z.record(z.string(), z.number().int().nullable()),
+        /** The round itself failed (Claude error or commit error); its edits were dropped. */
+        failed: z.boolean().default(false),
       }),
     )
     .default([]),
@@ -239,7 +241,13 @@ export async function implementItem(
         fixStopped = 'Not enough budget left for a fix round (budget.implementRunUsd or the daily budget).';
         break;
       }
-      let fix: ClaudeRunResult<ImplementOutput> | null = null;
+      const previous: string = commitSha;
+      /** Undo a round that went wrong: the worktree is exactly the last good commit again. */
+      const restore = async () => {
+        await mirror.git(['reset', '--quiet', '--hard', previous], worktree);
+        await mirror.git(['clean', '--quiet', '-fd'], worktree);
+      };
+      let fix: ClaudeRunResult<ImplementOutput>;
       try {
         fix = await (deps.runner ?? runClaude)({
           prompt: buildFixPrompt({ round, maxRounds, failed: checks.filter((c) => !checkPassed(c)) }),
@@ -253,6 +261,30 @@ export async function implementItem(
           env,
           timeoutMs: 45 * 60 * 1000,
         });
+      } catch (err) {
+        // A failed fix round never loses the implementation it was fixing, nor its spend.
+        const spent = err instanceof ClaudeRunError ? err.costUsd : 0;
+        try {
+          if (err instanceof ClaudeRunError) {
+            recordEvent(db, {
+              type: 'claude.run_failed',
+              repoId: repo.id,
+              itemId: item.id,
+              costUsd: spent,
+              detail: { stage: 'implement-fix', model, round, subtype: err.subtype },
+            });
+          }
+        } finally {
+          roundBudget.release();
+        }
+        costUsd += spent;
+        fixRounds.push({ round, costUsd: spent, checks: {}, failed: true });
+        fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
+        await restore(); // drop its half-finished edits
+        break;
+      }
+      // Spend is recorded before anything else can fail.
+      try {
         recordEvent(db, {
           type: 'claude.run',
           repoId: repo.id,
@@ -260,40 +292,38 @@ export async function implementItem(
           costUsd: fix.costUsd,
           detail: { stage: 'implement-fix', model, round, turns: fix.numTurns },
         });
-      } catch (err) {
-        // A failed fix round never loses the implementation it was fixing.
-        if (err instanceof ClaudeRunError) {
-          costUsd += err.costUsd;
-          recordEvent(db, {
-            type: 'claude.run_failed',
-            repoId: repo.id,
-            itemId: item.id,
-            costUsd: err.costUsd,
-            detail: { stage: 'implement-fix', model, round, subtype: err.subtype },
-          });
-        }
-        fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
         roundBudget.release();
       }
-      if (!fix) break;
       costUsd += fix.costUsd;
       tokens = {
         input: tokens.input + fix.usage.inputTokens,
         output: tokens.output + fix.usage.outputTokens,
       };
       sessionId = fix.sessionId;
-      out = fix.data as ImplementOutput;
-      const previous = commitSha;
-      // One commit for the whole change: amend it (Claude may have committed again itself).
-      await mirror.commitAll(worktree, commitMessage(out), { amend: true });
-      commitSha = await headSha();
-      checks = await check();
-      fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks) });
-      if (commitSha === previous && checks.some((c) => !checkPassed(c))) {
+      const changed =
+        (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim() !== previous ||
+        (await mirror.git(['status', '--porcelain'], worktree)).trim() !== '';
+      if (!changed) {
+        fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
         fixStopped = `Claude made no further changes in fix round ${round}.`;
         break;
       }
+      try {
+        // One commit for the whole change, whatever Claude committed itself in between.
+        await mirror.git(['reset', '--quiet', '--soft', baseSha], worktree);
+        await mirror.commitAll(worktree, commitMessage(fix.data as ImplementOutput));
+        commitSha = await headSha();
+      } catch (err) {
+        await restore().catch(() => {});
+        commitSha = previous;
+        fixRounds.push({ round, costUsd: fix.costUsd, checks: {}, failed: true });
+        fixStopped = `Fix round ${round} couldn't be committed: ${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      out = fix.data as ImplementOutput;
+      checks = await check();
+      fixRounds.push({ round, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
     }
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
     const record: ImplementRecord = {
@@ -401,7 +431,9 @@ export async function recheckImplementation(
       exec: deps.exec,
       env: implementRunEnv(process.env, ghConfig),
     });
-    const record: ImplementRecord = { ...cur.record, checks };
+    // A stop reason that said checks still failed is history once they all pass.
+    const fixStopped = checks.every(checkPassed) ? null : cur.record.fixStopped;
+    const record: ImplementRecord = { ...cur.record, checks, fixStopped };
     const analysis = replaceAnalysisOutput(
       deps.db,
       cur.analysis.id,
