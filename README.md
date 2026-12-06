@@ -9,88 +9,247 @@
 
 openCODE is a local tool for open-source contributors and maintainers. You tell it which GitHub repositories to watch. When an issue or pull request is opened or updated, it alerts you and runs the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) in headless mode against a local copy of the repository. For each item you get:
 
-- a summary of what is being asked or changed;
-- a plan of action: root-cause hypothesis, affected files, steps, risks and a test plan;
-- a draft comment or PR review, ready to edit.
+- a **summary** of what is being asked or changed;
+- a **plan of action**: a root-cause hypothesis, the files involved, the steps, the risks and a test plan;
+- a **draft comment or PR review**, ready for you to edit.
 
 Nothing is posted to GitHub and no code is written until you approve it. When you do approve, openCODE can post your edited draft, implement the approved plan in an isolated git worktree, and open the pull request for you.
 
-You use it from the **terminal dashboard** (`opencode`: a full-screen, live view of every issue and PR with its plan and drafts) or the one-shot **`opencode` commands** for scripts. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping.
+You use it from the **terminal dashboard** (run `opencode`: a full-screen, live view of every issue and PR with its plan and drafts) or from one-shot **`opencode` commands** in scripts. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping in the background.
 
-> **Status: stable.** It isn't published to npm yet; install it from a checkout ([Install](#install)).
+> **Status: stable.** openCODE isn't published to npm yet, so you install it from a checkout of this repository. It takes about five minutes; see [Quick start](#quick-start).
 
 ## Contents
 
+- [Who it's for](#who-its-for)
+- [Quick start](#quick-start)
 - [What it does](#what-it-does)
 - [How it works](#how-it-works)
+- [Costs and credits](#costs-and-credits)
+- [Privacy and safety](#privacy-and-safety)
 - [Requirements](#requirements)
-- [Install](#install)
+- [Install, upgrade and uninstall](#install-upgrade-and-uninstall)
 - [Using the dashboard](#using-the-dashboard)
 - [Using the CLI](#using-the-cli)
+- [Common workflows](#common-workflows)
 - [Configuration](#configuration)
-- [For developers](#for-developers)
-  - [Repository tour](#repository-tour)
-  - [Setting up a development environment](#setting-up-a-development-environment)
-  - [Running from source without touching your real data](#running-from-source-without-touching-your-real-data)
-  - [Everyday commands](#everyday-commands)
-  - [Testing](#testing)
-  - [Debugging](#debugging)
-  - [Making common changes](#making-common-changes)
-  - [Safety rules you must not break](#safety-rules-you-must-not-break)
+- [FAQ](#faq)
 - [Troubleshooting](#troubleshooting)
+- [For developers](#for-developers)
 - [Contributing](#contributing)
 - [License](#license)
 
+## Who it's for
+
+- **Contributors** who follow a few projects and want to know, quickly, which new issues they could pick up, how hard each one is, and where in the code to start.
+- **Maintainers** who want a first-pass triage of incoming issues and PRs, plus a draft reply they can tidy up and post in seconds.
+- **Anyone who wants AI help without giving up control.** openCODE prepares the work, and you decide what, if anything, leaves your machine.
+
+You don't need to know anything about how openCODE works inside to use it. The [For developers](#for-developers) section is only for people who want to change openCODE itself.
+
+## Quick start
+
+1. **Check the three tools openCODE relies on.** You need Node.js 24 or newer, the GitHub CLI signed in to your account, and Claude Code signed in to your Claude account:
+
+   ```bash
+   node -v            # v24 or newer
+   gh auth status     # if not signed in: gh auth login
+   claude --version   # if not signed in: run `claude` once and follow the prompts
+   ```
+
+2. **Install openCODE from a checkout:**
+
+   ```bash
+   git clone https://github.com/kanavgoyal898/openCODE.git
+   cd openCODE
+   npm ci
+   npm run build
+   npm install -g ./packages/cli   # puts the `opencode` command on your PATH
+   ```
+
+3. **Open the dashboard:**
+
+   ```bash
+   opencode
+   ```
+
+   The first time, it starts the background daemon for you.
+
+4. **Watch a repository.** Press **n**, type `owner/name` (for example `octocat/Hello-World`) and press **enter**. Or, from a shell: `opencode add octocat/Hello-World`.
+
+   Issues and PRs that are **already open** when you add a repo go to the **Backlog** without being analysed, so a large project doesn't spend your credits on day one. From then on, every new or updated item is triaged automatically. To analyse something from the backlog, select it and press **p**.
+
+5. **Review what Claude prepared.** Select an item to see its triage, plan and draft. Press **e** to edit the draft in your editor, then **a** to review and post it. openCODE shows the exact text and posts only after you press **y**.
+
+That's it. You can close the dashboard at any time with **q**; the daemon keeps watching in the background, and you'll get an OS notification when something new has been analysed.
+
+> **Tip:** Claude spend is capped at **$5 a day** by default. To lower the cap before you add a busy repository, run `opencode config set budget.dailyUsd 2`.
+
 ## What it does
 
-- **Tracks** issues and PRs on the repositories you choose. Polling is ETag-based, so an unchanged repo costs no GitHub rate limit. Filters cover labels, bots, draft PRs and keywords.
-- **Alerts** you in the dashboard (a message and the terminal bell), or with an OS notification when the dashboard isn't open.
-- **Analyses** each item with the Claude Code CLI against a local mirror of the repo. You get a summary, a root-cause hypothesis, affected files, a step-by-step plan, risks, a test plan, and a draft comment or review.
-- **Draft-only.** Nothing is posted and no code is written until you approve it. Approved implementations run in an isolated git worktree, and a PR is opened only when you approve that too.
-- **Saves credits** with a persistent per-repo store:
-  - A repo "profile" is built once and refreshed incrementally.
-  - Analyses are cached by content hash, so asking again for the same thing costs $0.
-  - Follow-ups resume the Claude session.
-  - Model tiers (Haiku for triage, Sonnet for plans, Opus only on request) and a daily budget cap keep spending down.
-- **Lets you own the data.** You get full create/read/update/delete over repos, profiles, items, analyses, drafts and notes from the dashboard and the CLI, plus JSON export and import. Your edits are never silently overwritten.
+- **Tracks issues and PRs** on the repositories you choose. Polling uses GitHub ETags, so checking a repo that hasn't changed costs nothing against your GitHub rate limit. You can filter by labels, skip bots and draft PRs, and exclude keywords.
+- **Alerts you** in the dashboard (a message and the terminal bell), or with an OS notification when the dashboard isn't open.
+- **Analyses each item** with the Claude Code CLI against a local mirror of the repo. You get a summary, a root-cause hypothesis, the files involved, a step-by-step plan, risks, a test plan, and a draft comment or review.
+- **Never acts on its own.** Nothing is posted and no code is written until you approve it. Approved implementations run in an isolated git worktree, and a PR is opened only when you approve that too.
+- **Saves credits** with a persistent store for each repo:
+  - a repo **profile** (how the project is laid out, how it's built and tested) is built once and refreshed incrementally, so Claude doesn't re-explore the codebase for every item;
+  - analyses are **cached** by the content they were based on, so asking again about an unchanged item costs $0;
+  - follow-up questions **resume** the earlier Claude session instead of starting over;
+  - **model tiers** (Haiku for triage, Sonnet for plans, Opus only when you ask) and a **daily budget cap** keep spending down.
+- **Lets you own the data.** You can create, read, update and delete repos, profiles, items, analyses, drafts and notes from the dashboard and the CLI, and export or import everything as JSON. Your edits are never silently overwritten.
 
 ## How it works
 
-```
- ┌──────────────┐   JSON-RPC over a unix socket    ┌──────────────────────────────────────────┐
- │ dashboard    │◀────────────────────────────────▶│ opencode daemon (one per machine)        │
- │ (opencode)   │   ~/.opencode/opencode.sock      │                                          │
- └──────────────┘                                  │  scheduler ── polls GitHub (Octokit)     │
- ┌──────────────┐                                  │  job queue ── runs `claude -p` analyses  │
- │ opencode CLI │◀────────────────────────────────▶│  store ────── SQLite ~/.opencode/*.db    │
- └──────────────┘                                  │  mirrors ──── git clones + worktrees     │
-                                                   └───────────┬──────────────┬───────────────┘
-                                                               │              │
-                                                     GitHub API (gh auth)   Claude Code CLI
+openCODE has three parts: the **dashboard** and the **CLI**, which you use, and the **daemon**, which does the work. They all run on your machine.
+
+```mermaid
+flowchart LR
+  subgraph you["On your machine"]
+    dash["Dashboard<br/>(opencode)"]
+    cli["opencode commands"]
+    subgraph daemon["opencode daemon (one per machine)"]
+      direction TB
+      sched["Scheduler<br/>polls GitHub"]
+      queue["Job queue<br/>runs analyses"]
+      store[("SQLite store<br/>~/.opencode/opencode.db")]
+      mirrors[("Repo mirrors and worktrees<br/>~/.opencode/repos")]
+    end
+  end
+  gh["GitHub API<br/>(token from gh auth)"]
+  claude["Claude Code CLI<br/>(claude -p)"]
+
+  dash <-->|"JSON-RPC over a unix socket"| daemon
+  cli <-->|"JSON-RPC over a unix socket"| daemon
+  sched -->|"new and updated items"| store
+  queue -->|"plans and drafts"| store
+  queue --> mirrors
+  sched --> gh
+  queue --> claude
 ```
 
-- **The daemon owns all state** ([ADR 0002](docs/adr/0002-daemon-owns-state.md)). The dashboard and the CLI are thin clients: they never open the database themselves. This guarantees exactly one poller, and the dashboard can stay open while the CLI changes things underneath it. The daemon starts on demand the first time either needs it.
+- **The daemon owns all state** ([ADR 0002](docs/adr/0002-daemon-owns-state.md)). The dashboard and the CLI are thin clients that never open the database themselves. This guarantees exactly one poller, and the dashboard can stay open while CLI commands change things underneath it. The daemon starts on demand the first time either one needs it.
 - **Claude runs through the Claude Code CLI** (`claude -p --output-format json`), using your existing Claude login ([ADR 0003](docs/adr/0003-claude-cli-headless-draft-only.md)). openCODE never sees an API key. Analysis runs get read-only tools only.
 - **GitHub access** uses the token from `gh auth token` (or `GITHUB_TOKEN`) at runtime. It is never stored or logged.
 
 ### The life of one item
 
-1. **Poll.** Every `pollIntervalSec` (default 5 minutes), the scheduler asks GitHub for issues and PRs updated since the last poll. When you first add a repo, the items already open go to the **backlog** without being analysed, so a big repo doesn't use up credits on day one.
+```mermaid
+flowchart TD
+  poll["1. Poll<br/>every 5 minutes, using ETags"] --> isnew{"Already open when<br/>you added the repo?"}
+  isnew -->|yes| backlog["Backlog<br/>(analysed only if you ask)"]
+  isnew -->|no| filter{"2. Filter (free)<br/>bot? draft PR? excluded label?"}
+  filter -->|dropped| skip["Not analysed<br/>(marked ignored)"]
+  filter -->|kept| triage["3. Triage (Haiku, cheap)<br/>relevant? category? difficulty?"]
+  triage -->|not relevant| dim["Shown dimmed"]
+  triage -->|relevant| cache{"4. Same inputs<br/>analysed before?"}
+  cache -->|yes| reuse["Reuse the cached plan ($0)"]
+  cache -->|no| plan["5. Plan (Sonnet)<br/>plan + draft reply or review"]
+  reuse --> alert["6. Alert you"]
+  plan --> alert
+  backlog -.->|"you press p"| cache
+  alert --> decide{"7. You decide"}
+  decide --> post["Edit and post the draft"]
+  decide --> refine["Refine the plan"]
+  decide --> implement["Implement in a worktree"]
+  implement --> pr["Open a pull request"]
+  decide --> ignore["Ignore or mark done"]
+```
+
+1. **Poll.** Every `pollIntervalSec` (5 minutes by default), the scheduler asks GitHub for issues and PRs updated since the last poll. When you first add a repo, the items already open go to the **backlog** without being analysed, so a big repo doesn't use up credits on day one.
 2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call.
 3. **Triage (cheap).** A short Haiku run decides whether the item is relevant and estimates its category and difficulty.
-4. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
-5. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
-6. **Alert.** The daemon notifies connected clients. An open dashboard updates live, shows a message and rings the terminal bell; with no dashboard open, you get an OS notification.
+4. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
+5. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
+6. **Alert.** The daemon notifies connected clients. An open dashboard updates live, shows a message and rings the terminal bell. With no dashboard open, you get an OS notification.
 7. **You decide:**
    - edit the draft and **post** it;
    - **refine** the plan with your own instructions;
    - **implement** it, which runs Claude with edit tools in an isolated worktree and commits locally;
    - **open a PR** from the result;
-   - **ignore** the item.
+   - **ignore** the item, or mark it **done**.
 
-Each step that touches GitHub asks you to confirm the exact text first and is recorded in an audit log.
+### Item statuses
+
+Every item has a status, shown in the dashboard and the CLI in the same colours: yellow for new, blue for analysed, purple for approved or in progress, green for done.
+
+```mermaid
+stateDiagram-v2
+  [*] --> backlog: already open when the repo was added
+  [*] --> new: opened or updated after that
+  backlog --> triaged
+  new --> triaged: triage
+  triaged --> analyzed: plan written
+  backlog --> analyzed: plan on demand
+  analyzed --> implementing: you approve an implementation
+  implementing --> analyzed: changes discarded (a failed run returns to its previous status)
+  implementing --> done: pull request opened
+  new --> ignored: filtered out, or you ignore it
+  backlog --> ignored: filtered out
+  triaged --> ignored
+  analyzed --> ignored
+  analyzed --> done: you mark it done
+  ignored --> [*]
+  done --> [*]
+```
+
+You can also set any status yourself with `opencode set <ref> --status <status>`, or with **x** (ignore) and **D** (done) in the dashboard.
+
+### What happens when you post
+
+Every action that touches GitHub follows the same pattern: you see exactly what will happen, you confirm, and it's recorded.
+
+```mermaid
+sequenceDiagram
+  actor You
+  participant UI as Dashboard or CLI
+  participant D as Daemon
+  participant GH as GitHub
+
+  You->>UI: a (dashboard) or opencode draft post 7
+  UI->>D: fetch the draft
+  D-->>UI: exact text + target issue or PR
+  UI->>You: show the text, with hidden characters made visible
+  You->>UI: y (confirm)
+  UI->>D: post draft 7, pinned to the hash of the text you saw
+  alt the draft changed since you looked
+    D-->>UI: refused, nothing posted
+  else unchanged
+    D->>GH: post the comment or review
+    GH-->>D: link to the new comment
+    D->>D: record the post in the audit log
+    D-->>UI: posted, with the link
+  end
+```
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the reasons behind key decisions are in [docs/adr/](docs/adr/).
+
+## Costs and credits
+
+openCODE uses **your** Claude account through the Claude Code CLI, so analyses count against your Claude plan or usage. It works hard to keep that low:
+
+| Mechanism              | What it does                                                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backlog on first add   | Items already open when you add a repo aren't analysed until you ask.                                                                                          |
+| Free filters first     | Bots, draft PRs, excluded labels and keywords are dropped before Claude sees anything.                                                                         |
+| Cheap triage           | Haiku decides relevance first; only relevant items get a Sonnet plan.                                                                                          |
+| Content-hash cache     | Asking again about an unchanged item reuses the stored result for $0.                                                                                          |
+| Repo profile           | A summary of the project is built once and reused, so each plan doesn't start by exploring the codebase.                                                       |
+| Lazy mode              | With `analysis.lazy` on, plans run only when you ask for one (`p` or `opencode plan`); triage still runs.                                                      |
+| Per-run and daily caps | Each run is capped (`budget.perRunUsd`, default $1; implementations `budget.implementRunUsd`, default $3), and so is each day (`budget.dailyUsd`, default $5). |
+
+When the daily cap is reached, automatic analyses are held and resume on their own after midnight (local time), or within a minute of raising the cap. A run you start yourself while the cap is used up is refused, with a message saying so.
+
+To see what you've spent: `opencode cost` (today), `opencode history <ref>` (every run for one item, with model and cost), or press **c** in the dashboard.
+
+## Privacy and safety
+
+- **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action. Every post is recorded in the local audit log. (For scripts, the CLI's `--yes` flag skips the question; the text is still printed, and nothing ever runs without a command you started.)
+- **Analysis is read-only.** Triage, plan and profile runs can only read files and run `git log` / `git diff`. Claude can edit files and run commands only during an implementation you approved, inside a separate git worktree, on a branch named `opencode/<kind>-<n>`, and without your GitHub credentials.
+- **What goes to Claude:** the item's title, body, labels and comments, your notes, and the parts of the repository Claude Code reads while it works. This goes through your own Claude account, under its terms.
+- **What goes to GitHub:** read requests to poll your watched repos, and, only when you approve, the post, push or pull request you confirmed.
+- **Your GitHub token** is read from `gh auth token` (or `GITHUB_TOKEN`) when needed, and is never written to disk or to logs.
+- **No telemetry.** openCODE sends nothing anywhere else. All of its data stays on your machine, in `~/.opencode` (or `OPENCODE_HOME`).
+- **Untrusted text is shown safely.** Issue text can contain hidden characters or terminal escape sequences. The dashboard and the CLI make those visible instead of letting them reach your terminal, and confirmation dialogs show exactly what will be posted.
 
 ## Requirements
 
@@ -101,9 +260,11 @@ The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the reas
 | [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in | Does the analysis (`claude -p`)                          | `claude --version` |
 | git 2.40+                                                             | Repo mirrors and worktrees                               | `git --version`    |
 
-macOS and Linux are fully supported. The daemon uses a unix socket, and `opencode daemon install` supports launchd and systemd.
+macOS and Linux are supported. The daemon uses a unix socket, and `opencode daemon install` supports launchd (macOS) and systemd (Linux).
 
-## Install
+## Install, upgrade and uninstall
+
+### Install
 
 From a checkout (Node 24):
 
@@ -116,41 +277,85 @@ npm install -g ./packages/cli            # puts `opencode` on your PATH (linked 
 opencode daemon install                  # optional: start the daemon at login
 ```
 
-Then run `opencode` and press **n** to watch a repository, or run `opencode add owner/name`. Claude spend is capped at $5 a day by default. To lower the cap before you add a busy repository, run, for example, `opencode config set budget.dailyUsd 2`.
+Check that it worked:
 
-- **The daemon** starts on demand whenever the dashboard or the CLI needs it. `opencode daemon install` instead runs it at login:
-  - **Service:** launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux.
-  - **Restarts:** it restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
-  - **PATH:** the service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move.
-  - **Removing it:** `opencode daemon uninstall`.
-  - **Tokens:** never written into the service file; the daemon asks `gh` at runtime.
-- **Upgrading:** `git pull && npm ci && npm run build`, then `opencode daemon restart`. With the service installed, `daemon start` and `daemon restart` go through launchd/systemd, so the daemon stays supervised.
-- **Data** lives in `~/.opencode`. To move it, set `OPENCODE_HOME`.
+```bash
+opencode status        # starts the daemon if needed and prints its state
+```
+
+Then run `opencode` and press **n** to watch a repository, or run `opencode add owner/name`.
+
+### Running the daemon at login (optional)
+
+The daemon starts on demand whenever the dashboard or the CLI needs it, so you don't have to do anything. If you'd rather have it always running, so you get notifications even before you open a terminal, run `opencode daemon install`:
+
+- **Service:** launchd on macOS (`~/Library/LaunchAgents/dev.opencode.daemon.plist`), `systemd --user` on Linux.
+- **Restarts:** it restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
+- **PATH:** the service gets the `PATH` of the shell you installed it from, so it can find `git`, `gh` and `claude`. Re-run the install if those move.
+- **Tokens:** never written into the service file; the daemon asks `gh` at runtime.
+- **Removing it:** `opencode daemon uninstall`.
+
+### Upgrade
+
+```bash
+cd openCODE
+git pull
+npm ci
+npm run build
+opencode daemon restart
+```
+
+With the service installed, `daemon start` and `daemon restart` go through launchd or systemd, so the daemon stays supervised. If the dashboard says "method not found" after an upgrade, the old daemon is still running: run `opencode daemon restart`.
+
+> **Upgrading from 1.x?** openCODE 2.0 removed the VS Code extension. Everything it did is in the dashboard: run `opencode`. Old config files keep working.
+
+### Uninstall
+
+```bash
+opencode db export -o ~/opencode-backup.json   # optional: keep a backup of your data
+opencode daemon uninstall                      # only if you installed the login service
+opencode daemon stop
+npm uninstall -g @opencode/cli
+rm -rf ~/.opencode                             # deletes all openCODE data (or your OPENCODE_HOME)
+```
+
+### Where your data lives
+
+Everything openCODE stores is in `~/.opencode` (set `OPENCODE_HOME` to use another directory):
+
+| Path            | What                                                                  |
+| --------------- | --------------------------------------------------------------------- |
+| `opencode.db`   | The SQLite database: repos, items, analyses, drafts, notes, audit log |
+| `config.json`   | Your settings                                                         |
+| `repos/`        | Local mirrors of watched repos, and implementation worktrees          |
+| `logs/`         | The daemon log                                                        |
+| `opencode.sock` | The socket the dashboard and the CLI use to talk to the daemon        |
 
 ## Using the dashboard
 
-Run `opencode` (or `opencode dashboard`) in a terminal. It starts the daemon if needed and opens a full-screen view that updates live as items arrive and analyses finish:
+Run `opencode` (or `opencode dashboard`) in a terminal. It starts the daemon if needed and opens a full-screen view that updates live as items arrive and analyses finish. This is its layout:
 
-```text
-openCODE 1.3.0 ● connected                              queue 0 running, 1 waiting · today $0.42 of $5.00
-╭ Repos ─────────────╮╭ facebook/react ─────────────────────────╮╭ facebook/react#123 ───────────────────╮
-│   facebook/react 2 ││ Issues 41   Pull requests 2             ││ Crash when the config is empty        │
-│   octo/lib         ││ ●★ #123 Crash when the c…  bug  2h      ││ facebook/react#123 · issue · open ·   │
-│ ⏸ old/repo         ││    #98 Question about the…      3d      ││ [bug] [good first issue]              │
-│                    ││ ▸ Backlog (37)                          ││ Triage · haiku · $0.0012              │
-│                    ││ ▸ Done & ignored (12)                   ││ relevant · bug · easy                 │
-│                    ││                                         ││ Plan · sonnet · $0.08 · 1h ago        │
-│                    ││                                         ││ Comment draft #7 · only on your mach… │
-╰────────────────────╯╰─────────────────────────────────────────╯╰───────────────────────────────────────╯
-Plan ready ($0.08). A draft reply is waiting for your review; nothing is posted until you approve it.
-↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit
+```mermaid
+flowchart TB
+  status["<b>Status line</b><br/>openCODE ● connected · queue 0 running, 1 waiting · today $0.42 of $5.00"]
+  subgraph panes[" "]
+    direction LR
+    repos["<b>Repos</b><br/>facebook/react  2 new<br/>octo/lib<br/>⏸ old/repo (paused)"]
+    items["<b>Issues 41 · Pull requests 2</b><br/>● ★ Crash when the config is empty · bug · 2h<br/>Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
+    detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Triage · haiku: relevant, bug, easy<br/>Plan · sonnet · $0.08<br/>Comment draft, only on your machine"]
+    repos --> items --> detail
+  end
+  footer["<b>Messages and keys</b><br/>Plan ready. A draft reply is waiting for your review.<br/>↑↓ move · tab issues/PRs · t triage · p plan · a post · ? help · q quit"]
+  status --- panes --- footer
 ```
 
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
 - **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
-- **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing and opening a pull request ask first too.
-- **e** opens the draft in `$EDITOR`; your text is what gets posted. **/** filters the list: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name`, `status:analyzed`.
-- If the daemon stops, the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
+- **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing, opening a pull request and removing a repo ask first too.
+- **e** opens the draft in `$EDITOR`; your text is what gets posted.
+- **/** filters the list. You can combine free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name` and `status:analyzed`. For example, `/ is:unseen difficulty:easy` shows easy items you haven't looked at yet.
+- **If the daemon stops,** the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
+- **Press `?`** at any time for the full list of keys.
 
 | Keys          | Action                                                    |
 | ------------- | --------------------------------------------------------- |
@@ -171,7 +376,7 @@ Plan ready ($0.08). A draft reply is waiting for your review; nothing is posted 
 
 ## Using the CLI
 
-For scripts and quick lookups, every dashboard action is also a one-shot command. The CLI talks to a background daemon. The daemon starts automatically the first time you need it, and all data lives in `~/.opencode` (override with `OPENCODE_HOME`).
+For scripts and quick lookups, every dashboard action is also a one-shot command. Like the dashboard, the CLI talks to the background daemon and starts it the first time it's needed.
 
 ```bash
 opencode add facebook/react            # watch a repo; already-open items go to the backlog
@@ -184,9 +389,11 @@ opencode draft edit 7                  # edit a draft in $EDITOR; your text is w
 opencode cost                          # today's Claude spend vs. the daily budget
 ```
 
+Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.
+
 | Area              | Commands                                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------------------- |
-| Daemon            | `status`, `daemon start/stop/restart/status/logs`                                                          |
+| Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                        |
 | Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models), `poll`        |
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                      |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                         |
@@ -210,22 +417,64 @@ Pull requests (1)
 2 issues · 1 pull request · 2 unseen · --help explains the columns
 ```
 
-- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub. `opencode inbox --help` explains every column.
-- In a terminal, statuses use the same colours as the dashboard: yellow for new, blue for analysed, purple for approved or in progress, green for done. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour, and `--json` gives machine-readable output.
-- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags (`[bug] [good first issue]`), the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**, the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
+- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub.
+- In a terminal, statuses use the same colours as the dashboard. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour.
+- **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags, the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**: the commands that fit the item's state, for example `opencode draft post 7` or `opencode implement <ref>`. Showing an item marks it as seen.
 - **`opencode repos`** shows each repo's open issues and PRs, unseen and backlog counts, and when it was last polled.
 
-Items are referenced as `owner/name#12`, `owner/name/12` or a GitHub URL. Anything you edit (plans, drafts, profiles) is never silently overwritten by a later run. Nothing is ever posted to GitHub without an explicit approval.
+## Common workflows
 
-To implement an approved plan, run `opencode implement <ref>`. Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/<kind>-<n>`, and the result is committed locally. Nothing is pushed. Before it starts, openCODE asks you to confirm, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Review the result with `opencode changes <ref> --diff` (or open the worktree), and throw it away with `changes --discard`. A second run needs `--restart`. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
+### Go through your inbox
 
-When you're happy with an implementation, run `opencode pr <ref>` (`--draft` opens it as a draft PR). It shows the PR description, which you can edit first with `opencode draft edit`, and asks for confirmation. It then forks the repo if you can't push to it, pushes `opencode/issue-<n>`, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push. In the dashboard, press **o**.
+In the dashboard: open it with `opencode`, use **↑ ↓** to move through the Issues tab, and look at the detail pane. Press **x** for items you don't care about, **s** to star ones to come back to, and **tab** to switch to Pull requests.
 
-To post a draft, run `opencode draft post <id>`. It prints the text and the target issue or PR, asks for confirmation (`--yes` skips the question), and then posts exactly that text: a comment, or a `COMMENT` review on a PR. If the draft changes in the meantime, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
+From a shell:
+
+```bash
+opencode inbox                    # what needs a look
+opencode show owner/name#123      # read one item, with its plan and draft
+opencode ignore owner/name#98     # not for you
+```
+
+### Reply to an issue
+
+1. Select the item and read the plan and draft in the detail pane (or run `opencode show <ref>`).
+2. Want a different approach? Press **r** (or run `opencode refine <ref> "your instructions"`). The plan and draft are rewritten, resuming the earlier session.
+3. Press **e** (or run `opencode draft edit <id>`) to edit the reply in your editor. What you save is exactly what will be posted.
+4. Press **a**, read the final text, and press **y** (or run `opencode draft post <id>` and confirm).
+
+If the draft changes after you reviewed it, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
+
+### Fix an issue and open a pull request
+
+1. **Implement.** Press **i** (or run `opencode implement <ref>`). Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/issue-<n>`, and the result is committed locally. Nothing is pushed. openCODE asks you to confirm first, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).
+2. **Review.** Press **v** (or run `opencode changes <ref> --diff`) to see the diff. The worktree path is shown in the detail pane if you want to open it in your editor or run the tests yourself. To throw the result away, run `opencode changes <ref> --discard`. A second run needs `--restart`.
+3. **Open the PR.** Press **o** (or run `opencode pr <ref>`; add `--draft` for a draft PR). openCODE shows the PR description, which you can edit first with `opencode draft edit`, and asks for confirmation. It then forks the repo if you can't push to it, pushes the branch, and opens the PR. Running it again updates the open PR to your current description instead of opening a duplicate. openCODE never overwrites a branch of the same name that it didn't push.
+
+### Keep notes that guide Claude
+
+Notes are free-form text attached to a repo or an item, and they're included in every prompt for it. Use them for things like "we don't accept new dependencies" or "the maintainer prefers small PRs":
+
+```bash
+opencode note add owner/name "Tests live in test/, run them with npm test"
+opencode note add owner/name#123 "Reporter is on Windows"
+opencode notes owner/name
+```
+
+Adding or editing a note changes the cache key, so the next plan for that item takes the note into account.
+
+### Back up and restore
+
+```bash
+opencode db export -o opencode-backup.json                   # everything, as JSON (readable only by you)
+opencode db export --repo owner/name -o one-repo.json
+opencode db import opencode-backup.json                      # all or nothing; your edits survive the round trip
+opencode db import opencode-backup.json --on-conflict skip   # merge into an install that already has some of these repos
+```
 
 ## Configuration
 
-Settings live in `~/.opencode/config.json`. The file is validated on load, and missing keys get defaults. Change settings with `opencode config set <key> <value>`, or edit the file and run `opencode daemon restart`.
+Settings live in `~/.opencode/config.json`. The file is validated on load, and missing keys get defaults. Change settings with `opencode config set <key> <value>` (it applies immediately), or edit the file and run `opencode daemon restart`. `opencode config get` prints them all.
 
 | Key                                             | Default                     | Meaning                                                                                                                                                                  |
 | ----------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -234,12 +483,74 @@ Settings live in `~/.opencode/config.json`. The file is validated on load, and m
 | `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap |
 | `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                     |
 | `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run                                                                                                                                  |
-| `analysis.lazy`                                 | `false`                     | Plan only when you open an item. Triage still runs                                                                                                                       |
+| `analysis.lazy`                                 | `false`                     | Don't plan automatically: plans run only when you ask for one (`p`, `opencode plan`). Triage still runs                                                                  |
 | `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                  |
 | `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                             |
 | `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                                                  |
 
-Per-repo overrides (labels, poll interval, lazy mode, pause, models) are set with `opencode repo set`. A repo override only replaces the keys you set, so later changes to the global defaults still reach that repo.
+Some examples:
+
+```bash
+opencode config set budget.dailyUsd 2          # spend at most $2 a day
+opencode config set analysis.lazy true         # plan only when you ask (p or opencode plan)
+opencode config set pollIntervalSec 900        # poll every 15 minutes
+opencode config set notifications.os false     # no OS notifications
+```
+
+`opencode config set` refuses keys it doesn't know, so a typo can't silently do nothing.
+
+**Per-repo settings** (labels, poll interval, lazy mode, pause, models) are set with `opencode repo set`; see `opencode repo set --help`. A repo setting only replaces the keys you set, so later changes to the global defaults still reach that repo. Pausing is also **space** in the dashboard.
+
+## FAQ
+
+**Will openCODE ever post or push something on its own?**
+No. Every post, push, fork and pull request needs you to confirm the exact action, and each one is recorded in the audit log. The only way to skip the question is to pass `--yes` to a CLI command yourself, for scripts. See [Privacy and safety](#privacy-and-safety).
+
+**How much will it cost me?**
+It depends on how busy your repos are and which models you use. Spending is capped at $5 a day by default, triage uses the cheapest model, and repeat questions are free thanks to the cache. `opencode cost` shows today's spend at any time. See [Costs and credits](#costs-and-credits).
+
+**Does it work with private repositories?**
+Yes, as long as your `gh` login can read them.
+
+**I added a repo and nothing was analysed. Is it broken?**
+Probably not. Items that were already open go to the **Backlog** on purpose. Only new or updated items are analysed automatically. Open the Backlog group and press **p** on anything you want analysed.
+
+**Can I change what Claude wrote?**
+Yes. Drafts open in your editor with `e` in the dashboard or `opencode draft edit`; plans with `opencode plan <ref> --edit`; repo profiles with `opencode profile edit`. Your edits are never silently overwritten by a later run.
+
+**Can I use a different model?**
+Yes: `opencode config set models.plan opus`, or `P` / `--deep` for a single deep plan. Any model name `claude --model` accepts works.
+
+**Does it run on Windows?**
+Only macOS and Linux are supported today.
+
+**I used the VS Code extension. Where did it go?**
+openCODE 2.0 replaced it with the terminal dashboard, which does everything the extension did. Run `opencode`. See [ADR 0005](docs/adr/0005-terminal-dashboard-replaces-vscode-extension.md) for why.
+
+## Troubleshooting
+
+**`opencode` runs some other program, or a Python traceback appears.** Another tool named `opencode` is earlier on your PATH, or your shell cached its location. Run `which -a opencode`. If openCODE's copy is listed first, run `rehash` (zsh) or `hash -r` (bash), or open a new terminal. Otherwise, remove or rename the other tool.
+
+**"Method not found" or a protocol-version error after upgrading.** The running daemon is older than your CLI. Run `opencode daemon restart`.
+
+**The dashboard says the daemon is offline.** It starts the daemon when it opens, and afterwards only reconnects (so `opencode daemon stop` is respected). Run `opencode daemon start`, or check `opencode daemon logs` if it won't stay up. If you use a custom `OPENCODE_HOME`, set it in the dashboard's terminal too.
+
+**`better-sqlite3` errors ("was compiled against a different Node.js version").** You switched Node versions after installing. Run `npm rebuild better-sqlite3`, or `npm ci`, under Node 24.
+
+**Nothing is analysed.** Check:
+
+- `opencode cost`: the daily budget may be used up;
+- `opencode repos`: the repo may be paused or lazy;
+- `opencode status`: jobs may be queued;
+- `opencode daemon logs`: for errors.
+
+Existing open items go to the backlog on purpose. Run `opencode plan <ref>` to analyse one.
+
+**GitHub errors (401/404).** Run `gh auth status`. For private repos, your `gh` login needs access to them.
+
+**The first plan on a large repo is slow.** The first analysis clones a mirror of the repository and builds its profile. Later runs reuse both.
+
+**Something else.** `opencode daemon logs` usually says what went wrong. If it doesn't, [open an issue](https://github.com/kanavgoyal898/openCODE/issues/new/choose) with the log excerpt (it never contains your token).
 
 ## For developers
 
@@ -248,6 +559,16 @@ This section is for people who want to change openCODE itself. If you only want 
 ### Repository tour
 
 openCODE is a TypeScript monorepo using npm workspaces: strict mode, ESM with `NodeNext` (relative imports end in `.js`), built with `tsc -b` project references.
+
+```mermaid
+flowchart LR
+  cli["@opencode/cli<br/>opencode binary + dashboard"] --> core["@opencode/core<br/>all the logic"]
+  daemon["@opencode/daemon<br/>long-running process"] --> core
+  cli -.->|"starts, then talks to over JSON-RPC"| daemon
+  website["website/<br/>Next.js landing page<br/>(not a workspace)"]
+```
+
+Dependencies only point one way: `cli` and `daemon` depend on `core`. The CLI never imports the daemon at runtime; it starts it as a separate process and talks to it over the socket.
 
 ```
 packages/
@@ -285,8 +606,6 @@ docs/
 .github/                     CI, CodeQL, PR-title check, release-please, issue and PR templates
 AGENTS.md                    conventions for every contributor, human or AI (the source of truth)
 ```
-
-Dependencies only point one way: `cli` and `daemon` depend on `core`.
 
 ### Setting up a development environment
 
@@ -357,7 +676,7 @@ node packages/cli/dist/bin.js daemon stop
 | Daemon log             | `opencode daemon logs` (or `$OPENCODE_HOME/logs/daemon.log`)                                            |
 | Daemon startup crashes | `$OPENCODE_HOME/logs/daemon.out` (stdout/stderr of the detached process)                                |
 | The database           | `opencode db path`, then open it with `sqlite3` or any SQLite browser (read-only while the daemon runs) |
-| A full snapshot        | `opencode db export > snapshot.json`                                                                    |
+| A full snapshot        | `opencode db export -o snapshot.json`                                                                   |
 | What's queued          | `opencode status`                                                                                       |
 | What Claude cost       | `opencode cost`, `opencode history <ref>`                                                               |
 
@@ -396,29 +715,6 @@ These are product guarantees (AGENTS.md §6). Reviews and tests check them:
 3. **Credit discipline.** Check the cache before calling Claude, respect the daily budget, and use the cheapest adequate model.
 4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
 5. **Never log or persist GitHub tokens.**
-
-## Troubleshooting
-
-**`opencode` runs some other program, or a Python traceback appears.** Another tool named `opencode` is earlier on your PATH, or your shell cached its location. Run `which -a opencode`. If openCODE's copy is listed first, run `rehash` (zsh) or `hash -r` (bash), or open a new terminal. Otherwise, remove or rename the other tool.
-
-**"Method not found" or a protocol-version error after upgrading.** The running daemon is older than your CLI. Run `opencode daemon restart`.
-
-**The dashboard says the daemon is offline.** It starts the daemon when it opens, and afterwards only reconnects (so `opencode daemon stop` is respected). Run `opencode daemon start`, or check `opencode daemon logs` if it won't stay up. If you use a custom `OPENCODE_HOME`, set it in the dashboard's terminal too.
-
-**`better-sqlite3` errors ("was compiled against a different Node.js version").** You switched Node versions after installing. Run `npm rebuild better-sqlite3`, or `npm ci`, under Node 24.
-
-**Nothing is analysed.** Check:
-
-- `opencode cost`: the daily budget may be used up;
-- `opencode repos`: the repo may be paused or lazy;
-- `opencode status`: jobs may be queued;
-- `opencode daemon logs`: for errors.
-
-Existing open items go to the backlog on purpose. Run `opencode plan <ref>` to analyse one.
-
-**GitHub errors (401/404).** Run `gh auth status`. For private repos, your `gh` login needs access to them.
-
-**The first plan on a large repo is slow.** The first analysis clones a mirror of the repository and builds its profile. Later runs reuse both.
 
 ## Contributing
 

@@ -57,7 +57,7 @@ export const ConfigSchema = z.object({
     .prefault({}),
   analysis: z
     .object({
-      /** If true, deep plans run only when the user opens an item. */
+      /** If true, plans never run automatically, only when the user asks for one. */
       lazy: z.boolean().default(false),
       concurrency: z.number().int().min(1).max(8).default(2),
     })
