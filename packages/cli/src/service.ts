@@ -127,7 +127,7 @@ export function serviceFile(host: Pick<ServiceHost, 'platform' | 'homedir'>): st
   if (host.platform === 'linux') return join(host.homedir, '.config', 'systemd', 'user', SYSTEMD_UNIT);
   throw new UsageError(
     'Installing the daemon as a service is supported on macOS (launchd) and Linux (systemd). ' +
-      'Elsewhere, run `opencode daemon start` (the CLI and VS Code also start it on demand).',
+      'Elsewhere, run `opencode daemon start` (the CLI and the dashboard also start it on demand).',
   );
 }
 

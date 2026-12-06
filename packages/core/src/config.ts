@@ -64,8 +64,8 @@ export const ConfigSchema = z.object({
     .prefault({}),
   notifications: z
     .object({
+      /** OS notifications while no dashboard is open (old configs' `vscode` key is ignored). */
       os: z.boolean().default(true),
-      vscode: z.boolean().default(true),
     })
     .prefault({}),
   defaultFilters: FiltersSchema.prefault({}),

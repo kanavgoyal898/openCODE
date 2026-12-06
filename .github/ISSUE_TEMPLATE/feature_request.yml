@@ -24,4 +24,4 @@ body:
     id: area
     attributes:
       label: Area
-      options: [core, daemon, cli, vscode, docs, other]
+      options: [core, daemon, cli, docs, other]

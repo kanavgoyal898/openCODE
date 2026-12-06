@@ -1,4 +1,4 @@
-/** Typed store errors; the daemon maps them to RPC error codes, the CLI/extension to messages. */
+/** Typed store errors; the daemon maps them to RPC error codes, the CLI and dashboard to messages. */
 export class NotFoundError extends Error {
   override name = 'NotFoundError';
   constructor(

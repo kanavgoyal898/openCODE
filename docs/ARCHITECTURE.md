@@ -8,11 +8,11 @@
 - Use the Claude Code CLI to analyse each item: summary, plan of action, and a draft comment or review, **before** any implementation.
 - **Draft-only.** Nothing is posted and no code is written without explicit user approval.
 - Store per-repo data persistently so Claude credits aren't spent repeatedly on the same work.
-- Give the user full CRUD over everything stored, from the VS Code extension and the CLI.
+- Give the user full CRUD over everything stored, from the dashboard and the CLI.
 
 ## Components
 
-A **single local daemon** owns all state, and the CLI and the VS Code extension are thin clients of it. This avoids loading native SQLite modules inside VS Code's Electron runtime, and it keeps exactly one poller running.
+A **single local daemon** owns all state, and the CLI and the terminal dashboard are thin clients of it. This keeps exactly one poller running, and lets a dashboard stay open while CLI commands change things underneath it.
 
 ```
 openCODE/                         # npm workspaces monorepo
@@ -34,7 +34,7 @@ openCODE/                         # npm workspaces monorepo
                                   #   methods: repos.*, items.list/get, analyze, refine,
                                   #   draft.approve/discard, implement, openPr, status
                                   #   + `subscribe` stream of change events
-    src/notify.ts                 # node-notifier OS alerts (used when VS Code is closed)
+    src/notify.ts                 # OS alerts (used when no dashboard is open)
   packages/cli/                   # `opencode` binary (commander)
     add <owner/repo> [--labels ..] | remove | repos
     inbox [--repo] [--status]      | show <owner/repo#n> | plan <ref> [--model opus]
@@ -45,21 +45,9 @@ openCODE/                         # npm workspaces monorepo
                                   #   model.ts + state.ts are pure (rows, filter, reducer);
                                   #   data.ts loads over RPC; App.tsx renders and handles keys;
                                   #   subscribes to daemon events for live updates
-  packages/vscode/                # VS Code extension (esbuild bundle, no native deps)
-    src/extension.ts              # activate: ensure daemon running (spawn if not), connect RPC
-    src/rpcClient.ts
-    src/tree/ReposTree.ts         # sidebar "openCODE": Repo -> Issues/PRs, badges for
-                                  #   difficulty/category/status, unread dot
-    src/commands.ts               # addRepo, analyze, refine, approveComment, discard,
-                                  #   implement, openWorktree, openPr, rebuildProfile, showCost
-    src/views/plan.ts             # opens opencode:/items/<owner>/<repo>/<n>/plan.md (DB-backed) in Markdown preview
-    src/views/draft.ts            # opens opencode:/…/draft-comment.md as an editable virtual doc + CodeLens
-                                  #   "Approve & Post | Discard"; posts the edited text
-    src/statusBar.ts              # "openCODE: 3 new · $0.42 today"
-    package.json                  # contributes viewsContainer, views, commands, menus, config
 ```
 
-Results live in the DB and are shown as editable `opencode:` virtual documents: `profile.md`, `plan.md`, `draft-comment.md`, and `review.md` for PRs. Saving writes back through RPC, so the edited draft is exactly what gets posted.
+Results live in the DB. The dashboard shows them in its detail pane, and edits go through `$EDITOR` (`e` in the dashboard, `opencode draft edit`, `opencode plan --edit`, `opencode profile edit`). Saving writes back through RPC, so the edited draft is exactly what gets posted.
 
 ## GitHub polling
 
@@ -96,16 +84,16 @@ How credits are saved:
 
 ## User CRUD access to the repository database
 
-The user gets full create/read/update/delete access to everything stored per repo. The logic lives in one place, `packages/core/src/store/*.ts`, with one module per entity. Each module validates input with zod. The daemon exposes it as RPC methods `<entity>.create|get|list|update|delete`, and the CLI and VS Code both call those methods.
+The user gets full create/read/update/delete access to everything stored per repo. The logic lives in one place, `packages/core/src/store/*.ts`, with one module per entity. Each module validates input with zod. The daemon exposes it as RPC methods `<entity>.create|get|list|update|delete`, and the CLI and the dashboard both call those methods.
 
-| Entity                                                                           | Create                                             | Read                                           | Update                                                                                                                                                                                                 | Delete                                                                                           |
-| -------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| **Repos**                                                                        | `opencode add` / tree "+"                          | `repos`, tree                                  | `repo edit` (filters, labels, poll interval, model tier, lazy mode, pause)                                                                                                                             | `remove` (optional `--purge` removes the mirror + all rows; cascade FKs)                         |
-| **Repo profile**                                                                 | `profile build`                                    | `profile show` / opens `profile.md`            | Edit `profile.md` in VS Code; on save it is written back to the DB and marked `user_edited`. Auto-refresh then won't overwrite it (refresh shows a diff to merge instead). Can also `profile rebuild`. | `profile delete`                                                                                 |
-| **Items**                                                                        | `item track <ref>` (manually pull in one issue/PR) | `inbox`, `show`, tree                          | status, star, ignore, notes                                                                                                                                                                            | `item delete` (also deletes its analyses/drafts)                                                 |
-| **Analyses** (cached Claude output)                                              | produced by `plan`/`refine`                        | `history <ref>` (all versions with cost/model) | `plan.md` edits saved back as a user-edited version                                                                                                                                                    | `cache clear <ref>` / `cache clear --repo` / per-version delete, which forces a re-run next time |
-| **Drafts**                                                                       | produced by plan, or `draft new <ref>`             | `drafts`                                       | edit `draft-comment.md` (saved to DB)                                                                                                                                                                  | `discard`                                                                                        |
-| **Notes** (new table: free-form per repo/item user notes, injected into prompts) | `note add`                                         | `note list`                                    | `note edit`                                                                                                                                                                                            | `note rm`                                                                                        |
+| Entity                                                           | Create                                                         | Read                                                            | Update                                                                                             | Delete                                                                                                   |
+| ---------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Repos**                                                        | `opencode add`; dashboard `n`                                  | `repos`; dashboard repo pane                                    | `repo set` (filters, labels, poll interval, models, lazy, pause); dashboard `space` (pause/resume) | `remove` (`--purge` also deletes the mirror); dashboard `R` (asks first)                                 |
+| **Repo profile**                                                 | built on the first analysis; `profile rebuild`                 | `profile show`                                                  | `profile edit` opens it in `$EDITOR`; saved as `user_edited`, so auto-refresh won't overwrite it   | `profile rm`                                                                                             |
+| **Items**                                                        | the poller; `track <ref>` pulls in one issue/PR                | `inbox`, `backlog`, `items`, `show`; dashboard lists and detail | `set` (status, star), `ignore`, `done`; dashboard `s`, `x`, `D`                                    | cascade when the repo is removed                                                                         |
+| **Analyses** (cached Claude output)                              | `triage`, `plan`, `refine`; dashboard `t`, `p`/`P`, `r`        | `history <ref>`, `show`; dashboard detail                       | `plan --edit` saves a user-edited version                                                          | `cache clear <ref>` (keeps user-edited plans unless asked), which forces a re-run next time              |
+| **Drafts**                                                       | produced by `plan` (and by `implement` for the PR description) | `drafts`, `draft show`; dashboard detail                        | `draft edit` / dashboard `e` (`$EDITOR`)                                                           | `draft discard` / dashboard `d`; `draft rm` deletes open or discarded drafts (posted ones are immutable) |
+| **Notes** (free-form per repo/item notes, injected into prompts) | `note add`                                                     | `notes <ref>`; dashboard detail                                 | `note edit`                                                                                        | `note rm`                                                                                                |
 
 **Implemented in `packages/core/src/store/`:** `repos`, `items`, `analyses`, `drafts`, `notes`, `profiles` and `events`. Store rules:
 
@@ -117,7 +105,7 @@ The user gets full create/read/update/delete access to everything stored per rep
 - **`clearAnalysisCache`** works per item or per repo (using a subquery, so there's no SQL-variable limit). It **keeps user-edited plans unless `includeUserEdited` is set.**
 - Deleting a repo or an item cascades to everything below it.
 
-- **VS Code:** every tree node has a context menu with Edit / Delete / Rebuild / Clear cache. A **"Database" view** lists the tables with row counts. Editing a row opens it as JSON or Markdown through a custom `opencode:` FileSystemProvider (`opencode:/repos/owner/name/profile.md`, `opencode:/items/owner/name/123/plan.md`), so a normal save writes back via RPC. Each delete asks for a modal confirmation.
+- **Dashboard:** star, ignore, mark done, edit or discard drafts, refine plans, and add, pause, poll or remove repos from the keyboard. Edits open in `$EDITOR`; deletes and anything that leaves the machine ask first. Everything else (notes, profiles, cache, raw rows) is in the CLI.
 - **Raw access** (CLI in step 5, built on `exportDb`/`importDb`): `opencode db export [--repo] > backup.json`, `opencode db import`, and `opencode db path` (to open the SQLite file in any DB browser).
 - **Export/import (`store/transfer.ts`):**
   - The file is plain JSON `{format: "opencode-db", version, exportedAt, repos, profiles, items, analyses, drafts, notes, events}`. Its `version` is independent of the SQLite migrations. Older versions are upgraded on import, and newer ones are refused with "upgrade openCODE first".
@@ -157,7 +145,7 @@ This implements ADR 0002.
   - `RpcClient.connect(socket, {client})` throws `DaemonUnavailableError` (with a "run `opencode daemon start`" hint) when nothing is listening.
   - `call()` rejects with `RpcError {code, type}`.
   - Pending calls reject with `ConnectionClosedError` if the daemon goes away.
-  - `@opencode/core/rpc` imports only `node:` builtins. A test enforces this, so the VS Code extension can bundle it without native modules.
+  - `@opencode/core/rpc` imports only `node:` builtins. A test enforces this, so any client can load it without native modules.
 
 ## Daemon service (`packages/daemon/src/`)
 
@@ -177,24 +165,24 @@ This implements ADR 0002.
   - After the first poll, new or changed open items go to `processItem` (filter, triage, then plan), where PRs are enriched.
   - A failed poll records a `poll.failed` event and backs off exponentially from the last attempt (interval × 2^(n−1), capped at 6 h). A successful poll resets the backoff.
 - **Events.** `queue.changed`, `repo.changed`, `repo.polled`, `item.changed`, and `item.analyzed` (relevant items, with the triage summary).
-  - When no client is subscribed (VS Code closed) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
+  - When no client is subscribed (no dashboard open) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
 - **RPC methods.** Params are zod-validated and strict, so unknown keys are rejected.
 
-  | Area                             | Methods                                                                                                                                                                                        |
-  | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | Status                           | `status`                                                                                                                                                                                       |
-  | Config                           | `config.get`, `config.update {patch}` (deep-merged, validated, saved)                                                                                                                          |
-  | Repos                            | `repos.list/get/add/update/remove {purge?}/poll`. `add` checks the repo exists and uses GitHub's casing.                                                                                       |
-  | Items                            | `items.list/get/update/delete/track {repoId, number}`, `items.triage {itemIds}` and `items.counts {repoId}` (sidebar badges and counts; per status, unseen, and the same per kind in `byKind`) |
-  | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                                                                                                          |
-  | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                                                                                                        |
-  | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                                                                                                                   |
-  | Implementation                   | `implement.run` (approved; queued per repo), `implement.get/diff/discard`                                                                                                                      |
-  | Pull requests                    | `pr.open` (approved; forks if needed, pushes, opens or reuses the PR)                                                                                                                          |
-  | Notes                            | `notes.list/add/update/delete`                                                                                                                                                                 |
-  | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                                                                                                                   |
-  | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                                                                                                        |
-  | Cost                             | `cost.summary`                                                                                                                                                                                 |
+  | Area                             | Methods                                                                                                                                                                               |
+  | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Status                           | `status`                                                                                                                                                                              |
+  | Config                           | `config.get`, `config.update {patch}` (deep-merged, validated, saved)                                                                                                                 |
+  | Repos                            | `repos.list/get/add/update/remove {purge?}/poll`. `add` checks the repo exists and uses GitHub's casing.                                                                              |
+  | Items                            | `items.list/get/update/delete/track {repoId, number}`, `items.triage {itemIds}` and `items.counts {repoId}` (dashboard counts; per status, unseen, and the same per kind in `byKind`) |
+  | Analysis (queued, user priority) | `analyze.process/triage/plan {tier}/refine {message}`                                                                                                                                 |
+  | Analyses and cache               | `analyses.list/get/update/delete`, `cache.clear {itemId or repoId, includeUserEdited?}`                                                                                               |
+  | Drafts                           | `drafts.list/get/update/discard/delete`, `drafts.post` (the approval action)                                                                                                          |
+  | Implementation                   | `implement.run` (approved; queued per repo), `implement.get/diff/discard`                                                                                                             |
+  | Pull requests                    | `pr.open` (approved; forks if needed, pushes, opens or reuses the PR)                                                                                                                 |
+  | Notes                            | `notes.list/add/update/delete`                                                                                                                                                        |
+  | Profiles                         | `profile.get/update/rebuild {force?}/delete`                                                                                                                                          |
+  | Data                             | `db.export {repoIds?}`, `db.import {data, onConflict?}`                                                                                                                               |
+  | Cost                             | `cost.summary`                                                                                                                                                                        |
 
   Plus `hello`, `subscribe` and `unsubscribe` from the transport.
 
@@ -265,7 +253,7 @@ Each stage works the same way:
 
 ## Posting drafts (`packages/core/src/github/actions.ts`)
 
-`postDraft` is the **only code path that writes to GitHub** (§6.1). It runs only when the user explicitly approves a draft, through `drafts.post` from `opencode draft post` or the VS Code **Approve & Post** CodeLens.
+`postDraft` is the **only code path that writes to GitHub** (§6.1). It runs only when the user explicitly approves a draft, through `drafts.post` from `opencode draft post` or `a` then `y` in the dashboard.
 
 - **Exactly the reviewed text.** The client sends `draftBodyHash(body)` of the text it showed the user (`@opencode/core/rpc`). The daemon refuses the post if the stored body no longer matches. `markDraftPosted` also requires the posted body to equal the stored one.
 - **Comment or review.** A `comment` draft becomes an issue or PR comment. A `review` draft becomes a PR review with `event: COMMENT`; openCODE never approves or requests changes. `pr` drafts are used when opening a PR (step 7c).
@@ -298,33 +286,32 @@ Each stage works the same way:
 
 PR items are out of scope here: their implementation builds on the PR's own branch, which belongs to its author.
 
-## Item detail panel (`packages/vscode/src/panel*.ts`)
+## Dashboard (`packages/cli/src/dashboard/`)
 
-Clicking an item opens a webview panel built from `items.get` and `implement.get`. It shows triage, the plan, drafts, the implementation, notes and history, and is re-rendered on `item.changed` / `item.analyzed`.
+`opencode dashboard` (also `opencode` alone in a terminal) is a full-screen Ink app. It replaced the VS Code extension in 2.0 ([ADR 0005](adr/0005-terminal-dashboard-replaces-vscode-extension.md)).
 
-- **Pure renderer.** `panel-html.ts` has no `vscode` import, so it is unit-tested directly.
-- **Untrusted text.** All issue and Claude text is HTML-escaped. Markdown goes through a deliberately small renderer, and only `http(s)` links become clickable.
-- **Live updates.** User edits (`analyses.update/delete`, `drafts.update/discard/delete`, `notes.add/update/delete`) also emit `item.changed`, so a panel refreshes when its plan or draft is edited elsewhere, including from the CLI.
-- **No duplicate runs.** Repeated clicks are dropped while an action runs (per panel, per action), and the clicked button stays disabled until the next render. Renders are versioned so an older, slower one can't overwrite a newer one. A panel closes itself when its item is deleted.
-- **Locked-down webview.** The page runs under a strict CSP: `default-src 'none'`, plus a nonce for the single inline script and stylesheet. No remote content loads.
-- **Validated buttons.** Messages from the webview are checked against an allowlist (`parsePanelMessage`). Each button maps to the existing command for that action, so the panel adds no new path that can post or write. Approvals and confirmations stay exactly as they are.
+- **Layout.** Repos, the selected repo's Issues / Pull requests (active items, then Backlog and Done & ignored, loaded on expand), and the selected item's detail, side by side from 120 columns; one pane at a time below that.
+- **Pure core.** `model.ts` (rows, filter), `state.ts` (a reducer for selection, panes, dialogs and scroll) and `detail.ts` (the detail text, wrapped) have no Ink import and are unit-tested. `data.ts` holds the RPC loaders; `App.tsx` renders and maps keys to actions.
+- **Same RPC, same confirmations.** Every action calls a method the CLI already uses. Posting opens a dialog with the exact text (control characters made visible) and needs `y` after the whole text has been on screen; the post carries `draftBodyHash`, so a draft changed meanwhile is not posted. Implement, open PR and remove repo also confirm. Refs in dialogs come from the item's own repo.
+- **Untrusted text.** Titles, labels, plans and drafts go through `clean`/`line1` (in `detail.ts`; they wrap `showDeceptiveChars` and normalise carriage returns) before rendering, so escape sequences and bidi overrides show as visible escapes.
+- **Live updates.** The dashboard calls `subscribe`, refreshes once per burst of events, follows the selected item and repo by id when lists change, and reconnects with backoff. It starts the daemon only when it opens.
+- **Tests.** `App.test.tsx` renders into a fake terminal against the real daemon service over a socket (`src/testing/fake-daemon.ts`, GitHub and Claude faked), presses keys, and checks the screen and what reached the fake GitHub.
 
 ## Item flow
 
 1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.
-2. When an item is relevant, the daemon emits an RPC event. VS Code refreshes the tree and shows a notification with **Open Plan** and **Ignore** buttons. If VS Code is closed, an OS notification appears instead.
-3. Plans, drafts and profiles live in the DB. VS Code opens them as editable `opencode:` virtual documents, and saving writes back through RPC. The CLI prints them, or opens `$EDITOR` for edits.
-4. The user acts from the tree's context menu or CodeLens:
-   - **Approve & Post** sends the edited draft via Octokit, and the draft is then marked as posted.
-   - **Implement** runs `implement.ts` in a worktree.
-   - **Open Worktree** opens it in a new VS Code window so the user can review the diff.
-   - **Open PR** forks the repo if needed, pushes, and opens the PR.
+2. When an item is relevant, the daemon emits an RPC event. An open dashboard refreshes, shows a message and rings the bell. With no dashboard open, an OS notification appears instead.
+3. Plans, drafts and profiles live in the DB. The dashboard and the CLI show them, and open `$EDITOR` for edits, which are written back through RPC.
+4. The user acts from the dashboard's keys or the CLI:
+   - **Post** (`a`, `opencode draft post`) sends the edited draft via Octokit, and the draft is then marked as posted.
+   - **Implement** (`i`, `opencode implement`) runs `implement.ts` in a worktree.
+   - **View the changes** (`v`, `opencode changes --diff`) shows the diff; the worktree path is in the detail.
+   - **Open PR** (`o`, `opencode pr`) forks the repo if needed, pushes, and opens the PR.
 
 ## Key dependencies
 
 - **core/daemon:** `octokit`, `better-sqlite3`, `drizzle-orm`, `zod`, `p-queue`, `simple-git`, `node-notifier`, `json-rpc-2.0`.
 - **cli:** `commander`; the dashboard uses `ink` and `react` (loaded only when it opens).
-- **vscode:** `@types/vscode`, `esbuild`, `@vscode/vsce`.
 - **dev:** `typescript`, `tsx`, `vitest`.
 
 ## Build order
@@ -335,10 +322,10 @@ Clicking an item opens a webview panel built from `items.get` and `implement.get
 3. ✅ Core: triage/plan pipeline with caching, tiered models and the budget guard.
 4. ✅ Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
 5. ✅ CLI commands (`packages/cli`: a thin RPC client that never loads SQLite and starts the daemon on demand; see the README). `daemon install` (launchd/systemd) follows with step 8.
-6. ✅ VS Code extension (`packages/vscode`, bundled with esbuild): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
+6. ✅ VS Code extension (removed in 2.0; the dashboard in step 9 replaced it): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
 7. Approval actions:
-   7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, VS Code **Approve & Post**).
-   7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, VS Code **Implement…**).
-   7c. ✅ Open a PR (`pr.open`, `opencode pr`, VS Code **Open Pull Request…**).
-8. ✅ Packaging: `npm run package` builds a local `.vsix` (staged with an unscoped manifest, since vsce rejects workspace names; CI runs a `vsce ls` dry run), and `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.
+   7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, dashboard `a`).
+   7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, dashboard `i` and `v`).
+   7c. ✅ Open a PR (`pr.open`, `opencode pr`, dashboard `o`).
+8. ✅ Packaging: `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.
 9. ✅ Terminal dashboard (`opencode dashboard`, also `opencode` alone in a terminal): repos, Issues / Pull requests with Backlog and Done groups, and item details side by side; every approval action behind the same confirmations as the CLI (posting shows the exact text, pinned by its hash); live updates from the subscribe stream; reconnects with backoff. Tested end-to-end against an in-process daemon with faked GitHub and Claude.

@@ -103,7 +103,7 @@ export interface DaemonServiceOptions {
 /** Server-side hooks the service needs (set by `main` once the RPC server exists). */
 export interface Emitter {
   notify(method: string, params?: unknown): void;
-  /** Connected clients receiving events (e.g. VS Code); OS notifications only when there are none. */
+  /** Connected clients receiving events (e.g. an open dashboard); OS notifications only when there are none. */
   subscriberCount(): number;
 }
 
@@ -366,7 +366,7 @@ export class DaemonService {
       action: outcome.action,
       summary: outcome.triage.output.summary,
     });
-    // VS Code shows its own notification; fall back to the OS when no client is listening.
+    // An open dashboard shows its own alert; fall back to the OS when no client is listening.
     if (
       !this.stopping &&
       this.config.notifications.os &&

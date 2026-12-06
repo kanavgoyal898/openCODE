@@ -303,7 +303,7 @@ describe('repos.add + polling', () => {
     expect(changedFor()).toBe(before);
   });
 
-  it('leaves OS notifications to VS Code when a client is subscribed', async () => {
+  it('leaves alerts to a subscribed client (an open dashboard)', async () => {
     subscribers = 1;
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();

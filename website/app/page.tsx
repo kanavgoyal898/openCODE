@@ -3,8 +3,8 @@ import {
   ChecklistIcon,
   CommentIcon,
   CreditCardIcon,
-  DeviceDesktopIcon,
   EyeIcon,
+  FileCodeIcon,
   FilterIcon,
   KeyIcon,
   MarkGithubIcon,
@@ -26,10 +26,9 @@ const REPO = 'https://github.com/kanavgoyal898/openCODE';
 const INSTALL = `git clone ${REPO}.git
 cd openCODE
 npm ci
-npm run package                          # builds everything and the .vsix
-npm install -g ./packages/cli            # puts \`opencode\` on your PATH
-code --install-extension opencode-*.vsix # the VS Code extension
-opencode add owner/name                  # watch your first repo`;
+npm run build
+npm install -g ./packages/cli   # puts \`opencode\` on your PATH
+opencode                        # open the dashboard; press n to watch a repo`;
 
 const STEPS: { icon: Icon; title: string; cost: string; body: string }[] = [
   {
@@ -138,7 +137,7 @@ export default function Home() {
           <div className="section__intro">
             <h2 id="tabs-title">Issues and pull requests, kept apart</h2>
             <p>
-              The VS Code sidebar and the <code>opencode</code> CLI split each repo the way GitHub does, and
+              The dashboard and the <code>opencode</code> commands split each repo the way GitHub does, and
               tag items with the repo&apos;s own labels. The status on the right is openCODE&apos;s: what it
               has done, and what is waiting for you.
             </p>
@@ -146,21 +145,23 @@ export default function Home() {
           <ItemTabs />
           <div className="clients">
             <div className="clients__item">
-              <DeviceDesktopIcon size={24} />
+              <TerminalIcon size={24} />
               <div>
-                <h3>In VS Code</h3>
+                <h3>In the dashboard</h3>
                 <p>
-                  A sidebar, a live panel for each item, and plans and drafts that open as editable documents.
+                  Run <code>opencode</code> for a live, full-screen view: your repos, their issues and pull
+                  requests, and each item&apos;s plan and drafts. Press <kbd>a</kbd> to review a draft and{' '}
+                  <kbd>y</kbd> to post it.
                 </p>
               </div>
             </div>
             <div className="clients__item">
-              <TerminalIcon size={24} />
+              <FileCodeIcon size={24} />
               <div>
-                <h3>In the terminal</h3>
+                <h3>In scripts</h3>
                 <p>
-                  <code>opencode inbox</code>, <code>show</code>, <code>plan</code>, <code>draft post</code>:
-                  the same data, the same approvals.
+                  <code>opencode inbox</code>, <code>show</code>, <code>plan</code>, <code>draft post</code>,
+                  with <code>--json</code>: the same data, the same approvals.
                 </p>
               </div>
             </div>
@@ -265,13 +266,6 @@ export default function Home() {
                       <code>git --version</code>
                     </td>
                   </tr>
-                  <tr>
-                    <td>VS Code 1.95+</td>
-                    <td>Optional, for the extension</td>
-                    <td>
-                      <code>code --version</code>
-                    </td>
-                  </tr>
                 </tbody>
               </table>
               <h3>Install</h3>
@@ -284,8 +278,8 @@ export default function Home() {
                 </div>
               </div>
               <p>
-                Then add more repos with <code>opencode add owner/name</code> or the <b>+</b> button in the
-                sidebar. Claude spend is capped at $5 a day; lower it with{' '}
+                Add more repos with <kbd>n</kbd> in the dashboard or <code>opencode add owner/name</code>.
+                Claude spend is capped at $5 a day; lower it with{' '}
                 <code>opencode config set budget.dailyUsd 2</code>. The full guide is in the{' '}
                 <a href={`${REPO}#readme`}>README on GitHub</a>.
               </p>

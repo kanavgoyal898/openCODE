@@ -174,7 +174,7 @@ export class RpcServer {
     }
   }
 
-  /** Connections that called `subscribe` (e.g. a running VS Code window). */
+  /** Connections that called `subscribe` (e.g. an open dashboard). */
   get subscriberCount(): number {
     let n = 0;
     for (const c of this.conns) if (c.subscribed && !c.socket.destroyed) n++;

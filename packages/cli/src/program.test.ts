@@ -114,6 +114,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('items --status ignored')).out).toMatch(
       /Issues \(1\)[\s\S]*★\s+octo\/repo#2\s+ignored/,
     );
+    const unknown = await cli('config set notifications.vscode false');
+    expect(unknown.code).toBe(1);
+    expect(unknown.err).toMatch(/Unknown setting: notifications.vscode \(nothing changed\)/);
   });
 
   it('exports, refuses destructive actions without confirmation, then removes', async () => {

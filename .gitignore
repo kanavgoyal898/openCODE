@@ -1,11 +1,8 @@
 # deps & builds
 node_modules/
 dist/
-bundle/
 *.tsbuildinfo
-*.vsix
 coverage/
-.vscode-test/
 
 # env & secrets — never commit
 .env
@@ -25,9 +22,11 @@ coverage/
 .idea/
 .vscode/*
 !.vscode/extensions.json
-!.vscode/launch.json
 !.vscode/settings.json
 !.vscode/tasks.json
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Build output left behind by the removed VS Code extension (1.x); safe to delete
+packages/vscode/
