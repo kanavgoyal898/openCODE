@@ -96,7 +96,7 @@ function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promi
   );
   const screen = () => stripAnsi(stdout.frame);
   /** Wait until the screen shows `text` (the daemon answers asynchronously). */
-  const waitFor = async (text: string | RegExp, ms = 3000) => {
+  const waitFor = async (text: string | RegExp, ms = 8000) => {
     const t0 = Date.now();
     for (;;) {
       const s = screen();
@@ -122,7 +122,8 @@ async function addRepo() {
   await daemon.settle();
 }
 
-describe('dashboard (end-to-end over RPC)', () => {
+// End-to-end runs drive a real daemon: give them room on a loaded CI machine.
+describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
   it('starts empty, then shows a repo the user adds from the dashboard', async () => {
     const ui = mount();
     await ui.waitFor('● connected');
@@ -156,7 +157,7 @@ describe('dashboard (end-to-end over RPC)', () => {
     await ui.press(KEY.tab);
     await ui.waitFor('▸ Backlog (1)');
     await ui.press(KEY.down, KEY.enter, KEY.down);
-    await ui.waitFor('#3 Bump deps');
+    await ui.waitFor('[dependencies]'); // #3's details: it is selected
     await ui.press('g');
     await vi.waitFor(() => expect(ui.openUrl).toHaveBeenCalledWith('https://github.com/octo/repo/issues/3'));
     ui.app.unmount();
@@ -180,7 +181,7 @@ describe('dashboard (end-to-end over RPC)', () => {
     expect(s).toContain('I can take this.');
     expect(s).toContain('y  post it');
     await ui.press('n');
-    await ui.waitFor('octo/repo#1');
+    await ui.waitFor('tab issues/PRs'); // back in the list (the footer only shows there)
     expect(posted).toHaveLength(0); // cancelled: nothing posted
 
     await ui.press('a');
@@ -209,9 +210,11 @@ describe('dashboard (end-to-end over RPC)', () => {
     await ui.press(KEY.esc);
 
     await ui.press('/', ...'label:bug', KEY.enter);
-    const s = await ui.waitFor('filter: label:bug');
-    expect(s).toContain('Crash on');
+    // While searching, the old rows are not shown; then only the matches are.
+    const s = await ui.waitFor(/filter: label:bug[\s\S]*Crash on/);
+    expect(s).not.toContain('Searching…');
     expect(s).not.toContain('Docs typo');
+    expect(s).not.toContain('Backlog');
     await ui.press(KEY.esc);
     await ui.waitFor('▾ Backlog (1)'); // #1 left the backlog when it was planned
     ui.app.unmount();
@@ -238,6 +241,45 @@ describe('dashboard (end-to-end over RPC)', () => {
     await vi.waitFor(() => expect(conns.length).toBe(2));
     await ui.waitFor('● connected');
     ui.app.unmount();
+  });
+});
+
+describe('connection handling', () => {
+  it('closes a connection whose subscribe failed, so retries never pile up listeners', async () => {
+    const closed: number[] = [];
+    let attempts = 0;
+    const fake = (n: number): Conn => ({
+      call: async (method) => {
+        if (method === 'subscribe') throw new Error('subscribe refused');
+        return [];
+      },
+      onNotification: () => () => {},
+      onClose: () => () => {},
+      close: () => void closed.push(n),
+    });
+    const stdout = new FakeStdout(140, 30);
+    const app = render(
+      <Dashboard
+        version="9.9.9"
+        connect={async () => fake(++attempts)}
+        openUrl={async () => {}}
+        edit={async (t) => t}
+        reconnectMs={10}
+      />,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: new FakeStdin() as unknown as NodeJS.ReadStream,
+        debug: true,
+        patchConsole: false,
+      },
+    );
+    await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(3));
+    app.unmount();
+    // Every failed attempt was closed.
+    await vi.waitFor(() => expect(closed.length).toBeGreaterThanOrEqual(attempts - 1));
+    expect(stripAnsi(stdout.frame)).toContain(
+      'daemon offline, retrying: Unexpected error: subscribe refused',
+    );
   });
 });
 

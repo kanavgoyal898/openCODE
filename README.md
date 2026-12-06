@@ -154,7 +154,7 @@ Plan ready ($0.08). A draft reply is waiting for your review; nothing is posted 
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
 - **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
 - **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing and opening a pull request ask first too.
-- **e** opens the draft in `$EDITOR`; your text is what gets posted. **/** filters the list with the same syntax as before: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name`, `status:analyzed`.
+- **e** opens the draft in `$EDITOR`; your text is what gets posted. **/** filters the list: free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name`, `status:analyzed`.
 - If the daemon stops, the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
 
 | Keys          | Action                                                    |

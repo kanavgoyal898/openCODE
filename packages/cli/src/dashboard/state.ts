@@ -34,6 +34,8 @@ export interface UiState {
   rowIndex: number;
   /** First visible line of the detail pane (or of a text view). */
   scroll: number;
+  /** First visible line of a dialog, help or text view (kept apart so closing one keeps `scroll`). */
+  dialogScroll: number;
   /** Expanded groups, per tab. */
   open: Record<ItemKind, GroupKey[]>;
   /** The applied filter ('' = none). */
@@ -50,6 +52,7 @@ export const initialState: UiState = {
   kind: 'issue',
   rowIndex: 0,
   scroll: 0,
+  dialogScroll: 0,
   open: { issue: [], pr: [] },
   filter: '',
   mode: { type: 'normal' },
@@ -62,12 +65,15 @@ export type Action =
   | { type: 'moveTo'; index: number; max: number }
   /** Put the item cursor on a row without resetting the detail scroll (the item is the same). */
   | { type: 'select'; index: number; max: number }
+  /** Put the repo cursor on a repo (the same repo, after the list changed). */
+  | { type: 'selectRepo'; index: number; max: number }
   | { type: 'focus'; pane: Pane }
   | { type: 'cyclePane'; delta: 1 | -1; panes?: readonly Pane[] }
   | { type: 'setKind'; kind: ItemKind }
   | { type: 'toggleKind' }
   | { type: 'toggleGroup'; group: GroupKey }
-  | { type: 'scroll'; delta: number; max: number }
+  /** Scroll the open dialog, or else the detail pane; `to` jumps (0 = top, Infinity = end). */
+  | { type: 'scroll'; delta?: number; to?: number; max: number }
   | { type: 'setFilter'; filter: string }
   | { type: 'mode'; mode: Mode }
   | { type: 'promptInput'; value: string }
@@ -82,7 +88,7 @@ const clamp = (n: number, max: number) => Math.max(0, Math.min(n, Math.max(0, ma
 export function reducer(s: UiState, a: Action): UiState {
   switch (a.type) {
     case 'move': {
-      if (s.mode.type === 'view' || s.pane === 'detail')
+      if (s.mode.type !== 'normal' || s.pane === 'detail')
         return reducer(s, { type: 'scroll', delta: a.delta, max: a.max });
       if (s.pane === 'repos') {
         const repoIndex = clamp(s.repoIndex + a.delta, a.max);
@@ -102,6 +108,10 @@ export function reducer(s: UiState, a: Action): UiState {
       const rowIndex = clamp(a.index, a.max);
       return rowIndex === s.rowIndex ? s : { ...s, rowIndex };
     }
+    case 'selectRepo': {
+      const repoIndex = clamp(a.index, a.max);
+      return repoIndex === s.repoIndex ? s : { ...s, repoIndex };
+    }
     case 'focus':
       return { ...s, pane: a.pane };
     case 'cyclePane': {
@@ -118,12 +128,15 @@ export function reducer(s: UiState, a: Action): UiState {
       const next = cur.includes(a.group) ? cur.filter((g) => g !== a.group) : [...cur, a.group];
       return { ...s, open: { ...s.open, [s.kind]: next } };
     }
-    case 'scroll':
-      return { ...s, scroll: Math.max(0, Math.min(s.scroll + a.delta, Math.max(0, a.max))) };
+    case 'scroll': {
+      const key = s.mode.type === 'normal' ? 'scroll' : 'dialogScroll';
+      const target = a.to ?? s[key] + (a.delta ?? 0);
+      return { ...s, [key]: Math.max(0, Math.min(target, Math.max(0, a.max))) };
+    }
     case 'setFilter':
       return { ...s, filter: a.filter.trim(), rowIndex: 0, scroll: 0, mode: { type: 'normal' } };
     case 'mode':
-      return { ...s, mode: a.mode, scroll: 0 };
+      return { ...s, mode: a.mode, dialogScroll: 0 };
     case 'promptInput':
       return s.mode.type === 'prompt' ? { ...s, mode: { ...s.mode, value: a.value } } : s;
     case 'toast':

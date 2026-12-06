@@ -125,7 +125,8 @@ export function Dashboard(props: DashboardProps) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [active, setActive] = useState<Record<number, WireItem[]>>({});
   const [groups, setGroups] = useState<Record<string, WireItem[]>>({});
-  const [filtered, setFiltered] = useState<WireItem[] | null>(null);
+  /** Matches for the filter `key` (`repoId:query`); older results never show for a newer query. */
+  const [filtered, setFiltered] = useState<{ key: string; items: WireItem[] } | null>(null);
   const [triage, setTriage] = useState<Record<number, TriageSummary>>({});
   const [detail, setDetail] = useState<Detail | null>(null);
 
@@ -147,8 +148,9 @@ export function Dashboard(props: DashboardProps) {
     let delay = props.reconnectMs ?? 1000;
     const attempt = async () => {
       setConnState('connecting');
+      let c: Conn | undefined;
       try {
-        const c = await propsRef.current.connect();
+        c = await propsRef.current.connect();
         if (disposed) return c.close();
         c.onNotification((method, params) => {
           if (!REFRESH_EVENTS.has(method)) return;
@@ -165,8 +167,9 @@ export function Dashboard(props: DashboardProps) {
           clearTimeout(refreshTimer);
           refreshTimer = setTimeout(refresh, 250);
         });
+        const mine = c;
         c.onClose(() => {
-          if (disposed || current !== c) return;
+          if (disposed || current !== mine) return;
           current = null;
           setConn(null);
           setConnState('disconnected');
@@ -180,6 +183,9 @@ export function Dashboard(props: DashboardProps) {
         setConnState('connected');
         refresh();
       } catch (err) {
+        // A socket that connected but failed to subscribe is never adopted: close it, or each
+        // retry would leave another listener behind (duplicate refreshes, toasts and bells).
+        if (c && current !== c) c.close();
         if (disposed) return;
         setConnError(describeError(err));
         setConnState('disconnected');
@@ -244,6 +250,7 @@ export function Dashboard(props: DashboardProps) {
     }
   }, [load, tick, repoId, ui.kind, openGroups]);
 
+  const filterKey = `${repoId}:${ui.filter}`;
   useEffect(() => {
     if (repoId === undefined || !filtering) return setFiltered(null);
     load(async (c) => {
@@ -254,25 +261,27 @@ export function Dashboard(props: DashboardProps) {
         items.map((i) => i.id),
       );
       setTriage((cur) => ({ ...cur, ...t }));
-      setFiltered(items.filter((i) => matchesFilter(i, t[i.id], filter)));
+      setFiltered({ key: filterKey, items: items.filter((i) => matchesFilter(i, t[i.id], filter)) });
     });
-  }, [load, tick, repoId, filtering, filter]);
+  }, [load, tick, repoId, filtering, filter, filterKey]);
 
   const rows: Row[] = useMemo(
     () =>
-      repo
-        ? buildRows({
-            kind: ui.kind,
-            active: active[repo.id] ?? [],
-            groups: Object.fromEntries(
-              openGroups.map((g) => [g, groups[`${repo.id}:${ui.kind}:${g}`]]).filter(([, v]) => v),
-            ),
-            open: new Set(openGroups),
-            counts: overview?.counts[repo.id]?.byKind?.[ui.kind],
-            ...(filtered ? { filtered } : {}),
-          })
-        : [],
-    [repo, ui.kind, active, groups, openGroups, overview, filtered],
+      !repo
+        ? []
+        : filtering && filtered?.key !== filterKey
+          ? [{ type: 'empty', text: 'Searching…' }]
+          : buildRows({
+              kind: ui.kind,
+              active: active[repo.id] ?? [],
+              groups: Object.fromEntries(
+                openGroups.map((g) => [g, groups[`${repo.id}:${ui.kind}:${g}`]]).filter(([, v]) => v),
+              ),
+              open: new Set(openGroups),
+              counts: overview?.counts[repo.id]?.byKind?.[ui.kind],
+              ...(filtering && filtered ? { filtered: filtered.items } : {}),
+            }),
+    [repo, ui.kind, active, groups, openGroups, overview, filtering, filtered, filterKey],
   );
   useEffect(
     () => dispatch({ type: 'clamp', repos: repos.length, rows: rows.length }),
@@ -295,6 +304,18 @@ export function Dashboard(props: DashboardProps) {
   useEffect(() => {
     following.current = selectedId;
   }, [selectedId]);
+  // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
+  // (the next space or R would act on it).
+  const followingRepo = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const id = followingRepo.current;
+    if (id === undefined) return;
+    const index = repos.findIndex((r) => r.id === id);
+    if (index >= 0) dispatch({ type: 'selectRepo', index, max: repos.length });
+  }, [repos]);
+  useEffect(() => {
+    followingRepo.current = repoId;
+  }, [repoId]);
 
   useEffect(() => {
     if (selectedId === undefined) return setDetail(null);
@@ -312,14 +333,14 @@ export function Dashboard(props: DashboardProps) {
     if (shownId === undefined || !shownUnseen) return;
     const t = setTimeout(
       () =>
+        // The daemon's item.changed event refreshes the lists.
         load(async (c) => {
           await c.call('items.update', { id: shownId, patch: { seen: true } });
-          refresh();
         }),
       props.seenAfterMs ?? 1500,
     );
     return () => clearTimeout(t);
-  }, [load, shownId, shownUnseen, props.seenAfterMs, refresh]);
+  }, [load, shownId, shownUnseen, props.seenAfterMs]);
 
   // Toasts fade after a while (errors stay a little longer).
   useEffect(() => {
@@ -369,10 +390,16 @@ export function Dashboard(props: DashboardProps) {
         columns - 4,
       )
     : [];
-  /** Rows for the dialog body: the frame, title, a blank line and the key line take 5. */
-  const confirmRows = Math.max(1, bodyHeight - 6);
+  // The title names the target (repo, issue, branch): wrapped, never cut off.
+  const confirmTitle: Line[] = confirm ? wrapLines([{ text: confirm.title }], columns - 4) : [];
+  /** Rows for the dialog body: the frame (2), the title, a blank line and the key line. */
+  const confirmRows = Math.max(1, bodyHeight - 4 - confirmTitle.length);
   const maxConfirmScroll = Math.max(0, confirmLines.length - confirmRows);
-  const maxScroll = Math.max(0, (ui.mode.type === 'view' ? viewLines.length : lines.length) - innerHeight);
+  const maxScroll = Math.max(0, lines.length - innerHeight);
+  const maxDialogScroll = Math.max(
+    0,
+    (ui.mode.type === 'view' ? viewLines.length : ui.mode.type === 'help' ? HELP.length : 0) - innerHeight,
+  );
   const visiblePanes: readonly Pane[] = wide ? ['repos', 'items', 'detail'] : ['repos', 'items', 'detail'];
 
   // ------------------------------------------------------------ actions
@@ -399,7 +426,11 @@ export function Dashboard(props: DashboardProps) {
     [conn, toast, refresh],
   );
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
-  const itemRef = (i: WireItem) => (repo ? `${repo.owner}/${repo.name}#${i.number}` : `#${i.number}`);
+  /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
+  const itemRef = (i: WireItem) => {
+    const r = repos.find((x) => x.id === i.repoId);
+    return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
+  };
   const needItem = (): WireItem | undefined => {
     if (!selected) toast('Select an issue or pull request first.');
     return selected;
@@ -534,8 +565,16 @@ export function Dashboard(props: DashboardProps) {
       return dispatch({ type: 'move', delta: -10, max: ui.pane === 'detail' ? maxScroll : max });
     if (key.pageDown)
       return dispatch({ type: 'move', delta: 10, max: ui.pane === 'detail' ? maxScroll : max });
-    if (key.home) return dispatch({ type: 'moveTo', index: 0, max });
-    if (key.end) return dispatch({ type: 'moveTo', index: max - 1, max });
+    if (key.home)
+      return dispatch(
+        ui.pane === 'detail' ? { type: 'scroll', to: 0, max: maxScroll } : { type: 'moveTo', index: 0, max },
+      );
+    if (key.end)
+      return dispatch(
+        ui.pane === 'detail'
+          ? { type: 'scroll', to: maxScroll, max: maxScroll }
+          : { type: 'moveTo', index: max - 1, max },
+      );
     if (key.leftArrow || input === 'h')
       return dispatch({ type: 'cyclePane', delta: -1, panes: visiblePanes });
     if (key.rightArrow || input === 'l')
@@ -681,7 +720,7 @@ export function Dashboard(props: DashboardProps) {
     }
     if (input === 'i') {
       const d = needDetail();
-      if (!d || !repo) return;
+      if (!d) return;
       if (!workable(d)) return toast('Only open issues can be implemented.');
       const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
@@ -694,7 +733,7 @@ export function Dashboard(props: DashboardProps) {
             itemId: d.item.id,
             ref: itemRef(d.item),
             branch: `opencode/${d.item.kind}-${d.item.number}`,
-            repo: `${repo.owner}/${repo.name}`,
+            repo: `${d.repo.owner}/${d.repo.name}`,
             restart: Boolean(d.impl),
           },
         },
@@ -720,6 +759,7 @@ export function Dashboard(props: DashboardProps) {
       const d = needDetail();
       if (!d) return;
       if (!d.impl?.commitSha) return toast('Nothing to open yet: implement the plan first (i).');
+      if (!workable(d)) return toast('Pull requests are opened only for open issues.');
       const draft = prDraft(d);
       if (!draft) return toast('No pull request description; re-run the implementation.', 'error');
       return dispatch({
@@ -771,7 +811,7 @@ export function Dashboard(props: DashboardProps) {
       if (key.pageDown || input === ' ')
         return dispatch({ type: 'scroll', delta: confirmRows, max: maxConfirmScroll });
       // Approve only after every line of the text has been on screen.
-      const seenAll = ui.scroll >= maxConfirmScroll;
+      const seenAll = ui.dialogScroll >= maxConfirmScroll;
       if (input === 'y' && seenAll) return void runConfirm(m.confirm);
       if (input === 'D' && seenAll && m.confirm.type === 'openPr') return void runConfirm(m.confirm, 'draft');
       if (input === 'n' || key.escape || input === 'q')
@@ -781,12 +821,13 @@ export function Dashboard(props: DashboardProps) {
     if (m.type === 'help' || m.type === 'view') {
       if (key.escape || input === 'q' || input === '?')
         return dispatch({ type: 'mode', mode: { type: 'normal' } });
-      if (m.type === 'view') {
-        if (key.upArrow || input === 'k') dispatch({ type: 'scroll', delta: -1, max: maxScroll });
-        if (key.downArrow || input === 'j') dispatch({ type: 'scroll', delta: 1, max: maxScroll });
-        if (key.pageUp) dispatch({ type: 'scroll', delta: -innerHeight, max: maxScroll });
-        if (key.pageDown || input === ' ') dispatch({ type: 'scroll', delta: innerHeight, max: maxScroll });
-      }
+      const max = maxDialogScroll;
+      if (key.upArrow || input === 'k') dispatch({ type: 'scroll', delta: -1, max });
+      if (key.downArrow || input === 'j') dispatch({ type: 'scroll', delta: 1, max });
+      if (key.pageUp) dispatch({ type: 'scroll', delta: -innerHeight, max });
+      if (key.pageDown || input === ' ') dispatch({ type: 'scroll', delta: innerHeight, max });
+      if (key.home) dispatch({ type: 'scroll', to: 0, max });
+      if (key.end) dispatch({ type: 'scroll', to: max, max });
       return;
     }
     onNormalKey(input, key);
@@ -835,8 +876,13 @@ export function Dashboard(props: DashboardProps) {
   let body: React.ReactNode;
   if (ui.mode.type === 'help') {
     body = (
-      <Pane title="Keys" width={columns} height={bodyHeight} focused>
-        {HELP.slice(0, innerHeight).map(([k, v]) => (
+      <Pane
+        title={`Keys${maxDialogScroll ? '   (↑↓ to scroll)' : ''}   (esc to close)`}
+        width={columns}
+        height={bodyHeight}
+        focused
+      >
+        {HELP.slice(ui.dialogScroll, ui.dialogScroll + innerHeight).map(([k, v]) => (
           <Text key={k} wrap="truncate-end">
             <Text color="cyan">{k.padEnd(12)}</Text>
             {v}
@@ -847,7 +893,7 @@ export function Dashboard(props: DashboardProps) {
   } else if (ui.mode.type === 'view') {
     body = (
       <Pane title={`${ui.mode.title}   (esc to close)`} width={columns} height={bodyHeight} focused>
-        {viewLines.slice(ui.scroll, ui.scroll + innerHeight).map((l, i) => (
+        {viewLines.slice(ui.dialogScroll, ui.dialogScroll + innerHeight).map((l, i) => (
           <Text key={i} wrap="truncate-end" {...diffStyle(l.text)}>
             {l.text || ' '}
           </Text>
@@ -858,8 +904,9 @@ export function Dashboard(props: DashboardProps) {
     body = (
       <ConfirmView
         {...confirm!}
+        title={confirmTitle}
         lines={confirmLines}
-        scroll={ui.scroll}
+        scroll={ui.dialogScroll}
         bodyRows={confirmRows}
         width={columns}
         height={bodyHeight}
@@ -1117,7 +1164,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
 }
 
 function ConfirmView(props: {
-  title: string;
+  title: Line[];
   lines: Line[];
   keys: string;
   scroll: number;
@@ -1135,9 +1182,11 @@ function ConfirmView(props: {
       borderColor="yellow"
       paddingX={1}
     >
-      <Text bold color="yellow" wrap="truncate-end">
-        {props.title}
-      </Text>
+      {props.title.map((l, i) => (
+        <Text key={i} bold color="yellow">
+          {l.text}
+        </Text>
+      ))}
       <Text> </Text>
       {props.lines.slice(props.scroll, props.scroll + props.bodyRows).map((l, i) => (
         <Text key={i} wrap="truncate-end">

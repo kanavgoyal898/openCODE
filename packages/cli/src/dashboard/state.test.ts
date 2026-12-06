@@ -78,4 +78,22 @@ describe('dashboard state', () => {
     expect(s.toast).toEqual({ text: 'Saved', tone: 'info' });
     expect(run(s, { type: 'clearToast' }).toast).toBeNull();
   });
+
+  it('keeps the detail scroll when a dialog opens and closes', () => {
+    let s = run(initialState, { type: 'focus', pane: 'detail' }, { type: 'move', delta: 40, max: 100 });
+    expect(s.scroll).toBe(40);
+    s = run(s, { type: 'mode', mode: { type: 'help' } }, { type: 'move', delta: 3, max: 5 });
+    expect(s).toMatchObject({ scroll: 40, dialogScroll: 3 });
+    s = run(s, { type: 'mode', mode: { type: 'normal' } });
+    expect(s).toMatchObject({ scroll: 40, dialogScroll: 0 });
+    // Home and End jump.
+    expect(run(s, { type: 'scroll', to: 0, max: 100 }).scroll).toBe(0);
+    expect(run(s, { type: 'scroll', to: 100, max: 60 }).scroll).toBe(60);
+  });
+
+  it('re-selects a repo by position without resetting the list', () => {
+    const s = run(initialState, { type: 'move', delta: 2, max: 5 }, { type: 'selectRepo', index: 3, max: 4 });
+    expect(s).toMatchObject({ repoIndex: 3, rowIndex: 2 });
+    expect(run(s, { type: 'selectRepo', index: 3, max: 4 })).toBe(s);
+  });
 });
