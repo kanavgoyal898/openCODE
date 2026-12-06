@@ -30,5 +30,3 @@ coverage/
 
 # Build output left behind by the removed VS Code extension (1.x); safe to delete
 packages/vscode/
-# Build output left behind by the removed website (Next.js); safe to delete
-website/
