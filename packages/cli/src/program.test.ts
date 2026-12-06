@@ -259,11 +259,12 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(r.out).toContain('Claude had 1 fix round for failing checks ($0.05).');
     expect(r.out).toContain('! Claude made no further changes in fix round 1.');
     // A read-only self-review ran on the final change; asking again about it is free.
-    expect(r.out).toContain('Self-review: ready (details: opencode changes <item> --review)');
+    expect(r.out).toContain('Self-review: ready (details, free: opencode changes <item> --review)');
     const review = await cli('changes octo/repo#1 --review');
     expect(review.out).toContain('# Self-review: ready');
     expect(review.out).toContain('- `README.md:3`: Wording is vague');
     expect(review.out).toContain('Cached: this change was reviewed before (no cost).');
+    expect((await cli('changes octo/repo#1 --force')).err).toMatch(/--force only goes with --review/);
     expect((await cli('show octo/repo#1')).out).toMatch(/commit [0-9a-f]{7} · lint failed · test passed/);
     // It lists the commands and asks first; a script must say --yes.
     expect((await cli('check octo/repo#1')).err).toMatch(/Refusing to run the checks without confirmation/);

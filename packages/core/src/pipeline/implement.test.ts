@@ -736,14 +736,13 @@ describe('self-review', () => {
     expect(git(r.output.worktree, 'show', 'HEAD:src.js')).not.toContain('// 0'); // the fix is committed
   });
 
-  it('says so when must-fix findings could not be fixed, and survives a failed review', async () => {
+  it('gives must-fix findings their own round even when fixRounds is 0, and survives a failed review', async () => {
     reviews.push(mustFix);
     deps.config = { ...deps.config, implement: { fixRounds: 0, selfReview: true } };
-    const none = await implementItem(deps, item.id);
-    expect(none.output.reviewNote).toBe(
-      'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).',
-    );
-    expect(none.analysis.outputMd).toContain('- Needs changes: 1 must-fix finding');
+    const own = await implementItem(deps, item.id);
+    expect(own.output.fixRounds).toMatchObject([{ round: 1, reason: 'review', failed: false }]);
+    expect(own.output.review).toMatchObject({ fixedInRound: 1, stale: true });
+    expect(own.analysis.outputMd).toContain('- Needs changes: 1 must-fix finding (addressed in fix round 1)');
 
     const implement = runner.getMockImplementation()!;
     runner.mockImplementation(async (o) => {
@@ -755,5 +754,91 @@ describe('self-review', () => {
     expect(r.output.review).toBeNull();
     expect(r.output.reviewNote).toBe('Self-review skipped: timed out');
     expect(r.output.commitSha).not.toBeNull();
+
+    // Any other failure of the optional review is a note too, never a lost implementation.
+    runner.mockImplementation(async (o) => {
+      if (o.schema === SelfReviewOutputSchema) throw new Error('unexpected');
+      return implement(o);
+    });
+    const odd = await implementItem(deps, item.id, { restart: true });
+    expect(odd.output).toMatchObject({ reviewNote: 'Self-review skipped: unexpected', review: null });
+    expect(odd.output.commitSha).not.toBeNull();
+
+    // With the implementation's own cap used up there is no review, and the note says which cap.
+    runner.mockImplementation(implement);
+    deps.config = { ...deps.config, budget: { ...deps.config.budget, implementRunUsd: 0.4 } };
+    const capped = await implementItem(deps, item.id, { restart: true });
+    expect(capped.output.reviewNote).toBe(
+      "Self-review skipped: this implementation's cap (budget.implementRunUsd) is used up.",
+    );
+  });
+
+  it('reviews against the plan that was implemented, not one refined since', async () => {
+    await implementItem(deps, item.id);
+    saveAnalysis(h.db, {
+      itemId: item.id,
+      stage: 'refine',
+      inputHash: 'r',
+      output: {},
+      outputMd: '# Plan B\n\nDo something else',
+    });
+    await reviewImplementation(deps, item.id, { force: true });
+    const prompt = runner.mock.calls.at(-1)![0].prompt;
+    expect(prompt).toContain('1. Add a null check');
+    expect(prompt).not.toContain('Plan B');
+  });
+
+  it("keeps the checks' stop reason when a review round fails, and only blames a review fix for checks it broke", async () => {
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    // Checks round 1 changes nothing; then the review round fails.
+    const implement = runner.getMockImplementation()!;
+    let calls = 0;
+    runner.mockImplementation(async (o) => {
+      calls++;
+      if (o.schema === SelfReviewOutputSchema) return implement(o);
+      if (calls === 2) return { ...(await implement({ ...o, cwd: baseDir })) }; // no change in the worktree
+      if (calls === 4) throw new ClaudeRunError('boom', 'error_during_execution', 0.1, 's');
+      return implement(o);
+    });
+    reviews.push(mustFix);
+    const r = await implementItem(deps, item.id);
+    expect(r.output.fixStopped).toBe('Claude made no further changes in fix round 1.');
+    expect(r.output.reviewNote).toMatch(/^Must-fix findings were not fixed: Fix round 2 failed: boom/);
+
+    // Checks that already failed before a successful review round are not blamed on it.
+    runner.mockImplementation(implement);
+    reviews.push(mustFix);
+    deps.config = { ...deps.config, implement: { fixRounds: 0, selfReview: true } };
+    const again = await implementItem(deps, item.id, { restart: true });
+    expect(again.output.review?.fixedInRound).toBe(1);
+    expect(again.output.reviewNote).toBeNull();
+  });
+
+  it('a re-check clears the "review fix broke checks" note once they pass, and marks a review of an older diff stale', async () => {
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi
+      .fn<CommandExecutor>()
+      .mockResolvedValueOnce({ exitCode: 0, timedOut: false, output: '' })
+      .mockResolvedValue({ exitCode: 1, timedOut: false, output: 'x' });
+    reviews.push(mustFix);
+    const r = await implementItem(deps, item.id);
+    expect(r.output.reviewNote).toBe('The review fix left failing checks.');
+
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record).toMatchObject({
+      reviewNote: null,
+      fixStopped: null,
+    });
+
+    // A fresh review of the current change, then the user commits something: it is out of date.
+    await reviewImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(false);
+    writeFileSync(join(r.output.worktree, 'extra.js'), 'x\n');
+    git(r.output.worktree, 'add', '.');
+    git(r.output.worktree, 'commit', '-qm', 'mine');
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(true);
   });
 });

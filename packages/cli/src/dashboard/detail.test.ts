@@ -148,6 +148,7 @@ describe('detail pane', () => {
     const reviewed: Detail = {
       ...base,
       analyses: [
+        plan,
         {
           id: 77,
           stage: 'self-review',
@@ -161,6 +162,7 @@ describe('detail pane', () => {
             findings: [
               { severity: 'must-fix', path: 'a.js', line: 3, issue: 'null \x1b[2Jcrash', suggestion: 'x' },
               { severity: 'nit', path: 'b.js', line: null, issue: 'naming', suggestion: 'y' },
+              { severity: '\x1b[2Jbad', path: 'c.js', line: '\r3', issue: 'odd', suggestion: 'z' },
             ],
           },
         },
@@ -180,10 +182,19 @@ describe('detail pane', () => {
     expect(must.tone).toBe('danger');
     expect(must.text).not.toContain('\x1b');
     expect(rl.map((l) => l.text)).toContain('  nit  b.js  naming');
+    expect(rl.some((l) => l.text.includes('c.js'))).toBe(false); // a malformed finding is dropped
     expect(rl.map((l) => l.text)).toContain(
       'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).',
     );
     expect(nextSteps(reviewed)).not.toContain('w  review the changes (read-only)');
+    const stale: Detail = {
+      ...reviewed,
+      impl: { ...reviewed.impl!, review: { ...reviewed.impl!.review!, stale: true } },
+    };
+    expect(nextSteps(stale)).toContain('w  review the changes (read-only)');
+    expect(detailLines(stale, NOW).map((l) => l.text)).toContain(
+      'Self-review: needs changes, 1 must-fix  ·  of an earlier version (w reviews this one)',
+    );
 
     const passing: Detail = { ...base, impl: { ...impl, checks: [check('test', 0)] } };
     expect(detailLines(passing, NOW).find((l) => l.text.startsWith('commit'))).toEqual({

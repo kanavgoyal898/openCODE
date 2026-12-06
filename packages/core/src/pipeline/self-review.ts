@@ -45,7 +45,14 @@ export async function runSelfReview(
   const { db } = deps;
   const model = modelFor(c.repo, deps.config, 'plan');
   const inputHash = sha256(
-    JSON.stringify({ v: SELF_REVIEW_PROMPT_VERSION, diff: sha256(c.diff), plan: sha256(c.planMd), model }),
+    JSON.stringify({
+      v: SELF_REVIEW_PROMPT_VERSION,
+      diff: sha256(c.diff),
+      plan: sha256(c.planMd),
+      model,
+      // The prompt includes the check results, so a review is only reused for the same results.
+      checks: c.checks.map((k) => [k.kind, k.command, k.exitCode === 0]),
+    }),
   );
   if (!c.force) {
     const hit = findCachedAnalysis(db, c.item.id, 'self-review', inputHash);

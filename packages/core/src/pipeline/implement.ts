@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { BudgetExceededError, reserveBudget } from '../budget.js';
+import { BudgetExceededError, MIN_RUN_BUDGET_USD, reserveBudget } from '../budget.js';
 import { buildReviewFixPrompt } from '../claude/review-prompt.js';
 import { runSelfReview, type SelfReviewResult } from './self-review.js';
 import {
@@ -35,6 +35,8 @@ import {
   type CheckResult,
 } from './checks.js';
 import { checksHash } from '../rpc/checks.js';
+
+const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
 
 /** The implementation can't run (no plan, closed item, …); the message says what to do. */
 export class ImplementError extends Error {
@@ -74,11 +76,17 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
       mustFix: z.number().int().nonnegative(),
       /** The fix round that addressed its must-fix findings; the review itself predates it. */
       fixedInRound: z.number().int().positive().nullable(),
+      /** sha256 of the reviewed diff. */
+      diffHash: z.string().default(''),
+      /** The change was modified after this review (a fix round, or the user's own commits). */
+      stale: z.boolean().default(false),
     })
     .nullable()
     .default(null),
   /** Why the self-review or its fix didn't happen or didn't finish; null otherwise. */
   reviewNote: z.string().nullable().default(null),
+  /** The approved plan this implementation carried out (reviews compare against it). */
+  planMd: z.string().nullable().default(null),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -366,20 +374,33 @@ export async function implementItem(
       if (!(await fixRound('checks', (round) => buildFixPrompt({ round, maxRounds, failed })))) break;
     }
 
-    // Self-review: a read-only run reviews the diff; must-fix findings get one more fix round.
+    // Self-review: a read-only run reviews the diff; must-fix findings get one round of their own
+    // (on top of implement.fixRounds, which is for failing checks).
     if (commitSha && deps.config.implement.selfReview) {
       const capLeft = deps.config.budget.implementRunUsd - costUsd;
-      try {
-        const r = await runSelfReview(deps, {
-          repo,
-          item,
-          worktree,
-          baseSha,
-          planMd: plan.outputMd,
-          diff: await mirror.worktreeDiff(worktree, baseSha),
-          checks,
-          capUsd: capLeft,
-        });
+      let r: SelfReviewResult | null = null;
+      let reviewedDiff = '';
+      if (capLeft < MIN_RUN_BUDGET_USD) {
+        reviewNote = "Self-review skipped: this implementation's cap (budget.implementRunUsd) is used up.";
+      } else {
+        // Optional: no failure here may cost the user the implementation.
+        try {
+          reviewedDiff = await mirror.worktreeDiff(worktree, baseSha);
+          r = await runSelfReview(deps, {
+            repo,
+            item,
+            worktree,
+            baseSha,
+            planMd: plan.outputMd,
+            diff: reviewedDiff,
+            checks,
+            capUsd: capLeft,
+          });
+        } catch (err) {
+          reviewNote = `Self-review skipped: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+      if (r) {
         reviewCost = r.costUsd;
         const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix');
         review = {
@@ -387,23 +408,24 @@ export async function implementItem(
           verdict: r.output.verdict,
           mustFix: mustFix.length,
           fixedInRound: null,
+          diffHash: sha256(reviewedDiff),
+          stale: false,
         };
         if (mustFix.length) {
-          if (fixRounds.length >= maxRounds) {
-            reviewNote = 'Must-fix findings were not fixed: no fix rounds left (implement.fixRounds).';
-          } else if (
-            await fixRound('review', (round) => buildReviewFixPrompt({ round, maxRounds, findings: mustFix }))
-          ) {
+          const checksStopped = fixStopped;
+          const failingBefore = checks.some((c) => !checkPassed(c));
+          fixStopped = null;
+          if (await fixRound('review', (round) => buildReviewFixPrompt({ round, findings: mustFix }))) {
             review.fixedInRound = fixRounds.length;
-            if (checks.some((c) => !checkPassed(c))) reviewNote = 'The review fix left failing checks.';
+            review.stale = true; // it describes the change before this round
+            const failingAfter = checks.some((c) => !checkPassed(c));
+            if (failingAfter && !failingBefore) reviewNote = REVIEW_FIX_BROKE_CHECKS;
+            fixStopped = failingAfter ? checksStopped : null;
           } else {
             reviewNote = `Must-fix findings were not fixed: ${fixStopped ?? 'the fix round stopped'}`;
-            fixStopped = null; // the review note says it
+            fixStopped = checksStopped; // the round was undone: the checks' story is unchanged
           }
         }
-      } catch (err) {
-        if (!(err instanceof BudgetExceededError) && !(err instanceof ClaudeRunError)) throw err;
-        reviewNote = `Self-review skipped: ${err.message}`;
       }
     }
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
@@ -418,6 +440,7 @@ export async function implementItem(
       fixStopped,
       review,
       reviewNote,
+      planMd: plan.outputMd,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -479,22 +502,31 @@ export async function reviewImplementation(
   if (!cur.record.commitSha) throw new ImplementError('The implementation made no changes to review.');
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
-  const plan = latestAnalysisOf(deps.db, itemId, ['plan', 'refine']);
-  if (!plan?.outputMd) throw new ImplementError('The plan this implementation followed is gone.');
+  // Review against the plan that was implemented, not one refined since (older records: latest).
+  const planMd = cur.record.planMd ?? latestAnalysisOf(deps.db, itemId, ['plan', 'refine'])?.outputMd;
+  if (!planMd) throw new ImplementError('The plan this implementation followed is gone.');
+  const diff = await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha);
   const r = await runSelfReview(deps, {
     repo,
     item,
     worktree: cur.record.worktree,
     baseSha: cur.record.baseSha,
-    planMd: plan.outputMd,
-    diff: await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
+    planMd,
+    diff,
     checks: cur.record.checks,
     force: opts.force,
   });
   const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix').length;
   const record: ImplementRecord = {
     ...cur.record,
-    review: { analysisId: r.analysis.id, verdict: r.output.verdict, mustFix, fixedInRound: null },
+    review: {
+      analysisId: r.analysis.id,
+      verdict: r.output.verdict,
+      mustFix,
+      fixedInRound: null,
+      diffHash: sha256(diff),
+      stale: false,
+    },
     reviewNote: null,
   };
   replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
@@ -556,9 +588,18 @@ export async function recheckImplementation(
       exec: deps.exec,
       env: implementRunEnv(process.env, ghConfig),
     });
-    // A stop reason that said checks still failed is history once they all pass.
-    const fixStopped = checks.every(checkPassed) ? null : cur.record.fixStopped;
-    const record: ImplementRecord = { ...cur.record, checks, fixStopped };
+    // Notes about failing checks are history once they all pass.
+    const allPass = checks.every(checkPassed);
+    const fixStopped = allPass ? null : cur.record.fixStopped;
+    const reviewNote =
+      allPass && cur.record.reviewNote === REVIEW_FIX_BROKE_CHECKS ? null : cur.record.reviewNote;
+    // A review of a different diff (the user committed since) is out of date.
+    let review = cur.record.review;
+    if (review && !review.stale) {
+      const diff = await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha);
+      if (sha256(diff) !== review.diffHash) review = { ...review, stale: true };
+    }
+    const record: ImplementRecord = { ...cur.record, checks, fixStopped, reviewNote, review };
     const analysis = replaceAnalysisOutput(
       deps.db,
       cur.analysis.id,

@@ -78,6 +78,7 @@ export interface Implementation {
     verdict: 'ready' | 'needs-changes';
     mustFix: number;
     fixedInRound: number | null;
+    stale?: boolean;
   } | null;
   reviewNote?: string | null;
 }

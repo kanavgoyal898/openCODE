@@ -65,7 +65,8 @@ export const ConfigSchema = z.object({
       fixRounds: z.number().int().min(0).max(5).default(2),
       /**
        * After implementing, a read-only Claude run reviews the diff (cap: `budget.perRunUsd`,
-       * within what is left of `budget.implementRunUsd`). Must-fix findings get one fix round.
+       * within what is left of `budget.implementRunUsd`). Must-fix findings get one fix round of
+       * their own, on top of `fixRounds`.
        */
       selfReview: z.boolean().default(true),
     })

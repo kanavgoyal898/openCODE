@@ -131,6 +131,7 @@ export function renderImplementMd(
       verdict: 'ready' | 'needs-changes';
       mustFix: number;
       fixedInRound: number | null;
+      stale?: boolean;
     } | null;
     reviewNote?: string | null;
   },
@@ -173,7 +174,11 @@ export function renderImplementMd(
           ...(extra.review
             ? [
                 `- ${extra.review.verdict === 'ready' ? 'Ready' : 'Needs changes'}: ${extra.review.mustFix} must-fix finding${extra.review.mustFix === 1 ? '' : 's'}${
-                  extra.review.fixedInRound ? ` (addressed in fix round ${extra.review.fixedInRound})` : ''
+                  extra.review.fixedInRound
+                    ? ` (addressed in fix round ${extra.review.fixedInRound})`
+                    : extra.review.stale
+                      ? ' (of an earlier version of the change)'
+                      : ''
                 }`,
               ]
             : []),

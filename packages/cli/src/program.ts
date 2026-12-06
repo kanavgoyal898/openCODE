@@ -905,7 +905,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       checks?: CheckResult[];
       fixRounds?: { round: number; costUsd: number; reason?: 'checks' | 'review' }[];
       fixStopped?: string | null;
-      review?: { verdict: 'ready' | 'needs-changes'; mustFix: number; fixedInRound: number | null } | null;
+      review?: {
+        verdict: 'ready' | 'needs-changes';
+        mustFix: number;
+        fixedInRound: number | null;
+        stale?: boolean;
+      } | null;
       reviewNote?: string | null;
     };
   }
@@ -934,8 +939,16 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         r.review.verdict === 'ready'
           ? s.green('ready')
           : s.yellow(`needs changes (${r.review.mustFix} must-fix)`);
-      const fixed = r.review.fixedInRound ? s.dim(` · addressed in fix round ${r.review.fixedInRound}`) : '';
-      out(`Self-review: ${verdict}${fixed} ${s.dim('(details: opencode changes <item> --review)')}`);
+      const fixed = r.review.fixedInRound
+        ? s.dim(` · addressed in fix round ${r.review.fixedInRound}`)
+        : r.review.stale
+          ? s.dim(' · of an earlier version of the change')
+          : '';
+      const hint =
+        r.review.stale || r.review.fixedInRound
+          ? '(review the current change: opencode changes <item> --review)'
+          : '(details, free: opencode changes <item> --review)';
+      out(`Self-review: ${verdict}${fixed} ${s.dim(hint)}`);
     }
     if (r.reviewNote) out(s.yellow(`! ${line1(r.reviewNote)}`));
     if (r.tests.command) {
@@ -1089,6 +1102,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           await rpc('implement.discard', { itemId: item.id });
           return out('Discarded.');
         }
+        if (o.force && !o.review) throw new UsageError('--force only goes with --review.');
         if (o.diff)
           return out((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd());
         if (o.review) {

@@ -229,6 +229,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(ask).not.toContain('lint: echo');
     await ui.press('y');
     await ui.waitFor('All checks passed (test).');
+    // The check results changed, so the review is fresh (they are part of what it saw)…
+    await ui.press('w');
+    await ui.waitFor('Self-review: ready ($0.05). See the detail pane.');
+    // …and asking again about the same change and results is free.
     await ui.press('w');
     await ui.waitFor('Self-review: ready (cached, no cost). See the detail pane.');
     // The detail refreshes when the daemon reports the change: the lint result goes away.

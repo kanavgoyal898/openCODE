@@ -197,7 +197,11 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
     if (d.impl.fixStopped) L.push({ text: line1(d.impl.fixStopped), tone: 'warn' });
     const review = d.impl.review;
     if (review) {
-      const fixed = review.fixedInRound ? `  ·  addressed in fix round ${review.fixedInRound}` : '';
+      const fixed = review.fixedInRound
+        ? `  ·  addressed in fix round ${review.fixedInRound}`
+        : review.stale
+          ? '  ·  of an earlier version (w reviews this one)'
+          : '';
       L.push({
         text:
           review.verdict === 'ready'
@@ -207,7 +211,7 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
       });
       for (const f of reviewFindings(d, review.analysisId)) {
         L.push({
-          text: `  ${f.severity}  ${line1(f.path)}${f.line ? `:${f.line}` : ''}  ${line1(f.issue)}`,
+          text: `  ${line1(f.severity)}  ${line1(f.path)}${f.line ? `:${f.line}` : ''}  ${line1(f.issue)}`,
           tone: f.severity === 'must-fix' ? 'danger' : f.severity === 'should-fix' ? 'warn' : 'dim',
         });
       }
@@ -241,7 +245,6 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
   return L;
 }
 
-/** Key hints for what makes sense next, mirroring `opencode show`'s "Next" section. */
 interface Finding {
   severity: string;
   path: string;
@@ -259,17 +262,21 @@ function reviewFindings(d: Detail, analysisId: number): Finding[] {
       f !== null &&
       typeof (f as Finding).severity === 'string' &&
       typeof (f as Finding).path === 'string' &&
+      (typeof (f as Finding).line === 'number' || (f as Finding).line === null) &&
       typeof (f as Finding).issue === 'string',
   );
 }
 
+/** Key hints for what makes sense next, mirroring `opencode show`'s "Next" section. */
 export function nextSteps(d: Detail): string[] {
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
   const next: string[] = [];
   if (!plan) return ['p  plan this item'];
   if (postableDraft(d)) next.push('a  review and post the draft    e  edit it    d  discard it');
   if (!d.impl && workable(d) && plan.outputMd?.trim()) next.push('i  implement the plan in a local worktree');
-  if (d.impl?.commitSha && !d.impl.review) next.push('w  review the changes (read-only)');
+  if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {
+    next.push('w  review the changes (read-only)');
+  }
   if (d.impl?.commitSha && workable(d)) next.push('o  push and open the pull request');
   if (d.impl) next.push('v  view the changes');
   next.push('r  refine the plan');
