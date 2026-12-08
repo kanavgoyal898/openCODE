@@ -7,6 +7,7 @@ import {
   parseFilter,
   repoMeta,
   rowMeta,
+  rowRight,
   shortAge,
   type TriageSummary,
   type WireItem,
@@ -118,9 +119,16 @@ describe('dashboard model', () => {
     expect(rowMeta(item, triage)).toEqual(['analyzed', 'easy']);
     expect(rowMeta({ ...item, status: 'new', commentsCount: 4 }, undefined)).toEqual(['4c']);
     expect(rowMeta({ ...item, status: 'backlog' }, { ...triage, difficulty: 'Hard' })).toEqual(['hard']);
+    expect(rowRight(item, triage, ['bug'], 90, NOW)).toBe('analyzed easy  bug  2h');
+    // Regression: in a narrow pane the tags are cut too, so they can't push the title out.
+    const busy = { ...item, status: 'implementing', commentsCount: 12 };
+    const narrow = rowRight(busy, { ...triage, difficulty: 'hard' }, ['bug', 'docs'], 30, NOW);
+    expect(narrow).toBe('implement…  2h'); // room = 30 / 3
+    expect(narrow.length).toBeLessThanOrEqual(10 + 2 + 2);
     const repo = { id: 1, owner: 'o', name: 'r', settings: {}, lastPolledAt: '2026-12-05T11:57:00Z' };
     expect(repoMeta(repo, NOW)).toEqual(['polled 3m ago']);
     expect(repoMeta({ ...repo, lastPolledAt: '2026-12-05T11:59:50Z' }, NOW)).toEqual(['polled just now']);
+    expect(repoMeta({ ...repo, lastPolledAt: 'garbage' }, NOW)).toEqual(['not polled yet']);
     expect(repoMeta({ ...repo, lastPolledAt: null, settings: { lazy: true, paused: true } }, NOW)).toEqual([
       'not polled yet',
       'lazy',

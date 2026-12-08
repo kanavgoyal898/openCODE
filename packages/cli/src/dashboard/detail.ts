@@ -53,8 +53,37 @@ export function wrap(text: string, cols: number): string[] {
 export const wrapLines = (lines: Line[], cols: number): Line[] =>
   lines.flatMap((l) => wrap(l.text, cols).map((text) => ({ text, ...(l.tone ? { tone: l.tone } : {}) })));
 
-/** How much of an item's description the detail pane shows (before wrapping). */
+/**
+ * How much of an item's description the detail pane shows: lines and characters both count, since
+ * GitHub text is rarely hard-wrapped and one paragraph can fill the pane once wrapped.
+ */
 export const DESCRIPTION_LINES = 12;
+export const DESCRIPTION_CHARS = 800;
+
+/**
+ * The start of an item's description, so the triage, plan and draft stay near the top. HTML
+ * comments (issue-template instructions GitHub hides) are dropped, and runs of blank lines collapse.
+ */
+export function descriptionPreview(body: string): { lines: Line[]; cut: boolean } {
+  const all = markdownLines(body.replace(/<!--[\s\S]*?(?:-->|$)/g, '')).filter(
+    (l, i, xs) => l.text.trim() || xs[i - 1]?.text.trim(),
+  );
+  while (all.length && !all.at(-1)!.text.trim()) all.pop();
+  const lines: Line[] = [];
+  let chars = 0;
+  for (const l of all) {
+    if (lines.length === DESCRIPTION_LINES || chars >= DESCRIPTION_CHARS) return { lines, cut: true };
+    const room = DESCRIPTION_CHARS - chars;
+    if (l.text.length > room) {
+      // Cut on a code point, never inside a surrogate pair.
+      lines.push({ ...l, text: `${[...l.text].slice(0, room).join('').trimEnd()}…` });
+      return { lines, cut: true };
+    }
+    lines.push(l);
+    chars += l.text.length;
+  }
+  return { lines, cut: false };
+}
 
 const DRAFT_LABEL: Record<string, string> = {
   comment: 'Comment',
@@ -105,16 +134,14 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
   if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
   if (item.queuedAt) L.push({ text: `Queued for analysis  ·  ${ago(item.queuedAt, now)}`, tone: 'warn' });
   const spent = itemSpend(d);
-  if (spent > 0) L.push({ text: `Spent ${usd(spent)} on this item`, tone: 'dim' });
+  // Only stored analyses: failed or deleted runs aren't included, so don't call it a total.
+  if (spent > 0) L.push({ text: `Saved analyses cost ${usd(spent)}`, tone: 'dim' });
 
-  const body = markdownLines(item.body ?? '').filter((l, i, all) => l.text || all[i - 1]?.text);
-  if (body.some((l) => l.text)) {
+  const preview = descriptionPreview(item.body ?? '');
+  if (preview.lines.length) {
     section('Description');
-    // Long descriptions are cut, so the triage, plan and draft stay near the top.
-    L.push(...body.slice(0, DESCRIPTION_LINES));
-    const more = body.length - DESCRIPTION_LINES;
-    if (more > 0)
-      L.push({ text: `… ${more} more line${more === 1 ? '' : 's'} (g opens it on GitHub)`, tone: 'dim' });
+    L.push(...preview.lines);
+    if (preview.cut) L.push({ text: '… (g opens the full description on GitHub)', tone: 'dim' });
   }
 
   const triage = d.analyses.find((a) => a.stage === 'triage');
