@@ -9,11 +9,13 @@ import {
   loadGroup,
   loadItems,
   loadOverview,
+  loadThread,
   loadTriage,
   REFRESH_EVENTS,
   type Conn,
   type Detail,
   type Overview,
+  type ThreadView,
 } from './data.js';
 import {
   detailLines,
@@ -54,6 +56,8 @@ export interface DashboardProps {
   bell?: () => void;
   /** Delay before marking the shown item as seen. */
   seenAfterMs?: number;
+  /** How long the cursor rests on an item before its comments are fetched from GitHub. */
+  threadAfterMs?: number;
   /** First reconnect delay; doubles up to 30 s. */
   reconnectMs?: number;
 }
@@ -109,6 +113,7 @@ export const HELP: [string, string][] = [
   ['T', "run the repo's tests and lint again (free)"],
   ['w', 'review the changes with a read-only run (free if already reviewed)'],
   ['o', 'push and open the pull request (asks first)'],
+  ['C', 'show all comments · show fewer'],
   ['g', 'open on GitHub'],
   ['s  x  D', 'star · ignore · done'],
   ['n  R', 'watch a repo · remove the selected repo'],
@@ -132,6 +137,9 @@ export function Dashboard(props: DashboardProps) {
   const [filtered, setFiltered] = useState<{ key: string; items: WireItem[] } | null>(null);
   const [triage, setTriage] = useState<Record<number, TriageSummary>>({});
   const [detail, setDetail] = useState<Detail | null>(null);
+  /** The conversation of the item it names; a reply for an item no longer shown is ignored. */
+  const [thread, setThread] = useState<{ itemId: number; view: ThreadView } | null>(null);
+  const [allComments, setAllComments] = useState(false);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
   const toast = useCallback(
@@ -353,6 +361,46 @@ export function Dashboard(props: DashboardProps) {
     return () => clearTimeout(t);
   }, [load, shownId, shownUnseen, props.seenAfterMs]);
 
+  // Comments come from GitHub, so fetch them only once the cursor rests on an item (the daemon
+  // caches them per GitHub update), and again when the item changes there.
+  const wantsThread =
+    shownId !== undefined && !!detail && (detail.item.kind === 'pr' || (detail.item.commentsCount ?? 0) > 0);
+  const shownUpdatedAt = detail?.item.ghUpdatedAt;
+  useEffect(() => setAllComments(false), [selectedId]);
+  useEffect(() => {
+    if (!wantsThread || !conn || shownId === undefined) return;
+    const id = shownId;
+    // Once the cursor moves on, a reply still in flight is dropped: it must not replace the
+    // comments of the item shown now.
+    let live = true;
+    const t = setTimeout(() => {
+      setThread((prev) => (prev?.itemId === id ? prev : { itemId: id, view: { state: 'loading' } }));
+      loadThread(conn.call.bind(conn), id).then(
+        (comments) => {
+          if (live)
+            setThread({ itemId: id, view: comments ? { state: 'ok', comments } : { state: 'unsupported' } });
+        },
+        (err: unknown) => {
+          if (!live) return;
+          // Keep comments already shown; a refresh that fails shouldn't blank them.
+          setThread((prev) =>
+            prev?.itemId === id && prev.view.state === 'ok'
+              ? prev
+              : { itemId: id, view: { state: 'error', message: describeError(err) } },
+          );
+        },
+      );
+    }, props.threadAfterMs ?? 600);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [conn, wantsThread, shownId, shownUpdatedAt, props.threadAfterMs]);
+  const threadView = useMemo<ThreadView | undefined>(
+    () => (wantsThread ? (thread?.itemId === shownId ? thread.view : { state: 'loading' }) : undefined),
+    [wantsThread, thread, shownId],
+  );
+
   // Toasts fade after a while (errors stay a little longer).
   useEffect(() => {
     if (!ui.toast) return;
@@ -372,7 +420,13 @@ export function Dashboard(props: DashboardProps) {
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
-        ? wrapLines(detailLines(detail, Math.max(clock, Date.now())), detailCols)
+        ? wrapLines(
+            detailLines(detail, Math.max(clock, Date.now()), {
+              ...(threadView ? { thread: threadView } : {}),
+              allComments,
+            }),
+            detailCols,
+          )
         : wrapLines(
             [
               {
@@ -382,7 +436,7 @@ export function Dashboard(props: DashboardProps) {
             ],
             detailCols,
           ),
-    [detail, selectedId, selected, detailCols, clock],
+    [detail, selectedId, selected, detailCols, clock, threadView, allComments],
   );
   const viewLines: Line[] = useMemo(
     () =>
@@ -671,6 +725,11 @@ export function Dashboard(props: DashboardProps) {
     }
 
     // Item actions apply to the selected item.
+    if (input === 'C') {
+      if (!needItem()) return;
+      if (threadView?.state !== 'ok' || !threadView.comments.length) return toast('No comments to show.');
+      return setAllComments((v) => !v);
+    }
     if (input === 'g') {
       const i = needItem();
       if (!i?.htmlUrl) return;
@@ -943,7 +1002,7 @@ export function Dashboard(props: DashboardProps) {
         {ui.pane === 'repos'
           ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
           : ui.pane === 'detail'
-            ? '↑↓ scroll  esc back  t triage  p plan  r refine  e edit  a post  i implement  o PR  g GitHub  ? help'
+            ? '↑↓ scroll  esc back  t triage  p plan  r refine  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
             : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
       </Text>
     </Box>

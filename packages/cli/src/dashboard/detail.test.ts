@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Detail } from './data.js';
 import {
+  commentLines,
   descriptionPreview,
   detailLines,
   nextSteps,
@@ -150,6 +151,79 @@ describe('detail pane', () => {
     expect(lt).toContain('l11');
     expect(lt).not.toContain('l12');
     expect(lt).toContain('… (g opens the full description on GitHub)');
+  });
+
+  it('shows the conversation: reviews, review comments, bots, and states', () => {
+    const c = (over: Record<string, unknown>) => ({
+      key: 'comment:1',
+      kind: 'comment' as const,
+      author: 'bob',
+      authorIsBot: false,
+      association: 'MEMBER',
+      body: 'Looks good',
+      createdAt: '2026-12-05T10:00:00Z',
+      ...over,
+    });
+    const comments = [
+      c({ kind: 'review', reviewState: 'CHANGES_REQUESTED', body: 'Please add a test' }),
+      c({ kind: 'review_comment', path: 'src/a.ts', line: 3, association: 'NONE', author: null, body: '' }),
+      c({ author: 'ci[bot]', authorIsBot: true, body: 'Build\npassed' }),
+    ];
+    const lines = commentLines({ state: 'ok', comments }, 3, NOW, false);
+    expect(lines).toContainEqual({ text: 'bob (member)  ·  2h ago  ·  changes requested', tone: 'warn' });
+    expect(lines).toContainEqual({ text: '  Please add a test' });
+    expect(lines.map((l) => l.text)).toContain('ghost  ·  2h ago  ·  src/a.ts:3');
+    expect(lines).toContainEqual({
+      text: 'ci[bot] (member)  ·  bot  ·  2h ago  ·  Build passed',
+      tone: 'dim',
+    });
+
+    // Collapsed: the latest few, each cut; all: everything, in full.
+    const many = Array.from({ length: 8 }, (_, i) => c({ key: `c${i}`, body: `c${i}\n${'x'.repeat(500)}` }));
+    const few = commentLines({ state: 'ok', comments: many }, 57, NOW, false).map((l) => l.text);
+    // Regression: comments GitHub has but weren't fetched count as earlier too.
+    expect(few[0]).toBe('… 52 earlier comments (C shows 3 more, g opens the rest on GitHub)');
+    expect(commentLines({ state: 'ok', comments: many }, 8, NOW, false)[0]!.text).toBe(
+      '… 3 earlier comments (C shows all)',
+    );
+    expect(commentLines({ state: 'ok', comments: many.slice(0, 2) }, 9, NOW, false)[0]!.text).toBe(
+      '… 7 earlier comments (g opens them on GitHub)',
+    );
+    expect(few).not.toContain('  c2');
+    expect(few).toContain('  c3');
+    expect(few).toContain('  … (C shows all)');
+    const all = commentLines({ state: 'ok', comments: many }, 57, NOW, true).map((l) => l.text);
+    expect(all).toContain('Showing the latest 8 of 57 (g opens the rest on GitHub)');
+    expect(all).toContain('  c0');
+    expect(all).toContain(`  ${'x'.repeat(500)}`);
+    expect(all.at(-1)).toBe('C shows fewer');
+
+    expect(commentLines({ state: 'ok', comments: [] }, 0, NOW, false)).toEqual([
+      { text: 'No comments yet.', tone: 'dim' },
+    ]);
+    expect(commentLines({ state: 'loading' }, 2, NOW, false)[0]!.text).toBe('Loading comments…');
+    expect(commentLines({ state: 'unsupported' }, 2, NOW, false)[0]!.text).toContain(
+      'opencode daemon restart',
+    );
+    expect(
+      commentLines({ state: 'error', message: 'rate \x1b[31mlimited' }, 2, NOW, false)[0]!.text,
+    ).not.toContain('\x1b');
+
+    // The section heading counts what was fetched; nothing is shown when no thread was requested.
+    const withThread = detailLines(base, NOW, { thread: { state: 'ok', comments } }).map((l) => l.text);
+    expect(withThread).toContain('Comments  ·  3');
+    expect(detailLines(base, NOW).map((l) => l.text)).not.toContain('Comments');
+  });
+
+  it("prefers the daemon's spend total, which includes failed runs", () => {
+    const d: Detail = { ...base, analyses: [plan], spentUsd: 1.5 };
+    const text = detailLines(d, NOW).map((l) => l.text);
+    expect(text).toContain('Spent $1.50 on this item');
+    expect(text.some((t) => t.startsWith('Saved analyses'))).toBe(false);
+    // Regression: an item imported without its cost events still shows what its analyses cost.
+    const imported = detailLines({ ...d, spentUsd: 0 }, NOW).map((l) => l.text);
+    expect(imported).toContain('Saved analyses cost $0.08');
+    expect(detailLines({ ...base, spentUsd: 0 }, NOW).some((l) => /^(Spent|Saved)/.test(l.text))).toBe(false);
   });
 
   it('makes control characters in untrusted text visible', () => {

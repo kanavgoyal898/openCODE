@@ -13,6 +13,7 @@ import {
   listItems,
   openDb,
   PlanOutputSchema,
+  recordEvent,
   ProfileOutputSchema,
   TriageOutputSchema,
   type DbHandle,
@@ -491,6 +492,86 @@ describe('handlers', () => {
     expect(JSON.parse(readFileSync(configPath, 'utf8')).budget.dailyUsd).toBe(2);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(() => call('config.update', { patch: { pollIntervalSec: 5 } })).toThrow();
+  });
+
+  it("fetches an item's conversation once per GitHub update, and totals its spend", async () => {
+    let fetches = 0;
+    let failNext = false;
+    const counting: RequestFn = async (route, params) => {
+      if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/comments') {
+        fetches++;
+        if (failNext) {
+          failNext = false;
+          throw new Error('GitHub is down');
+        }
+        await new Promise((r) => setTimeout(r, 10)); // let a concurrent request share this fetch
+        const comment = {
+          id: 9,
+          body: 'Can I take this?',
+          created_at: '2026-01-03T00:00:00Z',
+          updated_at: '2026-01-03T00:00:00Z',
+          user: { login: 'bob', type: 'User' },
+          author_association: 'CONTRIBUTOR',
+        };
+        return { status: 200, headers: {}, data: [comment] };
+      }
+      return request(route, params);
+    };
+    svc = makeService({ request: counting });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const item = listItems(h.db).find((i) => i.number === 1)!;
+
+    const [a, b] = await Promise.all([
+      call('items.thread', { id: item.id }),
+      call('items.thread', { id: item.id }),
+    ]);
+    expect(a).toEqual([
+      expect.objectContaining({ author: 'bob', association: 'CONTRIBUTOR', body: 'Can I take this?' }),
+    ]);
+    expect(b).toEqual(a);
+    expect(fetches).toBe(1);
+    await call('items.thread', { id: item.id });
+    expect(fetches).toBe(1); // cached
+
+    // A new comment bumps the issue's updated_at on GitHub: fetch again.
+    const gh = issue(1, '2026-02-01T00:00:00Z');
+    upsertItem(h.db, repo.id, normalizeIssue({ ...gh, html_url: 'u', labels: [], comments: 1 }));
+    await call('items.thread', { id: item.id });
+    expect(fetches).toBe(2);
+
+    // A failure isn't cached.
+    upsertItem(
+      h.db,
+      repo.id,
+      normalizeIssue({ ...gh, updated_at: '2026-03-01T00:00:00Z', html_url: 'u', labels: [], comments: 1 }),
+    );
+    failNext = true;
+    await expect(call('items.thread', { id: item.id })).rejects.toThrow('GitHub is down');
+    await call('items.thread', { id: item.id });
+    expect(fetches).toBe(4);
+
+    // Entries expire, so a paused repo (no polls, no updated_at change) still sees new comments.
+    const later = Date.now() + 5 * 60_000 + 1;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await call('items.thread', { id: item.id });
+      expect(fetches).toBe(5);
+      await call('items.thread', { id: item.id });
+      expect(fetches).toBe(5);
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(() => call('items.thread', { id: 999 })).toThrow();
+    expect(() => call('items.thread', { id: item.id, max: 500 })).toThrow();
+
+    // Spend counts every recorded run for the item, including failed ones.
+    recordEvent(h.db, { type: 'claude.run', repoId: repo.id, itemId: item.id, costUsd: 0.25 });
+    recordEvent(h.db, { type: 'claude.run_failed', repoId: repo.id, itemId: item.id, costUsd: 0.5 });
+    recordEvent(h.db, { type: 'claude.run', repoId: repo.id, costUsd: 9 }); // another item's profile
+    const got = (await call('items.get', { id: item.id })) as { spentUsd: number };
+    expect(got.spentUsd).toBeCloseTo(0.75);
   });
 
   it('maps errors over real RPC: invalid params, not found', async () => {

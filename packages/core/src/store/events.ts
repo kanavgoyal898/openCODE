@@ -73,3 +73,13 @@ export function itemEvents(db: Db, itemId: number, type: EventType) {
     .orderBy(events.id)
     .all();
 }
+
+/** Total Claude spend (USD) recorded for one item, failed and since-deleted runs included. */
+export function spendForItem(db: Db, itemId: number): number {
+  const row = db
+    .select({ total: sum(events.costUsd) })
+    .from(events)
+    .where(eq(events.itemId, itemId))
+    .get();
+  return Number(row?.total ?? 0);
+}
