@@ -365,6 +365,38 @@ describe('repos.add + polling', () => {
     expect(runner.mock.calls.map((c) => c[0].schema)).toEqual([TriageOutputSchema]); // no plan
   });
 
+  it("a user's request never gets a queued triage-only result, and turning auto off stops queued work", async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    await call('repos.update', { id: repo.id, patch: { settings: { auto: 'triage' } } });
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    runner.mockClear();
+    etag++;
+    const now = new Date().toISOString();
+    ghIssues.push(
+      issue(3, now, { title: 'A' }),
+      issue(4, now, { title: 'B' }),
+      issue(5, now, { title: 'C' }),
+    );
+    await svc.pollOnce(repo.id); // three background triage-only jobs, one at a time (same repo)
+    const byNumber = (n: number) => listItems(h.db).find((i) => i.number === n)!;
+    // Regression: asking to process #4 runs the full pipeline, not the queued triage-only job.
+    const asked = call('analyze.process', { itemId: byNumber(4).id }) as Promise<{ action: string }>;
+    // Regression: turning auto off stops the background jobs still waiting.
+    await call('repos.update', { id: repo.id, patch: { settings: { auto: 'off' } } });
+    release();
+    runner.mockImplementation(inner);
+    expect((await asked).action).toBe('planned');
+    await settle();
+    const triaged = (n: number) =>
+      runner.mock.calls.some(([o]) => o.schema === TriageOutputSchema && o.prompt.includes(`#${n} `));
+    expect(triaged(5)).toBe(false); // was still queued when auto went off
+    expect(byNumber(5).queuedAt).toBeNull();
+  });
+
   it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };

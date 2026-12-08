@@ -638,17 +638,21 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'what runs on new or updated items without you asking (default: the config, `off` unless changed)',
       ).choices(['off', 'triage', 'plan']),
     )
-    .action(async (ref: string, o: { labels?: string[]; auto?: 'off' | 'triage' | 'plan' }) => {
-      const r = parseRepoRef(ref);
-      const repo = await rpc<WRepo>('repos.add', {
-        ...r,
-        ...(o.labels ? { filters: { labels: o.labels } } : {}),
-        ...(o.auto ? { settings: { auto: o.auto } } : {}),
-      });
-      out(
-        `Watching ${s.bold(`${repo.owner}/${repo.name}`)}. The first poll is running; open items land in the backlog (not analysed automatically).`,
-      );
-    });
+    .option('--lazy', 'deprecated: with --auto plan, stop after triage')
+    .action(
+      async (ref: string, o: { labels?: string[]; auto?: 'off' | 'triage' | 'plan'; lazy?: boolean }) => {
+        const r = parseRepoRef(ref);
+        const settings = { ...(o.auto ? { auto: o.auto } : {}), ...(o.lazy ? { lazy: true } : {}) };
+        const repo = await rpc<WRepo>('repos.add', {
+          ...r,
+          ...(o.labels ? { filters: { labels: o.labels } } : {}),
+          ...(Object.keys(settings).length ? { settings } : {}),
+        });
+        out(
+          `Watching ${s.bold(`${repo.owner}/${repo.name}`)}. The first poll is running; open items land in the backlog (not analysed automatically).`,
+        );
+      },
+    );
   program
     .command('remove <repo>')
     .alias('rm')

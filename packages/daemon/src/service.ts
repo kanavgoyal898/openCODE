@@ -210,8 +210,9 @@ export class DaemonService {
           this.budgetHeld = true;
           continue;
         }
+        // With auto off the marker is just cleared: nothing runs, so it isn't counted as resumed.
+        if (autoAnalysisFor(repo, this.config) !== 'off') resumed++;
         this.background(this.processJob(item.id, 'background'));
-        resumed++;
       } catch (err) {
         // Never let one item (e.g. deleted meanwhile) break the tick or strand the others.
         this.budgetHeld = true;
@@ -304,19 +305,27 @@ export class DaemonService {
     return this.queue.enqueue({ key: `${kind}:${itemId}`, group: `repo:${item.repoId}`, priority, run });
   }
 
+  /** The repo's `auto` mode for an item's background processing (ADR 0008). */
+  private autoFor(itemId: number) {
+    return autoAnalysisFor(getRepo(this.o.db, getItem(this.o.db, itemId).repoId), this.config);
+  }
+
   processJob(itemId: number, priority: Priority): Promise<ProcessOutcome> {
-    // Background work follows the repo's `auto` setting (ADR 0008); a user request runs as asked.
-    const item = getItem(this.o.db, itemId);
-    const auto =
-      priority === 'background' ? autoAnalysisFor(getRepo(this.o.db, item.repoId), this.config) : 'plan';
-    if (auto === 'off') {
+    // Background work follows the repo's `auto` setting; a user request runs as asked.
+    const auto = priority === 'background' ? this.autoFor(itemId) : 'plan';
+    const off = (): ProcessOutcome => {
       clearItemQueued(this.o.db, itemId); // e.g. queued before auto analysis was turned off
-      return Promise.resolve({ action: 'filtered', reason: 'automatic analysis is off' });
-    }
-    return this.analysisJob('process', itemId, priority, async () => {
+      return { action: 'filtered', reason: 'automatic analysis is off' };
+    };
+    if (auto === 'off') return Promise.resolve(off());
+    // `through` is part of the key: a user's request never gets a background triage-only result.
+    return this.analysisJob(`process-${auto}`, itemId, priority, async () => {
+      // Read again when the job starts: turning auto off stops work still waiting in the queue.
+      const through = priority === 'background' ? this.autoFor(itemId) : auto;
+      if (through === 'off') return off();
       let outcome: ProcessOutcome;
       try {
-        outcome = await processItem(this.analysisDeps, itemId, { through: auto });
+        outcome = await processItem(this.analysisDeps, itemId, { through });
       } catch (err) {
         // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
         // Claude error, whose cost is already recorded) is not retried automatically.

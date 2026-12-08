@@ -185,8 +185,8 @@ export function Dashboard(props: DashboardProps) {
                 type: 'toast',
                 text:
                   items.length === 1
-                    ? `New: ${first.ref ?? ''} ${line1(first.title ?? '')} (t triage · p plan)`
-                    : `${items.length} new items, e.g. ${first.ref ?? ''} ${line1(first.title ?? '')}`,
+                    ? `New: ${line1(first.ref ?? '')} ${line1(first.title ?? '')} (t triage · p plan)`
+                    : `${items.length} new items, e.g. ${line1(first.ref ?? '')} ${line1(first.title ?? '')}`,
                 tone: 'info',
               });
               propsRef.current.bell?.();

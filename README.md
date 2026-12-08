@@ -157,7 +157,7 @@ flowchart TD
 ```
 
 1. **Poll.** Every `pollIntervalSec` (5 minutes by default), the scheduler asks GitHub for issues and PRs updated since the last poll. When you first add a repo, the items already open go to the **backlog** without being analysed, so a big repo doesn't use up credits on day one.
-2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call. What's left is listed and announced. **Nothing below runs until you ask** (**t**, **p**, `opencode triage|plan`), unless you turned on `analysis.auto`.
+2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call. What's left is listed, and new items are announced (updates to existing items are listed, not announced). **Nothing below runs until you ask** (**t**, **p**, `opencode triage|plan`), unless you turned on `analysis.auto`.
 3. **Triage (cheap).** A short Haiku run decides whether the item is relevant and estimates its category and difficulty.
 4. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
 5. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
