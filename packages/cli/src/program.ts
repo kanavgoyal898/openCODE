@@ -632,18 +632,27 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .command('add <repo>')
     .description('watch a repository (owner/name or URL); existing open items become backlog')
     .option('--labels <labels>', 'only items with one of these labels (comma-separated)', csv)
-    .option('--lazy', 'plan only when you ask for one (triage still runs)')
-    .action(async (ref: string, o: { labels?: string[]; lazy?: boolean }) => {
-      const r = parseRepoRef(ref);
-      const repo = await rpc<WRepo>('repos.add', {
-        ...r,
-        ...(o.labels ? { filters: { labels: o.labels } } : {}),
-        ...(o.lazy ? { settings: { lazy: true } } : {}),
-      });
-      out(
-        `Watching ${s.bold(`${repo.owner}/${repo.name}`)}. The first poll is running; open items land in the backlog (not analysed automatically).`,
-      );
-    });
+    .addOption(
+      new Option(
+        '--auto <mode>',
+        'what runs on new or updated items without you asking (default: the config, `off` unless changed)',
+      ).choices(['off', 'triage', 'plan']),
+    )
+    .option('--lazy', 'deprecated: with --auto plan, stop after triage')
+    .action(
+      async (ref: string, o: { labels?: string[]; auto?: 'off' | 'triage' | 'plan'; lazy?: boolean }) => {
+        const r = parseRepoRef(ref);
+        const settings = { ...(o.auto ? { auto: o.auto } : {}), ...(o.lazy ? { lazy: true } : {}) };
+        const repo = await rpc<WRepo>('repos.add', {
+          ...r,
+          ...(o.labels ? { filters: { labels: o.labels } } : {}),
+          ...(Object.keys(settings).length ? { settings } : {}),
+        });
+        out(
+          `Watching ${s.bold(`${repo.owner}/${repo.name}`)}. The first poll is running; open items land in the backlog (not analysed automatically).`,
+        );
+      },
+    );
   program
     .command('remove <repo>')
     .alias('rm')
@@ -693,6 +702,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
               c ? s.dim(`${c.byStatus.backlog ?? 0} backlog`) : '',
               s.dim(`polled ${ago(r.lastPolledAt)}`),
               [
+                r.settings.auto ? `auto: ${r.settings.auto}` : '',
                 r.settings.lazy ? 'lazy' : '',
                 r.filters.labels?.length ? `labels: ${r.filters.labels.join(',')}` : '',
               ]
@@ -710,8 +720,14 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .command('set <repo>')
     .description('update settings for one repository')
     .option('--poll <seconds>', 'poll interval (≥ 60)', int)
-    .option('--lazy', 'plan only on demand')
-    .option('--no-lazy', 'plan relevant items automatically')
+    .addOption(
+      new Option(
+        '--auto <mode>',
+        'what runs on new or updated items without you asking: off, triage, plan, or default (the config)',
+      ).choices(['off', 'triage', 'plan', 'default']),
+    )
+    .option('--lazy', 'deprecated: with --auto plan, stop after triage')
+    .option('--no-lazy', 'deprecated: undo --lazy')
     .option('--pause', 'stop polling')
     .option('--resume', 'resume polling')
     .option('--labels <labels>', 'label filter (comma-separated)', csv)
@@ -731,6 +747,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const repo = await repoByRef(ref);
       const settings: Record<string, unknown> = {};
       if (o.poll !== undefined) settings.pollIntervalSec = o.poll;
+      if (o.auto !== undefined) settings.auto = o.auto === 'default' ? null : o.auto;
       if (o.lazy !== undefined) settings.lazy = o.lazy;
       if (o.pause) settings.paused = true;
       if (o.resume) settings.paused = null;
@@ -1491,7 +1508,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   });
   config
     .command('set <key> <value>')
-    .description('e.g. `budget.dailyUsd 10`, `analysis.lazy true`, `models.plan sonnet`')
+    .description('e.g. `budget.dailyUsd 10`, `analysis.auto triage`, `models.plan sonnet`')
     .action(async (key: string, raw: string) => {
       let value: unknown = raw;
       try {

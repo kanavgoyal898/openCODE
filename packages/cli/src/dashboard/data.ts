@@ -204,6 +204,7 @@ export async function loadDetail(call: Call, itemId: number): Promise<Detail> {
 export const REFRESH_EVENTS = new Set([
   'item.changed',
   'item.analyzed',
+  'item.new',
   'repo.polled',
   'repo.changed',
   'queue.changed',

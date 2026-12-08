@@ -4,7 +4,7 @@ This is the canonical instruction file for **every AI coding agent** (Claude Cod
 
 ## 1. Project overview
 
-**openCODE** watches GitHub repositories the user chooses for new or updated issues and pull requests. It alerts the user and uses the **Claude Code CLI in headless mode** (`claude -p`) to analyse each item. For each one it produces a summary, a plan of action, and a draft comment or review, all before any code is written. A per-repo persistent store (repo profile, cached analyses, notes) means Claude credits are not spent twice on the same thing.
+**openCODE** watches GitHub repositories the user chooses for new or updated issues and pull requests. It alerts the user and, when the user asks (or automatically, if `analysis.auto` is on; ADR 0008), uses the **Claude Code CLI in headless mode** (`claude -p`) to analyse an item. For each one it produces a summary, a plan of action, and a draft comment or review, all before any code is written. A per-repo persistent store (repo profile, cached analyses, notes) means Claude credits are not spent twice on the same thing.
 
 Users interact through a **terminal dashboard** (`opencode`) and one-shot **`opencode` commands**. Both are thin clients of a **local daemon**, which owns all state.
 

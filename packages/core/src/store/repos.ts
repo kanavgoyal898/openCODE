@@ -1,5 +1,6 @@
 import { asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { AUTO_ANALYSIS } from '../config.js';
 import { FilterOverridesSchema } from '../config.js';
 import type { Db } from '../db/client.js';
 import { repos } from '../db/schema.js';
@@ -24,6 +25,7 @@ export const RepoSettingsSchema = z
       .object({ triage: z.string().min(1), plan: z.string().min(1), deep: z.string().min(1) })
       .partial()
       .optional(),
+    auto: z.enum(AUTO_ANALYSIS).optional(),
     lazy: z.boolean().optional(),
     paused: z.boolean().optional(),
     /** Check commands that win over the profile's (`""` = don't run that check). */

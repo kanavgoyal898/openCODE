@@ -23,7 +23,7 @@ import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runne
 import type { RequestFn } from '../github/poller.js';
 import { fetchThread, type ThreadComment } from '../github/thread.js';
 import type { NormalizedItem } from '../github/types.js';
-import type { Config } from '../config.js';
+import type { AutoAnalysis, Config } from '../config.js';
 import type { Db } from '../db/client.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import {
@@ -446,24 +446,46 @@ export type ProcessOutcome =
   | { action: 'planned'; triage: AnalysisResult<TriageOutput>; plan: PlanResult };
 
 /**
- * The daemon's per-item entry point after a poll: free pre-filter, then cheap triage, then a
- * full plan only for relevant items (unless lazy mode leaves plans until the user asks for one).
+ * What runs on this repo's new or updated items without the user asking (ADR 0008): the repo's
+ * setting, else the config's. The deprecated `lazy` caps `plan` at `triage`.
  */
-export async function processItem(deps: AnalysisDeps, itemId: number): Promise<ProcessOutcome> {
+export function autoAnalysisFor(repo: Pick<Repo, 'settings'>, config: Config): AutoAnalysis {
+  const mode = repo.settings.auto ?? config.analysis.auto;
+  return mode === 'plan' && (repo.settings.lazy ?? config.analysis.lazy) ? 'triage' : mode;
+}
+
+/**
+ * The free pre-filter (bots, labels, …): no Claude. An open item it rejects is marked `ignored`
+ * (unless the user already set a status). Closed items are never processed automatically.
+ */
+export function prefilterItem(
+  deps: Pick<AnalysisDeps, 'db' | 'config'>,
+  itemId: number,
+): { pass: true } | { pass: false; reason: string } {
   const item = getItem(deps.db, itemId);
+  if (item.state !== 'open') return { pass: false, reason: `item is ${item.state}` };
   const repo = getRepo(deps.db, item.repoId);
-  // Automatic processing is for open work only; the user can still plan any item explicitly.
-  if (item.state !== 'open') return { action: 'filtered', reason: `item is ${item.state}` };
-  const filters = resolveFilters(deps.config.defaultFilters, repo.filters);
-  const verdict = applyFilters(toNormalized(item), filters);
-  if (!verdict.pass) {
-    if (item.status === 'new' || item.status === 'backlog')
-      updateItem(deps.db, item.id, { status: 'ignored' });
-    return { action: 'filtered', reason: verdict.reason };
-  }
+  const verdict = applyFilters(toNormalized(item), resolveFilters(deps.config.defaultFilters, repo.filters));
+  if (verdict.pass) return { pass: true };
+  if (item.status === 'new' || item.status === 'backlog') updateItem(deps.db, item.id, { status: 'ignored' });
+  return { pass: false, reason: verdict.reason };
+}
+
+/**
+ * Process an item: free pre-filter, then cheap triage, then a full plan only for relevant items.
+ * `through: 'triage'` (or the deprecated `lazy`) stops after triage.
+ */
+export async function processItem(
+  deps: AnalysisDeps,
+  itemId: number,
+  opts: { through?: 'triage' | 'plan' } = {},
+): Promise<ProcessOutcome> {
+  const repo = getRepo(deps.db, getItem(deps.db, itemId).repoId);
+  const filtered = prefilterItem(deps, itemId);
+  if (!filtered.pass) return { action: 'filtered', reason: filtered.reason };
   const triage = await triageItem(deps, itemId);
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
-  if (!triage.output.relevant || lazy) return { action: 'triaged', triage };
+  if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
   // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
   if (latestAnalysisOf(deps.db, itemId, ['refine', 'plan'])?.userEdited) {
     return {

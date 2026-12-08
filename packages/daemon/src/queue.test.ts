@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { JobQueue } from './queue.js';
+import { IO_CONCURRENCY, JobQueue } from './queue.js';
 
 /** A job that finishes when `release()` is called. */
 function gate<T>(value: T) {
@@ -26,6 +26,43 @@ describe('JobQueue', () => {
     b.release();
     expect(await pb).toBe('b');
     expect(q.stats).toEqual({ running: 0, pending: 0, active: [] });
+  });
+
+  it('runs io jobs (polls) in their own lane, never behind busy Claude slots', async () => {
+    const q = new JobQueue(2);
+    const a = gate('a');
+    const b = gate('b');
+    void q.enqueue({ key: 'a', group: 'repo:1', priority: 'user', run: a.run });
+    void q.enqueue({ key: 'b', group: 'repo:2', priority: 'user', run: b.run });
+    // Both Claude slots are taken: another Claude job waits, but a poll runs at once.
+    const c = q.enqueue({ key: 'c', group: 'repo:3', priority: 'user', run: async () => 'c' });
+    const poll = q.enqueue({
+      key: 'poll',
+      group: 'poll:1',
+      priority: 'background',
+      lane: 'io',
+      run: async () => 'p',
+    });
+    expect(await poll).toBe('p');
+    expect(q.stats.pending).toBe(1); // c still waits for a Claude slot
+    // The io lane has its own limit.
+    const io = Array.from({ length: IO_CONCURRENCY + 1 }, (_, i) => gate(`io${i}`));
+    io.forEach(
+      (g, i) =>
+        void q.enqueue({
+          key: `io${i}`,
+          group: `poll:${i + 10}`,
+          priority: 'background',
+          lane: 'io',
+          run: g.run,
+        }),
+    );
+    await tick();
+    expect(q.stats.running).toBe(2 + IO_CONCURRENCY);
+    for (const g of io) g.release();
+    a.release();
+    b.release();
+    expect(await c).toBe('c');
   });
 
   it('never runs two jobs of the same group at once', async () => {
