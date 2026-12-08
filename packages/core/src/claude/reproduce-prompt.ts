@@ -110,6 +110,68 @@ export function unconfirmedReason(
   return run.signalSeen === false ? "the output doesn't show the reported failure" : 'not confirmed';
 }
 
+/** What a reproduce analysis stores besides Claude's report (validated when read back). */
+export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
+  verdict: z.enum(REPRODUCTION_VERDICTS),
+  baseSha: z.string(),
+  /** openCODE's own run of `command`: the real result, not Claude's account of it. */
+  run: z
+    .object({
+      exitCode: z.number().int().nullable(),
+      timedOut: z.boolean(),
+      outputTail: z.string(),
+      durationMs: z.number().nonnegative(),
+      /** Whether the output contained Claude's `failureSignal` (checked on the whole output kept). */
+      signalSeen: z.boolean().default(false),
+    })
+    .nullable(),
+  /** The test or script Claude wrote, as a diff against `baseSha` (cut at 30 KB). */
+  diff: z.string(),
+});
+export type ReproduceRecord = z.infer<typeof ReproduceRecordSchema>;
+
+/**
+ * A stored reproduction as data for a plan or refine prompt (read-only analysis runs). The verdict
+ * and exit code are openCODE's own; the test, output and observations come from code in the
+ * repository and an earlier Claude run, so they are fenced as untrusted data.
+ */
+export function renderReproductionForPrompt(r: ReproduceRecord): string {
+  const verdict =
+    r.verdict === 'confirmed'
+      ? 'CONFIRMED by openCODE: the command failed, and its output shows the reported failure'
+      : r.verdict === 'unconfirmed'
+        ? `NOT CONFIRMED by openCODE: ${unconfirmedReason(r, r.run)}`
+        : 'NOT REPRODUCED: the reproduction run could not make it fail';
+  const run = !r.run
+    ? 'not run'
+    : r.run.timedOut
+      ? 'timed out'
+      : r.run.exitCode === null
+        ? 'could not run'
+        : `exit ${r.run.exitCode}`;
+  // Only openCODE's own findings go outside the fence: text in it can't pass itself off as them.
+  const checked = `openCODE's check of this reproduction: ${verdict}. Its command's result: ${run}.`;
+  const parts: string[] = [];
+  if (r.command) parts.push(`Command: ${clipText(r.command, 1_000)}`);
+  if (r.failureSignal) parts.push(`Failure text: ${clipText(r.failureSignal, 1_000)}`);
+  parts.push(`Observed: ${clipText(r.observed, 2_000)}`);
+  if (r.run?.outputTail.trim())
+    parts.push(`Output (end):\n${clipText(r.run.outputTail.trimEnd(), 4_000, true)}`);
+  if (r.diff.trim()) parts.push(`Test written (diff):\n${clipText(r.diff, 12_000)}`);
+  return `${checked}\n${fence('reproduction', parts.join('\n\n'))}`;
+}
+
+/** Which reproduction a stored plan or refinement was given (`PlanProvenance`), if any. */
+export function planReproductionId(output: unknown): number | undefined {
+  const id = (output as { reproductionId?: unknown } | null)?.reproductionId;
+  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : undefined;
+}
+
+function clipText(text: string, max: number, keepEnd = false): string {
+  if (text.length <= max) return text;
+  return keepEnd ? `…${text.slice(-max)}` : `${text.slice(0, max)}\n…[truncated]`;
+}
+
 const VERDICT_TITLE: Record<ReproductionVerdict, string> = {
   confirmed: 'confirmed',
   unconfirmed: 'not confirmed',

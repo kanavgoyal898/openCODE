@@ -14,6 +14,11 @@ import {
   type PlanOutput,
   type TriageOutput,
 } from '../claude/analysis-prompts.js';
+import {
+  planReproductionId,
+  renderReproductionForPrompt,
+  ReproduceRecordSchema,
+} from '../claude/reproduce-prompt.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
 import { fetchThread, type ThreadComment } from '../github/thread.js';
@@ -83,6 +88,30 @@ interface Prepared {
   /** Worktree label. */
   label: string;
   keyBase: Omit<CacheKeyInput, 'stage' | 'model' | 'extra'>;
+  /** Issues only: the latest readable reproduction, for plan and refine prompts (not triage). */
+  reproduction: { id: number; md: string } | null;
+}
+
+/** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
+const PLAN_PROMPT_VERSION = 2;
+
+/** What a plan or refinement saves besides Claude's output: the reproduction it was given. */
+export interface PlanProvenance {
+  reproductionId?: number;
+}
+
+function latestReproductionFor(db: Db, item: Item): Prepared['reproduction'] {
+  if (item.kind !== 'issue') return null;
+  // The newest one this version can read: one written by a newer openCODE doesn't hide older ones.
+  for (
+    let a = latestAnalysisOf(db, item.id, ['reproduce']);
+    a;
+    a = latestAnalysisOf(db, item.id, ['reproduce'], a.id)
+  ) {
+    const r = ReproduceRecordSchema.safeParse(a.output);
+    if (r.success) return { id: a.id, md: renderReproductionForPrompt(r.data) };
+  }
+  return null;
 }
 
 async function prepare(deps: AnalysisDeps, itemId: number) {
@@ -146,6 +175,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     pr,
   };
   const prepared: Prepared = {
+    reproduction: latestReproductionFor(deps.db, item),
     repo,
     item,
     mirror,
@@ -176,6 +206,8 @@ async function runStage<T>(
     inputHash: string;
     resumeSessionId?: string;
     render?: (out: T) => string | null;
+    /** Stored with Claude's output (e.g. which reproduction a plan was given). */
+    extraOutput?: Record<string, unknown>;
   },
 ): Promise<AnalysisResult<T>> {
   const reservation = reserveBudget(deps.db, deps.ledger, deps.config.budget);
@@ -204,7 +236,9 @@ async function runStage<T>(
       }
       throw err;
     }
-    const output = result.data as T;
+    const output = (
+      args.extraOutput ? { ...(result.data as object), ...args.extraOutput } : result.data
+    ) as T;
     const analysis = saveAnalysis(deps.db, {
       itemId: p.item.id,
       stage: args.stage,
@@ -303,7 +337,9 @@ export async function planItem(
 ): Promise<PlanResult> {
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, opts.tier ?? 'plan');
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model });
+  // A new reproduction gives a new plan that uses it.
+  const extra = `v${PLAN_PROMPT_VERSION}\nreproduction:${p.reproduction?.id ?? 'none'}`;
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra });
   const hit = findCachedAnalysis(deps.db, p.item.id, 'plan', inputHash);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
@@ -320,10 +356,13 @@ export async function planItem(
   const res = await runStage(deps, p, {
     stage: 'plan',
     model,
-    prompt: buildPlanPrompt(p.ctx),
+    prompt: buildPlanPrompt({ ...p.ctx, reproductionMd: p.reproduction?.md ?? null }),
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),
+    extraOutput: p.reproduction
+      ? ({ reproductionId: p.reproduction.id } satisfies PlanProvenance)
+      : undefined,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
   advanceStatus(deps, p.item, 'analyzed');
@@ -342,7 +381,16 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
 
   const p = await prepare(deps, itemId);
   const model = base.model ?? modelFor(p.repo, deps.config, 'plan');
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'refine', model, extra: `${base.id}\n${text}` });
+  // A reproduction the plan being refined wasn't given goes into this refinement.
+  const baseReproId = planReproductionId(base.output);
+  // Only one made after the version being refined is news to it ("since your last version").
+  const newRepro =
+    p.reproduction && p.reproduction.id !== baseReproId && p.reproduction.id > base.id
+      ? p.reproduction
+      : null;
+  const refineExtra = (fromId: number) =>
+    `v${PLAN_PROMPT_VERSION}\n${fromId}\nreproduction:${p.reproduction?.id ?? 'none'}\n${text}`;
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'refine', model, extra: refineExtra(base.id) });
   const hit = findCachedAnalysis(deps.db, p.item.id, 'refine', inputHash);
   if (hit) return { ...fromCache<PlanOutput>(hit), drafts: [] };
   // Repeat of the request that produced the latest version (e.g. a double submit): reuse it.
@@ -350,7 +398,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     const prev = latestAnalysisOf(deps.db, itemId, ['refine', 'plan'], base.id);
     const sameRequest =
       prev &&
-      computeInputHash({ ...p.keyBase, stage: 'refine', model, extra: `${prev.id}\n${text}` }) ===
+      computeInputHash({ ...p.keyBase, stage: 'refine', model, extra: refineExtra(prev.id) }) ===
         base.inputHash;
     if (sameRequest) return { ...fromCache<PlanOutput>(base), drafts: [] };
   }
@@ -373,11 +421,21 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     stage: 'refine',
     model,
     // If the contributor edited the plan, their version is what we refine (AGENTS.md §6.4).
-    prompt: buildRefinePrompt(text, newComments, base.userEdited ? base.outputMd : null),
+    prompt: buildRefinePrompt(
+      text,
+      newComments,
+      base.userEdited ? base.outputMd : null,
+      newRepro?.md ?? null,
+    ),
     schema: PlanOutputSchema,
     inputHash,
     resumeSessionId: base.claudeSessionId,
     render: (out) => renderPlanMd(out, meta),
+    // The refined plan carries forward the reproduction it (or the plan it refines) was given.
+    extraOutput:
+      (newRepro?.id ?? baseReproId) !== undefined
+        ? ({ reproductionId: newRepro?.id ?? baseReproId } satisfies PlanProvenance)
+        : undefined,
   });
   return { ...res, drafts: syncDrafts(deps, p.item.id, res.analysis.id, res.output) };
 }

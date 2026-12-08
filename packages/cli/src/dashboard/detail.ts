@@ -3,7 +3,12 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
-import { ReproduceRecordSchema, TriageOutputSchema, unconfirmedReason } from '@opencode/core';
+import {
+  planReproductionId,
+  ReproduceRecordSchema,
+  TriageOutputSchema,
+  unconfirmedReason,
+} from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
 import type { Detail, ThreadView, WireComment, WireDraft } from './data.js';
@@ -472,9 +477,17 @@ export function reproductionOf(d: Detail) {
   const analysis = d.analyses.find((a) => a.stage === 'reproduce');
   const parsed = analysis && ReproduceRecordSchema.safeParse(analysis.output);
   if (!analysis || !parsed?.success) return null;
-  // Made before the latest plan or refinement: it checked a plan that has since been replaced.
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
-  return { analysis, record: parsed.data, stale: !!plan && plan.id > analysis.id };
+  // The latest plan was written with this reproduction in front of it (`PlanProvenance`).
+  const usedByPlan = !!plan && planReproductionId(plan.output) === analysis.id;
+  return {
+    analysis,
+    record: parsed.data,
+    /** Made before a plan that didn't use it: it checked a plan that has since been replaced. */
+    stale: !!plan && plan.id > analysis.id && !usedByPlan,
+    /** Made after the latest plan, which therefore doesn't know the result yet. */
+    newerThanPlan: !!plan && plan.id < analysis.id && !usedByPlan,
+  };
 }
 
 /** A `reproduce.run` result's verdict in words, or null if this client can't read the record. */
@@ -495,6 +508,13 @@ export function nextSteps(d: Detail): string[] {
     const repro = reproductionOf(d);
     if (!repro) next.push('b  reproduce the bug first (Claude writes and runs a failing test)');
     else if (repro.stale) next.push('b  reproduce again: the plan changed since the last reproduction');
+    // Refining keeps the user's edits (and gets the reproduction); a new plan would replace them.
+    else if (repro.newerThanPlan)
+      next.push(
+        plan.userEdited
+          ? 'r  refine your edited plan with the reproduction result'
+          : 'p  plan again with the reproduction result',
+      );
     next.push('i  implement the plan in a local worktree');
   }
   if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {

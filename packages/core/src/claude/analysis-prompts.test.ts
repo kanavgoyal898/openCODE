@@ -1,3 +1,4 @@
+import { planReproductionId } from './reproduce-prompt.js';
 import { describe, expect, it } from 'vitest';
 import {
   AnalysisInputError,
@@ -134,6 +135,16 @@ describe('prompts', () => {
   });
 });
 
+describe('planReproductionId', () => {
+  it('reads only a valid id from a stored plan', () => {
+    expect(planReproductionId({ reproductionId: 9 })).toBe(9);
+    // Regression: an imported row isn't trusted blindly.
+    expect(planReproductionId({ reproductionId: '9' })).toBeUndefined();
+    expect(planReproductionId({ reproductionId: -1 })).toBeUndefined();
+    expect(planReproductionId(null)).toBeUndefined();
+  });
+});
+
 describe('rendering', () => {
   const plan: PlanOutput = {
     summary: 'S',
@@ -146,6 +157,7 @@ describe('rendering', () => {
     openQuestions: [],
     commentDraft: null,
     reviewDraft: null,
+    reproduction: null,
   };
   it('renders a plan', () => {
     const md = renderPlanMd(plan, {
@@ -161,6 +173,14 @@ describe('rendering', () => {
     expect(md).toContain('1. Add guard\n2. Add test');
     expect(md).toContain('- `src/save.ts`: the bug');
     expect(md).toContain('## Risks\n_None._');
+    expect(md).not.toContain('## Reproduction');
+    const withRepro = renderPlanMd(
+      { ...plan, reproduction: { steps: ['save({})', 'reload'], expected: 'saved', actual: 'TypeError' } },
+      { owner: 'o', name: 'r', number: 7, kind: 'issue', title: 'Crash', model: 'sonnet' },
+    );
+    expect(withRepro).toContain(
+      '## Reproduction\n1. save({})\n2. reload\n\n**Expected:** saved\n\n**Actual:** TypeError\n\n## Affected files',
+    );
   });
   it('renders a review', () => {
     const md = renderReviewMd({
