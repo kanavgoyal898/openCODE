@@ -341,8 +341,8 @@ flowchart TB
   subgraph panes[" "]
     direction LR
     repos["<b>Repos</b><br/>facebook/react  2 new<br/>octo/lib<br/>⏸ old/repo (paused)"]
-    items["<b>Issues 41 · Pull requests 2</b><br/>● ★ Crash when the config is empty · bug · 2h<br/>Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
-    detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Triage · haiku: relevant, bug, easy<br/>Plan · sonnet · $0.08<br/>Comment draft, only on your machine"]
+    items["<b>facebook/react · polled 2m ago</b><br/>Issues 41 · Pull requests 2<br/>● ★ Crash when the config is empty · analyzed easy 3c · bug · 2h<br/>Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
+    detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Description: what the author wrote<br/>Triage · haiku: relevant, bug, easy<br/>Plan · sonnet · $0.08<br/>Comment draft, only on your machine"]
     repos --> items --> detail
   end
   footer["<b>Messages and keys</b><br/>Plan ready. A draft reply is waiting for your review.<br/>↑↓ move · tab issues/PRs · t triage · p plan · a post · ? help · q quit"]
@@ -351,6 +351,8 @@ flowchart TB
 
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
 - **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
+- **Each row** shows the item's status once it's past `new` (`triaged`, `analyzed`, `implementing`…), the triaged difficulty, the number of comments (`3c`), its labels and the time since its last activity. The item pane's title says when the repo was last polled and whether it is lazy or paused.
+- **The detail pane** starts with the item's header (kind, state, status, draft PR, author, comment count, PR head commit), a **Queued for analysis** line while it waits in the queue, and what Claude has cost for this item so far. Then come the **Description** the author wrote (the first 12 lines; **g** opens the rest on GitHub), the triage, the plan, the implementation, open drafts, a **History** of what was posted (with links) or discarded, and your notes.
 - **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing, opening a pull request and removing a repo ask first too.
 - **e** opens the draft in `$EDITOR`; your text is what gets posted.
 - **/** filters the list. You can combine free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name` and `status:analyzed`. For example, `/ is:unseen difficulty:easy` shows easy items you haven't looked at yet.

@@ -57,7 +57,15 @@ describe('detail pane', () => {
       analyses: [plan, triage],
       drafts: [
         { id: 7, itemId: 1, type: 'comment', body: 'I can take this.', status: 'draft' },
-        { id: 6, itemId: 1, type: 'comment', body: 'old', status: 'posted' },
+        {
+          id: 6,
+          itemId: 1,
+          type: 'comment',
+          body: 'old',
+          status: 'posted',
+          postedAt: '2026-12-04T12:00:00Z',
+          githubUrl: 'https://github.com/octo/repo/issues/12#issuecomment-1',
+        },
       ],
       notes: [{ id: 1, body: 'Ask about Windows' }],
     };
@@ -71,13 +79,53 @@ describe('detail pane', () => {
     expect(text).toContain('  if (!cfg) return;');
     expect(text).toContain('Comment draft #7  ·  only on your machine');
     expect(text).toContain('I can take this.');
-    expect(text).toContain('1 earlier draft posted or discarded');
+    expect(text).toContain('History');
+    expect(text).toContain('Comment posted 1d ago  ·  https://github.com/octo/repo/issues/12#issuecomment-1');
+    expect(text).toContain('Spent $0.08 on this item'); // $0.08 plan + $0.001 triage
+    expect(text).not.toContain('Description'); // no body
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
       'a  review and post the draft    e  edit it    d  discard it',
       'i  implement the plan in a local worktree',
       'r  refine the plan',
     ]);
+  });
+
+  it('shows the description, cut when long, and more context in the header', () => {
+    const d: Detail = {
+      ...base,
+      item: {
+        ...base.item,
+        kind: 'pr',
+        isDraft: true,
+        commentsCount: 3,
+        headSha: 'abcdef1234567',
+        queuedAt: '2026-12-05T11:57:00Z',
+        body: '## Steps\n\n**Run** it.\n\n\n\nevil\x1b[2J\rtext',
+      },
+      drafts: [{ id: 4, itemId: 1, type: 'review', body: 'x', status: 'discarded' }],
+    };
+    const lines = detailLines(d, NOW);
+    const text = lines.map((l) => l.text);
+    expect(text[1]).toBe(
+      'octo/repo#12  ·  pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
+    );
+    expect(lines).toContainEqual({ text: 'Queued for analysis  ·  3m ago', tone: 'warn' });
+    expect(text).not.toContain('Spent $0.00 on this item');
+    const at = text.indexOf('Description');
+    expect(text.slice(at + 1, at + 4)).toEqual(['Steps', '', 'Run it.']);
+    expect(text[at + 4]).toBe(''); // runs of blank lines collapse to one
+    expect(text.some((t) => t.includes('\x1b') || t.includes('\r'))).toBe(false);
+    expect(text).toContain('Review draft discarded');
+
+    const long = detailLines(
+      { ...base, item: { ...base.item, body: Array.from({ length: 20 }, (_, i) => `l${i}`).join('\n') } },
+      NOW,
+    );
+    const lt = long.map((l) => l.text);
+    expect(lt).toContain('l11');
+    expect(lt).not.toContain('l12');
+    expect(lt).toContain('… 8 more lines (g opens it on GitHub)');
   });
 
   it('makes control characters in untrusted text visible', () => {

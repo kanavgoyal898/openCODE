@@ -34,6 +34,8 @@ import {
   KINDS,
   matchesFilter,
   parseFilter,
+  repoMeta,
+  rowMeta,
   shortAge,
   type GroupKey,
   type Row,
@@ -1020,7 +1022,7 @@ export function Dashboard(props: DashboardProps) {
     );
     const itemPane = (
       <Pane
-        title={repo ? `${repo.owner}/${repo.name}` : 'Items'}
+        title={repo ? [`${repo.owner}/${repo.name}`, ...repoMeta(repo)].join('  ·  ') : 'Items'}
         width={itemsWidth}
         height={bodyHeight}
         focused={ui.pane === 'items'}
@@ -1156,10 +1158,16 @@ function RowView(props: {
   const i = row.item;
   const irrelevant = props.triage?.relevant === false;
   const unseen = isUnseen(i);
-  // Labels get at most a third of the row, so titles stay readable.
+  // Tags and labels share at most a third of the row, so titles stay readable.
   const room = Math.max(8, Math.floor(props.width / 3));
+  const tags = rowMeta(i, props.triage).join(' ');
   const labels = i.labels.map(line1).join(', ');
-  const right = [labels.length > room ? `${labels.slice(0, room - 1)}…` : labels, shortAge(i.ghUpdatedAt)]
+  const left = Math.max(0, room - tags.length - (tags ? 2 : 0));
+  const right = [
+    tags,
+    labels.length > left ? (left > 1 ? `${labels.slice(0, left - 1)}…` : '') : labels,
+    shortAge(i.ghUpdatedAt),
+  ]
     .filter(Boolean)
     .join('  ');
   return (

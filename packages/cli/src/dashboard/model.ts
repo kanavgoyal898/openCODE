@@ -25,6 +25,13 @@ export interface WireItem {
   labels: string[];
   /** Last activity on GitHub. */
   ghUpdatedAt?: string | null;
+  // Sent by every daemon (full rows); optional so test fixtures and older shapes still fit.
+  body?: string;
+  commentsCount?: number;
+  isDraft?: boolean;
+  headSha?: string | null;
+  /** Set while the item waits in the daemon's analysis queue. */
+  queuedAt?: string | null;
 }
 
 /** Latest triage result for an item (`items.triage`). */
@@ -230,4 +237,32 @@ export function matchesFilter(item: WireItem, triage: TriageSummary | undefined,
     f.numbers.every((n) => item.number === n) &&
     f.text.every((t) => haystack.includes(t))
   );
+}
+
+// ---------------------------------------------------------------- row and pane context
+
+/** Statuses that say nothing beyond the item's place in the list, so rows don't repeat them. */
+const QUIET_STATUSES = new Set(['new', 'backlog']);
+
+/**
+ * Short tags for an item row, so its state is readable without relying on color: the status
+ * (past `new`), the triaged difficulty, and the comment count. Untrusted text is the caller's
+ * to clean; these come from fixed enums, the triage schema and a number.
+ */
+export function rowMeta(item: WireItem, triage: TriageSummary | undefined): string[] {
+  const tags: string[] = [];
+  if (!QUIET_STATUSES.has(item.status)) tags.push(item.status);
+  if (triage?.difficulty) tags.push(triage.difficulty.toLowerCase());
+  if (item.commentsCount) tags.push(`${item.commentsCount}c`);
+  return tags;
+}
+
+/** The item pane's title context for a repo: when it was last polled, and lazy/paused. */
+export function repoMeta(repo: WireRepo, now = Date.now()): string[] {
+  const out: string[] = [];
+  const age = shortAge(repo.lastPolledAt, now);
+  out.push(repo.lastPolledAt ? `polled ${age === 'now' ? 'just now' : `${age} ago`}` : 'not polled yet');
+  if (repo.settings.lazy) out.push('lazy');
+  if (repo.settings.paused) out.push('paused');
+  return out;
 }

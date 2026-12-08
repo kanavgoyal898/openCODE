@@ -5,6 +5,8 @@ import {
   isEmptyFilter,
   matchesFilter,
   parseFilter,
+  repoMeta,
+  rowMeta,
   shortAge,
   type TriageSummary,
   type WireItem,
@@ -110,5 +112,19 @@ describe('dashboard model', () => {
     expect(shortAge('2026-12-05T11:59:30Z', NOW)).toBe('now');
     expect(shortAge(null, NOW)).toBe('');
     expect(shortAge('garbage', NOW)).toBe('');
+  });
+
+  it('tags rows with status, difficulty and comments, and describes the repo', () => {
+    expect(rowMeta(item, triage)).toEqual(['analyzed', 'easy']);
+    expect(rowMeta({ ...item, status: 'new', commentsCount: 4 }, undefined)).toEqual(['4c']);
+    expect(rowMeta({ ...item, status: 'backlog' }, { ...triage, difficulty: 'Hard' })).toEqual(['hard']);
+    const repo = { id: 1, owner: 'o', name: 'r', settings: {}, lastPolledAt: '2026-12-05T11:57:00Z' };
+    expect(repoMeta(repo, NOW)).toEqual(['polled 3m ago']);
+    expect(repoMeta({ ...repo, lastPolledAt: '2026-12-05T11:59:50Z' }, NOW)).toEqual(['polled just now']);
+    expect(repoMeta({ ...repo, lastPolledAt: null, settings: { lazy: true, paused: true } }, NOW)).toEqual([
+      'not polled yet',
+      'lazy',
+      'paused',
+    ]);
   });
 });

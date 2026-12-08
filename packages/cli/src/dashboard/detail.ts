@@ -53,6 +53,9 @@ export function wrap(text: string, cols: number): string[] {
 export const wrapLines = (lines: Line[], cols: number): Line[] =>
   lines.flatMap((l) => wrap(l.text, cols).map((text) => ({ text, ...(l.tone ? { tone: l.tone } : {}) })));
 
+/** How much of an item's description the detail pane shows (before wrapping). */
+export const DESCRIPTION_LINES = 12;
+
 const DRAFT_LABEL: Record<string, string> = {
   comment: 'Comment',
   review: 'Review',
@@ -88,8 +91,11 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
       item.kind === 'pr' ? 'pull request' : 'issue',
       item.state,
       item.status,
+      item.isDraft ? 'draft' : '',
       item.starred ? '★ starred' : '',
       item.author ? `by ${line1(item.author)}` : '',
+      item.commentsCount ? `${item.commentsCount} comment${item.commentsCount === 1 ? '' : 's'}` : '',
+      item.kind === 'pr' && item.headSha ? `head ${line1(item.headSha).slice(0, 7)}` : '',
       item.ghUpdatedAt ? `updated ${ago(item.ghUpdatedAt, now)}` : '',
     ]
       .filter(Boolean)
@@ -97,6 +103,19 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
     tone: 'dim',
   });
   if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
+  if (item.queuedAt) L.push({ text: `Queued for analysis  ·  ${ago(item.queuedAt, now)}`, tone: 'warn' });
+  const spent = itemSpend(d);
+  if (spent > 0) L.push({ text: `Spent ${usd(spent)} on this item`, tone: 'dim' });
+
+  const body = markdownLines(item.body ?? '').filter((l, i, all) => l.text || all[i - 1]?.text);
+  if (body.some((l) => l.text)) {
+    section('Description');
+    // Long descriptions are cut, so the triage, plan and draft stay near the top.
+    L.push(...body.slice(0, DESCRIPTION_LINES));
+    const more = body.length - DESCRIPTION_LINES;
+    if (more > 0)
+      L.push({ text: `… ${more} more line${more === 1 ? '' : 's'} (g opens it on GitHub)`, tone: 'dim' });
+  }
 
   const triage = d.analyses.find((a) => a.stage === 'triage');
   const parsed = triage ? TriageOutputSchema.partial().safeParse(triage.output) : undefined;
@@ -125,21 +144,7 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
         .filter(Boolean)
         .join('  ·  '),
     );
-    let fence = false;
-    for (const raw of clean((plan.outputMd ?? '').trim()).split('\n')) {
-      if (/^\s*(```|~~~)/.test(raw)) {
-        fence = !fence;
-        continue;
-      }
-      const h = /^#{1,6}\s+(.*)$/.exec(raw);
-      if (fence) L.push({ text: `  ${raw}`, tone: 'code' });
-      else if (h) L.push({ text: h[1]!, tone: 'heading' });
-      // Emphasis markers are noise in a terminal: **bold** and _italic_ become plain text.
-      else
-        L.push({
-          text: raw.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|\s)_([^_]+)_(?=$|[\s.,;:])/g, '$1$2'),
-        });
-    }
+    L.push(...markdownLines(plan.outputMd ?? ''));
   } else {
     section('Plan');
     L.push({ text: 'No plan yet. Press p to plan (P uses the deep model).', tone: 'dim' });
@@ -228,9 +233,20 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
     );
     for (const raw of clean(x.body.trim()).split('\n')) L.push({ text: raw });
   }
-  const closed = d.drafts.length - open.length;
-  if (closed)
-    L.push({ text: `${closed} earlier draft${closed === 1 ? '' : 's'} posted or discarded`, tone: 'dim' });
+  const closed = d.drafts.filter((x) => x.status !== 'draft');
+  if (closed.length) {
+    section('History');
+    for (const x of closed) {
+      const what = DRAFT_LABEL[x.type] ?? x.type;
+      if (x.status === 'posted') {
+        const when = x.postedAt ? ` ${ago(x.postedAt, now)}` : '';
+        L.push({
+          text: `${what} posted${when}${x.githubUrl ? `  ·  ${line1(x.githubUrl)}` : ''}`,
+          tone: 'success',
+        });
+      } else L.push({ text: `${what} draft ${line1(x.status)}`, tone: 'dim' });
+    }
+  }
 
   if (d.notes.length) {
     section('Notes');
@@ -243,6 +259,36 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
     for (const n of next) L.push({ text: n, tone: 'accent' });
   }
   return L;
+}
+
+/**
+ * What Claude cost for this item so far: the sum of its stored analyses. An implementation's
+ * cost already includes its fix rounds, so those aren't added again.
+ */
+export const itemSpend = (d: Detail): number => d.analyses.reduce((n, a) => n + (a.costUsd || 0), 0);
+
+/**
+ * Markdown as terminal lines: fenced code is indented, headings are highlighted, and emphasis
+ * markers are dropped. The text is untrusted, so it goes through `clean` first.
+ */
+export function markdownLines(md: string): Line[] {
+  const out: Line[] = [];
+  let fence = false;
+  for (const raw of clean(md.trim()).split('\n')) {
+    if (/^\s*(```|~~~)/.test(raw)) {
+      fence = !fence;
+      continue;
+    }
+    const h = /^#{1,6}\s+(.*)$/.exec(raw);
+    if (fence) out.push({ text: `  ${raw}`, tone: 'code' });
+    else if (h) out.push({ text: h[1]!, tone: 'heading' });
+    // Emphasis markers are noise in a terminal: **bold** and _italic_ become plain text.
+    else
+      out.push({
+        text: raw.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|\s)_([^_]+)_(?=$|[\s.,;:])/g, '$1$2'),
+      });
+  }
+  return out;
 }
 
 interface Finding {
