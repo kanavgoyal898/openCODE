@@ -43,6 +43,8 @@ export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
       timedOut: z.boolean(),
       outputTail: z.string(),
       durationMs: z.number().nonnegative(),
+      /** Whether the output contained Claude's `failureSignal` (checked on the whole output kept). */
+      signalSeen: z.boolean().default(false),
     })
     .nullable(),
   /** The test or script Claude wrote, as a diff against `baseSha` (cut at DIFF_LIMIT). */
@@ -172,8 +174,19 @@ export async function reproduceItem(
     reservation.release(); // the spend is counted; the command below can take a while
     const output = result.data as ReproduceOutput;
 
-    // Check Claude's claim ourselves: the same credential-free environment, the real exit code.
+    // Keep the test as a diff, taken before our own run so build output and caches it may write
+    // don't crowd it out. The worktree itself is removed below.
+    await mirror.commitAll(worktree, `Reproduce ${ref}`);
+    const fullDiff = await mirror.worktreeDiff(worktree, baseSha);
+    const diff =
+      fullDiff.length > DIFF_LIMIT
+        ? `${fullDiff.slice(0, DIFF_LIMIT)}\n… (cut at ${DIFF_LIMIT} characters)`
+        : fullDiff;
+
+    // Check Claude's claim ourselves: the same credential-free environment, the real exit code,
+    // and whether the output really shows the failure Claude named.
     let run: ReproduceRecord['run'] = null;
+    let verdict = reproductionVerdict(output, null);
     if (output.command?.trim()) {
       const started = Date.now();
       const r = await Promise.resolve()
@@ -185,22 +198,17 @@ export async function reproduceItem(
           timedOut: false,
           output: `Could not run the command: ${err instanceof Error ? err.message : String(err)}`,
         }));
+      const signal = output.failureSignal?.trim();
       run = {
         exitCode: r.exitCode,
         timedOut: r.timedOut,
         outputTail: tail(r.output),
         durationMs: Date.now() - started,
+        signalSeen: !!signal && r.output.includes(signal),
       };
+      verdict = reproductionVerdict(output, r);
     }
-    // Keep the test as a diff; the worktree itself is removed below.
-    await mirror.commitAll(worktree, `Reproduce ${ref}`);
-    const fullDiff = await mirror.worktreeDiff(worktree, baseSha);
-    const diff =
-      fullDiff.length > DIFF_LIMIT
-        ? `${fullDiff.slice(0, DIFF_LIMIT)}\n… (cut at ${DIFF_LIMIT} characters)`
-        : fullDiff;
 
-    const verdict = reproductionVerdict(output.reproduced, run);
     const record: ReproduceRecord = { ...output, verdict, baseSha, run, diff };
     const analysis = saveAnalysis(db, {
       itemId: item.id,

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import {
   ReproduceRecordSchema,
   TriageOutputSchema,
+  unconfirmedReason,
   type Analysis,
   type CheckCommand,
   type CheckResult,
@@ -251,11 +252,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const parsed = ReproduceRecordSchema.safeParse(output);
     return parsed.success ? parsed.data : undefined;
   };
-  const verdictText = (v: string) =>
-    v === 'confirmed'
+  const verdictText = (r: NonNullable<ReturnType<typeof reproOf>>) =>
+    r.verdict === 'confirmed'
       ? s.green('reproduced')
-      : v === 'unconfirmed'
-        ? s.yellow('not confirmed: the command did not fail')
+      : r.verdict === 'unconfirmed'
+        ? s.yellow(`not confirmed: ${unconfirmedReason(r, r.run)}`)
         : s.dim('could not reproduce');
   /** The reproduction's verdict, command, real result and the end of its output. */
   const reproLines = (r: NonNullable<ReturnType<typeof reproOf>>): string[] => {
@@ -386,7 +387,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'Reproduction',
         [reproduction.model, usd(reproduction.costUsd), ago(reproduction.createdAt)].join(' · '),
       );
-      lines.push(`  ${verdictText(repro.verdict)}`, ...reproLines(repro));
+      lines.push(`  ${verdictText(repro)}`, ...reproLines(repro));
     }
 
     if (impl) {
@@ -1040,6 +1041,18 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; force?: boolean; yes?: boolean }) => {
       const { item, ref: r } = await itemByRef(ref);
+      // Refuse before asking to run anything (the daemon checks again).
+      const label = `${r.owner}/${r.name}#${item.number}`;
+      if (item.kind !== 'issue')
+        throw new UsageError(`${label} is a pull request; only issues can be reproduced.`);
+      if (item.state !== 'open') throw new UsageError(`${label} is ${item.state}; nothing to reproduce.`);
+      if (item.status === 'done' || item.status === 'ignored') {
+        throw new UsageError(`${label} is marked ${item.status}; change its status first to reproduce it.`);
+      }
+      const { analyses } = await rpc<{ analyses: WAnalysis[] }>('items.get', { id: item.id });
+      if (!analyses.some((a) => (a.stage === 'plan' || a.stage === 'refine') && a.outputMd?.trim())) {
+        throw new UsageError(`${label} has no plan yet. Plan it first: \`opencode plan ${ref}\`.`);
+      }
       out(
         s.dim(
           'Claude gets the approved plan (not the issue text), writes a failing test, and runs it. ' +
@@ -1059,13 +1072,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       );
       const repro = reproOf(res.record);
       if (!repro) throw new UsageError('The daemon returned a reproduction this version cannot read.');
-      out(verdictText(repro.verdict));
+      out(verdictText(repro));
       for (const l of reproLines(repro)) out(l);
       out('');
       out(
         s.dim(
           res.cached
-            ? 'From cache: $0 (this plan was already reproduced against the same code; --force runs again)'
+            ? 'From cache: $0 (this plan was already tried against the same code; --force runs it again)'
             : `Claude cost: ${usd(res.costUsd)}`,
         ),
       );

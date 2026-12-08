@@ -229,7 +229,8 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const show = (await cli('show octo/repo#1')).out;
     expect(show).toMatch(/Reproduction {2}.*sonnet/);
     expect(show).not.toContain('opencode reproduce'); // already done
-    expect((await cli('reproduce octo/repo#3 --yes')).err).toMatch(/pull request/);
+    // Refused before asking anything: no confirmation is needed to learn it can't run.
+    expect((await cli('reproduce octo/repo#3')).err).toMatch(/pull request/);
   });
 
   it('implements only after confirmation, then shows, diffs and discards the change', async () => {

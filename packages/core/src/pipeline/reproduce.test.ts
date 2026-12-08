@@ -58,6 +58,7 @@ beforeEach(() => {
   report = {
     reproduced: true,
     command: 'node repro.test.js',
+    failureSignal: 'TypeError: boom',
     testFiles: [{ path: 'repro.test.js', what: 'calls run(null)' }],
     observed: 'TypeError on a null config, as the plan says',
     notes: '',
@@ -130,6 +131,38 @@ describe('reproduceItem', () => {
     expect(r.analysis.outputMd).toContain('# Reproduction: confirmed');
     expect(latestReproduction(deps, item.id)?.record.verdict).toBe('confirmed');
     expect(spendForItem(h.db, item.id)).toBeCloseTo(0.3);
+  });
+
+  it('confirms only a run that fails with the reported failure, not any failure', async () => {
+    plan();
+    // Regression: a fresh worktree without dependencies fails too, but not with the bug's signal.
+    exec.mockResolvedValueOnce({
+      exitCode: 1,
+      timedOut: false,
+      output: "Error: Cannot find module 'vitest'",
+    });
+    const missing = await reproduceItem(deps, item.id);
+    expect(missing.record).toMatchObject({ verdict: 'unconfirmed', run: { signalSeen: false } });
+    expect(missing.analysis.outputMd).toContain(
+      "Not confirmed: the output doesn't show the reported failure.",
+    );
+    // Regression: "command not found" never counts, even if the text happens to match.
+    exec.mockResolvedValueOnce({ exitCode: 127, timedOut: false, output: 'TypeError: boom: not found' });
+    expect((await reproduceItem(deps, item.id, { force: true })).record.verdict).toBe('unconfirmed');
+    // No signal to check against: not confirmed.
+    report = { ...report, failureSignal: null };
+    expect((await reproduceItem(deps, item.id, { force: true })).record.verdict).toBe('unconfirmed');
+  });
+
+  it('keeps only what Claude wrote in the diff, not what the check run leaves behind', async () => {
+    plan();
+    exec.mockImplementationOnce(async (_cmd, o) => {
+      writeFileSync(join(o.cwd, 'coverage.json'), '{"lots":"of output"}');
+      return { exitCode: 1, timedOut: false, output: 'TypeError: boom' };
+    });
+    const r = await reproduceItem(deps, item.id);
+    expect(r.record.diff).toContain('repro.test.js');
+    expect(r.record.diff).not.toContain('coverage.json');
   });
 
   it("doesn't count a claim the command contradicts, or a timeout", async () => {

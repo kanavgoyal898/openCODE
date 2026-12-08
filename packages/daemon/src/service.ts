@@ -640,7 +640,8 @@ export class DaemonService {
           })
           .strict(),
         ({ itemId, tier, force }) =>
-          this.analysisJob('reproduce', itemId, 'user', async () => {
+          // Tier and force are part of the key: a request never gets another request's result.
+          this.analysisJob(`reproduce-${tier}${force ? '-force' : ''}`, itemId, 'user', async () => {
             const { repoId } = getItem(db, itemId);
             try {
               return await reproduceItem(this.analysisDeps, itemId, { tier, force });

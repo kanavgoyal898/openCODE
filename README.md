@@ -455,8 +455,8 @@ If the draft changes after you reviewed it, nothing is posted. If an attempt's o
 
 A plan's root cause is Claude's reading of the code, not a fact. To check it, run `opencode reproduce <ref>` once the issue has a plan. Claude gets **the plan you approved** (never the raw issue text), writes the smallest failing test it can in the repo's own test framework, and runs it, without fixing anything. openCODE then **runs Claude's command again itself** and records the real result:
 
-- **reproduced**: Claude says it reproduced the bug, and the command really fails;
-- **not confirmed**: Claude says it did, but the command passed, timed out or couldn't run;
+- **reproduced**: Claude says it reproduced the bug, the command really fails, and its output shows the failure Claude named (such as the error message), so a missing dependency doesn't count;
+- **not confirmed**: Claude says it did, but the command passed, timed out, couldn't run, or failed some other way (the reason is shown);
 - **could not reproduce**: Claude couldn't make it fail.
 
 It runs in a throwaway worktree that is removed afterwards. The test is kept as a diff with the result, which `opencode show <ref>` prints with the end of the command's output. It asks you to confirm first, because the repo's own code runs on your machine, and it is capped by `budget.perRunUsd`. Asking again about the same plan and code is free; `--force` runs it again. See [ADR 0007](docs/adr/0007-approved-reproduction-runs.md).

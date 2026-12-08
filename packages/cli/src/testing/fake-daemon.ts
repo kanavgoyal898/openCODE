@@ -114,6 +114,7 @@ const outputs = {
   reproduce: {
     reproduced: true,
     command: 'sh repro.sh',
+    failureSignal: 'config is null',
     testFiles: [{ path: 'repro.sh', what: 'runs with a null config' }],
     observed: 'It fails on a null config',
     notes: '',

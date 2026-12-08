@@ -177,7 +177,14 @@ beforeEach(() => {
       : o.schema === ProfileOutputSchema
         ? profile
         : o.schema === ReproduceOutputSchema
-          ? { reproduced: true, command: 'exit 3', testFiles: [], observed: 'fails', notes: '' }
+          ? {
+              reproduced: true,
+              command: 'echo "config is null"; exit 3',
+              failureSignal: 'config is null',
+              testFiles: [],
+              observed: 'fails',
+              notes: '',
+            }
           : plan) as never,
     costUsd: 0.01,
     usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
@@ -594,6 +601,14 @@ describe('handlers', () => {
     expect(events).toContainEqual(['item.changed', { itemId: item.id, repoId: item.repoId }]);
     expect(((await call('reproduce.run', { itemId: item.id })) as { cached: boolean }).cached).toBe(true);
     expect(() => call('reproduce.run', { itemId: item.id, restart: true })).toThrow(); // strict params
+    // Regression: a forced or deep request at the same time is its own job, not the other's result.
+    const reproRuns = () => runner.mock.calls.filter(([o]) => o.schema === ReproduceOutputSchema).length;
+    const before = reproRuns();
+    await Promise.all([
+      call('reproduce.run', { itemId: item.id, force: true }),
+      call('reproduce.run', { itemId: item.id, tier: 'deep', force: true }),
+    ]);
+    expect(reproRuns()).toBe(before + 2);
   });
 
   it('maps errors over real RPC: invalid params, not found', async () => {
