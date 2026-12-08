@@ -14,7 +14,11 @@ import {
   type PlanOutput,
   type TriageOutput,
 } from '../claude/analysis-prompts.js';
-import { renderReproductionForPrompt, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
+import {
+  planReproductionId,
+  renderReproductionForPrompt,
+  ReproduceRecordSchema,
+} from '../claude/reproduce-prompt.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
 import { fetchThread, type ThreadComment } from '../github/thread.js';
@@ -98,9 +102,16 @@ export interface PlanProvenance {
 
 function latestReproductionFor(db: Db, item: Item): Prepared['reproduction'] {
   if (item.kind !== 'issue') return null;
-  const a = latestAnalysisOf(db, item.id, ['reproduce']);
-  const r = a && ReproduceRecordSchema.safeParse(a.output);
-  return a && r?.success ? { id: a.id, md: renderReproductionForPrompt(r.data) } : null;
+  // The newest one this version can read: one written by a newer openCODE doesn't hide older ones.
+  for (
+    let a = latestAnalysisOf(db, item.id, ['reproduce']);
+    a;
+    a = latestAnalysisOf(db, item.id, ['reproduce'], a.id)
+  ) {
+    const r = ReproduceRecordSchema.safeParse(a.output);
+    if (r.success) return { id: a.id, md: renderReproductionForPrompt(r.data) };
+  }
+  return null;
 }
 
 async function prepare(deps: AnalysisDeps, itemId: number) {
@@ -371,8 +382,12 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
   const p = await prepare(deps, itemId);
   const model = base.model ?? modelFor(p.repo, deps.config, 'plan');
   // A reproduction the plan being refined wasn't given goes into this refinement.
-  const baseReproId = (base.output as PlanProvenance | null)?.reproductionId;
-  const newRepro = p.reproduction && p.reproduction.id !== baseReproId ? p.reproduction : null;
+  const baseReproId = planReproductionId(base.output);
+  // Only one made after the version being refined is news to it ("since your last version").
+  const newRepro =
+    p.reproduction && p.reproduction.id !== baseReproId && p.reproduction.id > base.id
+      ? p.reproduction
+      : null;
   const refineExtra = (fromId: number) =>
     `v${PLAN_PROMPT_VERSION}\n${fromId}\nreproduction:${p.reproduction?.id ?? 'none'}\n${text}`;
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'refine', model, extra: refineExtra(base.id) });

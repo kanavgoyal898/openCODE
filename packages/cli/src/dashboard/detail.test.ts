@@ -294,6 +294,10 @@ describe('detail pane', () => {
     expect(nextSteps({ ...base, analyses: [repro(), plan] })).toContain(
       'p  plan again with the reproduction result',
     );
+    // Regression: an edited plan is refined instead, so the user's edits are kept.
+    expect(nextSteps({ ...base, analyses: [repro(), { ...plan, userEdited: true }] })).toContain(
+      'r  refine your edited plan with the reproduction result',
+    );
     // A record this version can't read is not shown, rather than shown wrong.
     expect(
       detailLines({ ...base, analyses: [plan, repro({ verdict: 'maybe' })] }, NOW).map((l) => l.text),

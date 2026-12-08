@@ -462,7 +462,7 @@ A plan's root cause is Claude's reading of the code, not a fact. To check it, pr
 
 It runs in a throwaway worktree that is removed afterwards. The test is kept as a diff with the result, which `opencode show <ref>` prints with the end of the command's output. It asks you to confirm first, because the repo's own code runs on your machine, and it is capped by `budget.perRunUsd`. Asking again about the same plan and code is free; `--force` runs it again. See [ADR 0007](docs/adr/0007-approved-reproduction-runs.md).
 
-The result then feeds the plan. Plans for bugs now include a **Reproduction** section (steps, expected, actual). After a reproduction, `show` and the dashboard suggest planning again (`opencode plan <ref>` or **p**). The new plan gets the verified result and the test, so a confirmed failure has to be explained by the root cause and its test stays in the test plan, while an unconfirmed one makes Claude reconsider. A refinement made after a reproduction gets it too. This runs read-only like any plan.
+The result then feeds the plan. Plans for bugs now include a **Reproduction** section (steps, expected, actual). After a reproduction, `show` and the dashboard suggest planning again (`opencode plan <ref>` or **p**), or refining instead if you edited the plan, so your edits are kept. The new plan gets the verified result and the test, so a confirmed failure has to be explained by the root cause and its test stays in the test plan, while an unconfirmed one makes Claude reconsider. A refinement made after a reproduction gets it too. This runs read-only like any plan.
 
 ### Fix an issue and open a pull request
 

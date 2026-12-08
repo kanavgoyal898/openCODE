@@ -1,3 +1,4 @@
+import { planReproductionId } from './reproduce-prompt.js';
 import { describe, expect, it } from 'vitest';
 import {
   AnalysisInputError,
@@ -131,6 +132,16 @@ describe('prompts', () => {
     expect(p).toContain('<contributor_request>\nmake it smaller');
     expect(p).toContain('author="maint" association="OWNER"');
     expect(p).toContain('Can you share logs?');
+  });
+});
+
+describe('planReproductionId', () => {
+  it('reads only a valid id from a stored plan', () => {
+    expect(planReproductionId({ reproductionId: 9 })).toBe(9);
+    // Regression: an imported row isn't trusted blindly.
+    expect(planReproductionId({ reproductionId: '9' })).toBeUndefined();
+    expect(planReproductionId({ reproductionId: -1 })).toBeUndefined();
+    expect(planReproductionId(null)).toBeUndefined();
   });
 });
 

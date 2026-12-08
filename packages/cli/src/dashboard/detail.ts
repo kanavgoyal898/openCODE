@@ -3,7 +3,12 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
-import { ReproduceRecordSchema, TriageOutputSchema, unconfirmedReason } from '@opencode/core';
+import {
+  planReproductionId,
+  ReproduceRecordSchema,
+  TriageOutputSchema,
+  unconfirmedReason,
+} from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
 import type { Detail, ThreadView, WireComment, WireDraft } from './data.js';
@@ -485,12 +490,6 @@ export function reproductionOf(d: Detail) {
   };
 }
 
-/** Which reproduction a stored plan or refinement was given, if any. */
-export function planReproductionId(output: unknown): number | undefined {
-  const id = (output as { reproductionId?: unknown } | null)?.reproductionId;
-  return typeof id === 'number' ? id : undefined;
-}
-
 /** A `reproduce.run` result's verdict in words, or null if this client can't read the record. */
 export function reproductionVerdictText(record: unknown): string | null {
   const parsed = ReproduceRecordSchema.safeParse(record);
@@ -509,7 +508,13 @@ export function nextSteps(d: Detail): string[] {
     const repro = reproductionOf(d);
     if (!repro) next.push('b  reproduce the bug first (Claude writes and runs a failing test)');
     else if (repro.stale) next.push('b  reproduce again: the plan changed since the last reproduction');
-    else if (repro.newerThanPlan) next.push('p  plan again with the reproduction result');
+    // Refining keeps the user's edits (and gets the reproduction); a new plan would replace them.
+    else if (repro.newerThanPlan)
+      next.push(
+        plan.userEdited
+          ? 'r  refine your edited plan with the reproduction result'
+          : 'p  plan again with the reproduction result',
+      );
     next.push('i  implement the plan in a local worktree');
   }
   if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {

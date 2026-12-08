@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import {
+  planReproductionId,
   ReproduceRecordSchema,
   TriageOutputSchema,
   unconfirmedReason,
@@ -433,8 +434,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const workable =
         item.kind === 'issue' && item.state === 'open' && item.status !== 'done' && item.status !== 'ignored';
       if (!repro && !impl && workable && plan.outputMd?.trim()) next.push(`opencode reproduce ${ref}`);
-      // A reproduction made after the plan: planning again lets the plan use the real result.
-      const planRepro = (plan?.output as { reproductionId?: unknown } | null)?.reproductionId;
+      // A reproduction made after the plan: planning again lets the plan use the real result. An
+      // edited plan is refined instead, so the user's edits are kept.
+      const planRepro = planReproductionId(plan?.output);
       if (
         repro &&
         reproduction &&
@@ -444,7 +446,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         reproduction.id > plan.id &&
         planRepro !== reproduction.id
       )
-        next.push(`opencode plan ${ref}`);
+        next.push(
+          plan.userEdited ? `opencode refine ${ref} "use the reproduction result"` : `opencode plan ${ref}`,
+        );
       if (!impl && workable && plan.outputMd?.trim()) next.push(`opencode implement ${ref}`);
       if (impl?.commitSha && workable) next.push(`opencode pr ${ref}`);
       if (impl) next.push(`opencode changes ${ref}`);

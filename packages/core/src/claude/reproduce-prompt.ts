@@ -149,14 +149,22 @@ export function renderReproductionForPrompt(r: ReproduceRecord): string {
       : r.run.exitCode === null
         ? 'could not run'
         : `exit ${r.run.exitCode}`;
-  const parts = [`Verdict: ${verdict}`];
-  if (r.command) parts.push(`Command: ${r.command} (${run})`);
-  if (r.failureSignal) parts.push(`Failure text: ${r.failureSignal}`);
+  // Only openCODE's own findings go outside the fence: text in it can't pass itself off as them.
+  const checked = `openCODE's check of this reproduction: ${verdict}. Its command's result: ${run}.`;
+  const parts: string[] = [];
+  if (r.command) parts.push(`Command: ${clipText(r.command, 1_000)}`);
+  if (r.failureSignal) parts.push(`Failure text: ${clipText(r.failureSignal, 1_000)}`);
   parts.push(`Observed: ${clipText(r.observed, 2_000)}`);
   if (r.run?.outputTail.trim())
     parts.push(`Output (end):\n${clipText(r.run.outputTail.trimEnd(), 4_000, true)}`);
   if (r.diff.trim()) parts.push(`Test written (diff):\n${clipText(r.diff, 12_000)}`);
-  return fence('reproduction', parts.join('\n\n'));
+  return `${checked}\n${fence('reproduction', parts.join('\n\n'))}`;
+}
+
+/** Which reproduction a stored plan or refinement was given (`PlanProvenance`), if any. */
+export function planReproductionId(output: unknown): number | undefined {
+  const id = (output as { reproductionId?: unknown } | null)?.reproductionId;
+  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : undefined;
 }
 
 function clipText(text: string, max: number, keepEnd = false): string {
