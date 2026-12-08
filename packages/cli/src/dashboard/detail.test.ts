@@ -9,6 +9,7 @@ import {
   prDraft,
   wrap,
   wrapLines,
+  reproductionVerdictText,
 } from './detail.js';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
@@ -275,6 +276,15 @@ describe('detail pane', () => {
       NOW,
     );
     expect(notConfirmed).toContainEqual({ text: 'not confirmed: the command passed', tone: 'warn' });
+    // Regression: a newer plan or refinement makes the reproduction stale, and b is offered again.
+    const refined = { ...plan, id: 99, stage: 'refine' };
+    const stale = { ...base, analyses: [refined, repro()] };
+    expect(detailLines(stale, NOW).map((l) => l.text)).toContain(
+      'Reproduction  ·  sonnet  ·  $0.12  ·  1h ago  ·  for an earlier plan',
+    );
+    expect(nextSteps(stale)).toContain('b  reproduce again: the plan changed since the last reproduction');
+    expect(reproductionVerdictText(record)).toBe('Reproduced');
+    expect(reproductionVerdictText({ ...record, verdict: 'maybe' })).toBeNull();
     // A record this version can't read is not shown, rather than shown wrong.
     expect(
       detailLines({ ...base, analyses: [plan, repro({ verdict: 'maybe' })] }, NOW).map((l) => l.text),

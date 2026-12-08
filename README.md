@@ -360,26 +360,26 @@ flowchart TB
 - **If the daemon stops,** the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
 - **Press `?`** at any time for the full list of keys.
 
-| Keys          | Action                                                    |
-| ------------- | --------------------------------------------------------- |
-| `↑ ↓` `j k`   | move; scroll the details                                  |
-| `← →` `h l`   | switch pane                                               |
-| `tab` `1` `2` | Issues / Pull requests                                    |
-| `enter` `esc` | open an item or expand a group; go back                   |
-| `t`           | triage (cheap model)                                      |
-| `p` `P`       | plan; plan with the deep model                            |
-| `r`           | refine the plan with your instructions                    |
-| `e` `a` `d`   | edit, review and post, or discard the draft               |
-| `b`           | reproduce the bug before fixing it (asks first)           |
-| `i` `v` `o`   | implement in a local worktree, view the diff, open the PR |
-| `T`           | run the repo's tests and lint again (no Claude, free)     |
-| `w`           | review the changes, read-only (free if already reviewed)  |
-| `C`           | show all comments, or fewer                               |
-| `g`           | open on GitHub                                            |
-| `s` `x` `D`   | star, ignore, mark done                                   |
-| `n` `R`       | watch a repo, remove the selected repo                    |
-| `space` `u`   | pause or resume the repo, poll it now                     |
-| `c` `?` `q`   | spend and budget, help, quit                              |
+| Keys          | Action                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `↑ ↓` `j k`   | move; scroll the details                                                                                     |
+| `← →` `h l`   | switch pane                                                                                                  |
+| `tab` `1` `2` | Issues / Pull requests                                                                                       |
+| `enter` `esc` | open an item or expand a group; go back                                                                      |
+| `t`           | triage (cheap model)                                                                                         |
+| `p` `P`       | plan; plan with the deep model                                                                               |
+| `r`           | refine the plan with your instructions                                                                       |
+| `e` `a` `d`   | edit, review and post, or discard the draft                                                                  |
+| `b`           | reproduce the bug before fixing it (asks first; `F` in the dialog runs Claude again even if nothing changed) |
+| `i` `v` `o`   | implement in a local worktree, view the diff, open the PR                                                    |
+| `T`           | run the repo's tests and lint again (no Claude, free)                                                        |
+| `w`           | review the changes, read-only (free if already reviewed)                                                     |
+| `C`           | show all comments, or fewer                                                                                  |
+| `g`           | open on GitHub                                                                                               |
+| `s` `x` `D`   | star, ignore, mark done                                                                                      |
+| `n` `R`       | watch a repo, remove the selected repo                                                                       |
+| `space` `u`   | pause or resume the repo, poll it now                                                                        |
+| `c` `?` `q`   | spend and budget, help, quit                                                                                 |
 
 ## Using the CLI
 

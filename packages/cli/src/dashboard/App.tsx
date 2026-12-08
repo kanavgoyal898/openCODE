@@ -23,6 +23,7 @@ import {
   postableDraft,
   prDraft,
   reproductionOf,
+  reproductionVerdictText,
   workable,
   wrapLines,
   type Line,
@@ -510,7 +511,7 @@ export function Dashboard(props: DashboardProps) {
     return undefined;
   };
 
-  const runConfirm = (c: Confirm, variant?: 'draft') => {
+  const runConfirm = (c: Confirm, variant?: 'draft' | 'force') => {
     dispatch({ type: 'mode', mode: { type: 'normal' } });
     switch (c.type) {
       case 'post':
@@ -560,17 +561,14 @@ export function Dashboard(props: DashboardProps) {
         });
       case 'reproduce':
         return act(`Reproducing ${c.ref} (this can take a few minutes)`, async (conn) => {
-          const r = await conn.call<{ record: { verdict: string }; cached: boolean; costUsd: number }>(
-            'reproduce.run',
-            { itemId: c.itemId, force: c.again },
-          );
-          const verdict =
-            r.record.verdict === 'confirmed'
-              ? 'Reproduced'
-              : r.record.verdict === 'unconfirmed'
-                ? 'Not confirmed'
-                : 'Could not reproduce';
-          return `${verdict} (${cost(r)}). See the detail pane.`;
+          const r = await conn.call<{ record: unknown; cached: boolean; costUsd: number }>('reproduce.run', {
+            itemId: c.itemId,
+            force: variant === 'force',
+          });
+          const verdict = reproductionVerdictText(r.record);
+          return verdict
+            ? `${verdict} (${cost(r)}). See the detail pane.`
+            : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
         });
       case 'runChecks':
         return act('Running the checks', async (conn) => {
@@ -986,6 +984,8 @@ export function Dashboard(props: DashboardProps) {
       const seenAll = ui.dialogScroll >= maxConfirmScroll;
       if (input === 'y' && seenAll) return void runConfirm(m.confirm);
       if (input === 'D' && seenAll && m.confirm.type === 'openPr') return void runConfirm(m.confirm, 'draft');
+      if (input === 'F' && seenAll && m.confirm.type === 'reproduce' && m.confirm.again)
+        return void runConfirm(m.confirm, 'force');
       if (input === 'n' || key.escape || input === 'q')
         return dispatch({ type: 'mode', mode: { type: 'normal' } });
       return;
@@ -1340,10 +1340,15 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           "openCODE then runs Claude's command again itself: it counts as reproduced only if it fails with the error Claude named.",
           'The worktree is removed afterwards; the test is kept with the result. Capped at budget.perRunUsd.',
           ...(c.again
-            ? ['', 'This runs Claude again, even if nothing changed since the last reproduction.']
+            ? [
+                '',
+                'If the plan and code are unchanged since the last reproduction, y shows that result for free; F runs Claude again anyway.',
+              ]
             : []),
         ],
-        keys: 'y  reproduce      n  cancel',
+        keys: c.again
+          ? 'y  reproduce      F  run Claude again      n  cancel'
+          : 'y  reproduce      n  cancel',
       };
     case 'runChecks':
       return {

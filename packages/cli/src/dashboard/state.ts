@@ -28,7 +28,7 @@ export type Confirm =
       fixRounds: number;
     }
   | { type: 'runChecks'; itemId: number; ref: string; checks: string[]; checksHash: string }
-  /** `again`: a reproduction exists, so this one runs with `force` (a cache hit would answer). */
+  /** `again`: a reproduction exists. `y` still lets the cache answer; `F` forces a new run. */
   | { type: 'reproduce'; itemId: number; ref: string; repo: string; again: boolean }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string };

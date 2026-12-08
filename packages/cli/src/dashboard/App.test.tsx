@@ -287,8 +287,21 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor(/Reproduced \(\$0\.05\)/);
     const s = await ui.waitFor('reproduced: the command fails with the reported'); // wraps
     expect(s).toContain('sh repro.sh  (exit 1)'); // openCODE really ran it
+    const reproRuns = () =>
+      daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Reproduce the problem')).length;
+    expect(reproRuns()).toBe(1);
+    // Regression: again with nothing changed, y lets the cache answer for free…
     await ui.press('b');
-    await ui.waitFor('Reproduce again octo/repo#1 before fixing it?'); // runs with force
+    await ui.waitFor('F  run Claude again');
+    await ui.press('y');
+    await ui.waitFor(/Reproduced \(from cache, \$0\)/);
+    expect(reproRuns()).toBe(1);
+    // …and only F forces a new run.
+    await ui.press('b');
+    await ui.waitFor('Reproduce again octo/repo#1 before fixing it?');
+    await ui.press('F');
+    await ui.waitFor(/Reproduced \(\$0\.05\)/);
+    expect(reproRuns()).toBe(2);
     ui.app.unmount();
   });
 
