@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { render } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
-import { posted, startFakeDaemon, type FakeDaemon } from '../testing/fake-daemon.js';
+import { issues, posted, startFakeDaemon, type FakeDaemon } from '../testing/fake-daemon.js';
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -161,6 +161,25 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('g');
     await vi.waitFor(() => expect(ui.openUrl).toHaveBeenCalledWith('https://github.com/octo/repo/issues/3'));
     ui.app.unmount();
+  });
+
+  it("shows an item's description (escapes made visible) and when the repo was polled", async () => {
+    const docs = issues.find((i) => i.number === 2)!;
+    docs.body = '## Where\n\nThe **README** says \x1b[31mteh\x1b[0m.';
+    try {
+      await addRepo();
+      const ui = mount();
+      const s0 = await ui.waitFor('▸ Backlog (2)');
+      expect(s0).toMatch(/octo\/repo {2}· {2}polled (just now|\d+m ago)/);
+      await ui.press(KEY.down, KEY.enter, KEY.down);
+      const s = await ui.waitFor('Description');
+      expect(s).toContain('Where');
+      expect(s).toContain('The README says');
+      expect(s).toContain('\\u{1b}[31mteh'); // shown, not interpreted
+      ui.app.unmount();
+    } finally {
+      delete docs.body;
+    }
   });
 
   it('plans, then posts the draft only after showing it and getting y', async () => {

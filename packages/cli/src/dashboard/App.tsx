@@ -34,7 +34,8 @@ import {
   KINDS,
   matchesFilter,
   parseFilter,
-  shortAge,
+  repoMeta,
+  rowRight,
   type GroupKey,
   type Row,
   type TriageSummary,
@@ -137,6 +138,14 @@ export function Dashboard(props: DashboardProps) {
     (text: string, tone: 'info' | 'success' | 'error' = 'info') => dispatch({ type: 'toast', text, tone }),
     [],
   );
+
+  // Relative times ("queued 3m ago", "polled 2m ago") redraw once a minute even when nothing changes.
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 60_000);
+    t.unref?.();
+    return () => clearInterval(t);
+  }, []);
 
   // ------------------------------------------------------------ connection
 
@@ -363,7 +372,7 @@ export function Dashboard(props: DashboardProps) {
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
-        ? wrapLines(detailLines(detail), detailCols)
+        ? wrapLines(detailLines(detail, Math.max(clock, Date.now())), detailCols)
         : wrapLines(
             [
               {
@@ -373,7 +382,7 @@ export function Dashboard(props: DashboardProps) {
             ],
             detailCols,
           ),
-    [detail, selectedId, selected, detailCols],
+    [detail, selectedId, selected, detailCols, clock],
   );
   const viewLines: Line[] = useMemo(
     () =>
@@ -1020,7 +1029,11 @@ export function Dashboard(props: DashboardProps) {
     );
     const itemPane = (
       <Pane
-        title={repo ? `${repo.owner}/${repo.name}` : 'Items'}
+        title={
+          repo
+            ? [`${repo.owner}/${repo.name}`, ...repoMeta(repo, Math.max(clock, Date.now()))].join('  ·  ')
+            : 'Items'
+        }
         width={itemsWidth}
         height={bodyHeight}
         focused={ui.pane === 'items'}
@@ -1156,12 +1169,7 @@ function RowView(props: {
   const i = row.item;
   const irrelevant = props.triage?.relevant === false;
   const unseen = isUnseen(i);
-  // Labels get at most a third of the row, so titles stay readable.
-  const room = Math.max(8, Math.floor(props.width / 3));
-  const labels = i.labels.map(line1).join(', ');
-  const right = [labels.length > room ? `${labels.slice(0, room - 1)}…` : labels, shortAge(i.ghUpdatedAt)]
-    .filter(Boolean)
-    .join('  ');
+  const right = rowRight(i, props.triage, i.labels.map(line1), props.width);
   return (
     <Box width={props.width}>
       <Text color="yellow">{unseen ? '●' : ' '}</Text>

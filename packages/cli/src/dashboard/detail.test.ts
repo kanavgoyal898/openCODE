@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Detail } from './data.js';
-import { detailLines, nextSteps, postableDraft, prDraft, wrap, wrapLines } from './detail.js';
+import {
+  descriptionPreview,
+  detailLines,
+  nextSteps,
+  postableDraft,
+  prDraft,
+  wrap,
+  wrapLines,
+} from './detail.js';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 const base: Detail = {
@@ -57,7 +65,15 @@ describe('detail pane', () => {
       analyses: [plan, triage],
       drafts: [
         { id: 7, itemId: 1, type: 'comment', body: 'I can take this.', status: 'draft' },
-        { id: 6, itemId: 1, type: 'comment', body: 'old', status: 'posted' },
+        {
+          id: 6,
+          itemId: 1,
+          type: 'comment',
+          body: 'old',
+          status: 'posted',
+          postedAt: '2026-12-04T12:00:00Z',
+          githubUrl: 'https://github.com/octo/repo/issues/12#issuecomment-1',
+        },
       ],
       notes: [{ id: 1, body: 'Ask about Windows' }],
     };
@@ -71,13 +87,69 @@ describe('detail pane', () => {
     expect(text).toContain('  if (!cfg) return;');
     expect(text).toContain('Comment draft #7  ·  only on your machine');
     expect(text).toContain('I can take this.');
-    expect(text).toContain('1 earlier draft posted or discarded');
+    expect(text).toContain('History');
+    expect(text).toContain('Comment posted 1d ago  ·  https://github.com/octo/repo/issues/12#issuecomment-1');
+    expect(text).toContain('Saved analyses cost $0.08'); // $0.08 plan + $0.001 triage
+    expect(text).not.toContain('Description'); // no body
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
       'a  review and post the draft    e  edit it    d  discard it',
       'i  implement the plan in a local worktree',
       'r  refine the plan',
     ]);
+  });
+
+  it('shows the description, cut when long, and more context in the header', () => {
+    const d: Detail = {
+      ...base,
+      item: {
+        ...base.item,
+        kind: 'pr',
+        isDraft: true,
+        commentsCount: 3,
+        headSha: 'abcdef1234567',
+        queuedAt: '2026-12-05T11:57:00Z',
+        body: '## Steps\n\n**Run** it.\n\n\n\nevil\x1b[2J\rtext',
+      },
+      drafts: [{ id: 4, itemId: 1, type: 'review', body: 'x', status: 'discarded' }],
+    };
+    const lines = detailLines(d, NOW);
+    const text = lines.map((l) => l.text);
+    expect(text[1]).toBe(
+      'octo/repo#12  ·  pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
+    );
+    expect(lines).toContainEqual({ text: 'Queued for analysis  ·  3m ago', tone: 'warn' });
+    expect(text.some((t) => t.startsWith('Saved analyses cost'))).toBe(false);
+    const at = text.indexOf('Description');
+    expect(text.slice(at + 1, at + 4)).toEqual(['Steps', '', 'Run it.']);
+    expect(text[at + 4]).toBe(''); // runs of blank lines collapse to one
+    expect(text.some((t) => t.includes('\x1b') || t.includes('\r'))).toBe(false);
+    expect(text).toContain('Review draft discarded');
+
+    // Regression: the cap counts characters too, so one long paragraph can't fill the pane.
+    const para = descriptionPreview('word '.repeat(1000));
+    expect(para.cut).toBe(true);
+    expect(para.lines).toHaveLength(1);
+    expect(para.lines[0]!.text.length).toBeLessThanOrEqual(801);
+    expect(para.lines[0]!.text.endsWith('…')).toBe(true);
+    // Regression: template instructions in HTML comments (even unterminated) aren't shown.
+    const tpl = descriptionPreview(
+      '<!-- Please describe\nthe bug -->\n\nIt crashes.\n<!-- unterminated\nhidden',
+    );
+    expect(tpl).toEqual({ lines: [{ text: 'It crashes.' }], cut: false });
+    expect(descriptionPreview('<!-- only a template -->').lines).toEqual([]);
+    // Never cut inside a surrogate pair.
+    const emoji = descriptionPreview('😀'.repeat(900)).lines[0]!.text;
+    expect(emoji).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+
+    const long = detailLines(
+      { ...base, item: { ...base.item, body: Array.from({ length: 20 }, (_, i) => `l${i}`).join('\n') } },
+      NOW,
+    );
+    const lt = long.map((l) => l.text);
+    expect(lt).toContain('l11');
+    expect(lt).not.toContain('l12');
+    expect(lt).toContain('… (g opens the full description on GitHub)');
   });
 
   it('makes control characters in untrusted text visible', () => {

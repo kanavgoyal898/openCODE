@@ -25,6 +25,13 @@ export interface WireItem {
   labels: string[];
   /** Last activity on GitHub. */
   ghUpdatedAt?: string | null;
+  // Sent by every daemon (full rows); optional so test fixtures and older shapes still fit.
+  body?: string;
+  commentsCount?: number;
+  isDraft?: boolean;
+  headSha?: string | null;
+  /** Set while the item waits in the daemon's analysis queue. */
+  queuedAt?: string | null;
 }
 
 /** Latest triage result for an item (`items.triage`). */
@@ -230,4 +237,53 @@ export function matchesFilter(item: WireItem, triage: TriageSummary | undefined,
     f.numbers.every((n) => item.number === n) &&
     f.text.every((t) => haystack.includes(t))
   );
+}
+
+// ---------------------------------------------------------------- row and pane context
+
+/** Statuses that say nothing beyond the item's place in the list, so rows don't repeat them. */
+const QUIET_STATUSES = new Set(['new', 'backlog']);
+
+/**
+ * Short tags for an item row, so its state is readable without relying on color: the status
+ * (past `new`), the triaged difficulty, and the comment count. Untrusted text is the caller's
+ * to clean; these come from fixed enums, the triage schema and a number.
+ */
+export function rowMeta(item: WireItem, triage: TriageSummary | undefined): string[] {
+  const tags: string[] = [];
+  if (!QUIET_STATUSES.has(item.status)) tags.push(item.status);
+  if (triage?.difficulty) tags.push(triage.difficulty.toLowerCase());
+  if (item.commentsCount) tags.push(`${item.commentsCount}c`);
+  return tags;
+}
+
+/**
+ * The right-hand side of an item row: tags, then labels, then age. Tags and labels share at most
+ * a third of the row (`width`), so the title stays readable even in a narrow pane. `labels` must
+ * already be cleaned for the terminal.
+ */
+export function rowRight(
+  item: WireItem,
+  triage: TriageSummary | undefined,
+  labels: string[],
+  width: number,
+  now = Date.now(),
+): string {
+  const room = Math.max(8, Math.floor(width / 3));
+  const fit = (text: string, n: number) =>
+    text.length > n ? (n > 1 ? `${text.slice(0, n - 1)}…` : '') : text;
+  const tags = fit(rowMeta(item, triage).join(' '), room);
+  return [tags, fit(labels.join(', '), room - tags.length - (tags ? 2 : 0)), shortAge(item.ghUpdatedAt, now)]
+    .filter(Boolean)
+    .join('  ');
+}
+
+/** The item pane's title context for a repo: when it was last polled, and lazy/paused. */
+export function repoMeta(repo: WireRepo, now = Date.now()): string[] {
+  const out: string[] = [];
+  const age = shortAge(repo.lastPolledAt, now);
+  out.push(!age ? 'not polled yet' : age === 'now' ? 'polled just now' : `polled ${age} ago`);
+  if (repo.settings.lazy) out.push('lazy');
+  if (repo.settings.paused) out.push('paused');
+  return out;
 }

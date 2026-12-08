@@ -52,6 +52,9 @@ export interface WireDraft {
   body: string;
   status: string;
   userEdited?: boolean;
+  githubUrl?: string | null;
+  postedAt?: string | null;
+  updatedAt?: string;
 }
 export interface WireNote {
   id: number;
