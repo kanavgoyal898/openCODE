@@ -181,7 +181,14 @@ describe('detail pane', () => {
     // Collapsed: the latest few, each cut; all: everything, in full.
     const many = Array.from({ length: 8 }, (_, i) => c({ key: `c${i}`, body: `c${i}\n${'x'.repeat(500)}` }));
     const few = commentLines({ state: 'ok', comments: many }, 57, NOW, false).map((l) => l.text);
-    expect(few[0]).toBe('… 3 earlier comments (C shows all)');
+    // Regression: comments GitHub has but weren't fetched count as earlier too.
+    expect(few[0]).toBe('… 52 earlier comments (C shows 3 more, g opens the rest on GitHub)');
+    expect(commentLines({ state: 'ok', comments: many }, 8, NOW, false)[0]!.text).toBe(
+      '… 3 earlier comments (C shows all)',
+    );
+    expect(commentLines({ state: 'ok', comments: many.slice(0, 2) }, 9, NOW, false)[0]!.text).toBe(
+      '… 7 earlier comments (g opens them on GitHub)',
+    );
     expect(few).not.toContain('  c2');
     expect(few).toContain('  c3');
     expect(few).toContain('  … (C shows all)');
@@ -213,7 +220,10 @@ describe('detail pane', () => {
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text).toContain('Spent $1.50 on this item');
     expect(text.some((t) => t.startsWith('Saved analyses'))).toBe(false);
-    expect(detailLines({ ...d, spentUsd: 0 }, NOW).some((l) => l.text.startsWith('Spent'))).toBe(false);
+    // Regression: an item imported without its cost events still shows what its analyses cost.
+    const imported = detailLines({ ...d, spentUsd: 0 }, NOW).map((l) => l.text);
+    expect(imported).toContain('Saved analyses cost $0.08');
+    expect(detailLines({ ...base, spentUsd: 0 }, NOW).some((l) => /^(Spent|Saved)/.test(l.text))).toBe(false);
   });
 
   it('makes control characters in untrusted text visible', () => {

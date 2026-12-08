@@ -151,10 +151,11 @@ export class DaemonService {
   private readonly log: (line: string) => void;
   /**
    * Item conversations fetched for clients, keyed by item, last GitHub activity and size. GitHub
-   * bumps an issue's `updated_at` when someone comments, so a new comment misses the cache.
-   * Holds the promise, so concurrent requests share one fetch. Memory only, never persisted.
+   * bumps an issue's `updated_at` when someone comments, so once the repo is polled a new comment
+   * misses the cache; entries also expire, for paused repos and edited comments. Holds the
+   * promise, so concurrent requests share one fetch. Memory only, never persisted.
    */
-  private readonly threads = new Map<string, Promise<ThreadComment[]>>();
+  private readonly threads = new Map<string, { thread: Promise<ThreadComment[]>; at: number }>();
 
   constructor(private readonly o: DaemonServiceOptions) {
     this.config = o.config;
@@ -524,18 +525,22 @@ export class DaemonService {
           const item = getItem(db, id);
           const repo = getRepo(db, item.repoId);
           const key = `${id}:${item.ghUpdatedAt?.getTime() ?? 0}:${max}`;
-          let thread = this.threads.get(key);
-          if (!thread) {
-            thread = fetchThread(this.o.request, repo.owner, repo.name, item.number, {
-              kind: item.kind,
-              maxComments: max,
-            });
-            // A failed fetch is not cached: the next request tries again.
-            thread.catch(() => this.threads.delete(key));
-            this.threads.set(key, thread);
-            while (this.threads.size > THREAD_CACHE_SIZE)
-              this.threads.delete(this.threads.keys().next().value!);
-          }
+          const hit = this.threads.get(key);
+          if (hit && Date.now() - hit.at < THREAD_CACHE_TTL_MS) return hit.thread;
+          const thread = fetchThread(this.o.request, repo.owner, repo.name, item.number, {
+            kind: item.kind,
+            maxComments: max,
+          });
+          const entry = { thread, at: Date.now() };
+          // A failed fetch is not cached: the next request tries again. Only remove this entry,
+          // never a newer fetch stored under the same key meanwhile.
+          thread.catch(() => {
+            if (this.threads.get(key) === entry) this.threads.delete(key);
+          });
+          this.threads.delete(key); // re-insert, so eviction order follows fetch time
+          this.threads.set(key, entry);
+          while (this.threads.size > THREAD_CACHE_SIZE)
+            this.threads.delete(this.threads.keys().next().value!);
           return thread;
         },
       ),
@@ -812,6 +817,8 @@ export class DaemonService {
 
 /** How many item conversations the daemon keeps in memory for clients. */
 const THREAD_CACHE_SIZE = 200;
+/** How long a fetched conversation is reused, even if the item looks unchanged. */
+const THREAD_CACHE_TTL_MS = 5 * 60_000;
 
 /** Recursive merge of plain objects (arrays and scalars replace). */
 function deepMerge(base: unknown, patch: unknown): unknown {

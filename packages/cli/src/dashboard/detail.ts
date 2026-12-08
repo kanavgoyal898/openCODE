@@ -147,10 +147,12 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   });
   if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
   if (item.queuedAt) L.push({ text: `Queued for analysis  ·  ${ago(item.queuedAt, now)}`, tone: 'warn' });
-  // The daemon's total counts every run; older daemons only let us add up the saved analyses.
-  if (d.spentUsd !== undefined) {
+  // The daemon's total counts every run. Older daemons only let us add up the saved analyses, and
+  // so do items imported without their cost events: never show less than the analyses cost.
+  const saved = itemSpend(d);
+  if (d.spentUsd !== undefined && d.spentUsd >= saved) {
     if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
-  } else if (itemSpend(d) > 0) L.push({ text: `Saved analyses cost ${usd(itemSpend(d))}`, tone: 'dim' });
+  } else if (saved > 0) L.push({ text: `Saved analyses cost ${usd(saved)}`, tone: 'dim' });
 
   const preview = descriptionPreview(item.body ?? '');
   if (preview.lines.length) {
@@ -160,7 +162,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   }
   if (view.thread) {
     const t = view.thread;
-    const count = t.state === 'ok' ? t.comments.length : item.commentsCount;
+    const count = Math.max(item.commentsCount ?? 0, t.state === 'ok' ? t.comments.length : 0);
     section('Comments', count ? String(count) : '');
     L.push(...commentLines(t, item.commentsCount ?? 0, now, view.allComments ?? false));
   }
@@ -360,8 +362,17 @@ export function commentLines(t: ThreadView, total: number, now: number, all: boo
   const out: Line[] = [];
   const shown = all ? comments : comments.slice(-COLLAPSED_COMMENTS);
   const hidden = comments.length - shown.length;
-  if (hidden)
-    out.push({ text: `… ${hidden} earlier comment${hidden === 1 ? '' : 's'} (C shows all)`, tone: 'dim' });
+  // GitHub may hold more than was fetched: count those as earlier too, and say where they are.
+  const older = Math.max(0, total - comments.length);
+  if (!all && hidden + older) {
+    const n = hidden + older;
+    const where = !older
+      ? 'C shows all'
+      : hidden
+        ? `C shows ${hidden} more, g opens the rest on GitHub`
+        : 'g opens them on GitHub';
+    out.push({ text: `… ${n} earlier comment${n === 1 ? '' : 's'} (${where})`, tone: 'dim' });
+  }
   // Issue comments are what GitHub counts; reviews come on top, so only say so when it's clear.
   if (all && total > comments.length)
     out.push({

@@ -39,6 +39,8 @@ export const issues: Record<string, unknown>[] = [
 export const posted: Record<string, unknown>[] = [];
 /** Issue comments by issue number (tests set and clear them). */
 export const threadComments: Record<number, Record<string, unknown>[]> = {};
+/** Delay before the comments of an issue come back (tests set and clear them). */
+export const threadDelayMs: Record<number, number> = {};
 const request: RequestFn = async (route, params) => {
   if (route === 'GET /user') return { status: 200, headers: {}, data: { login: 'me' } };
   if (route === 'POST /repos/{owner}/{repo}/forks') {
@@ -78,6 +80,8 @@ const request: RequestFn = async (route, params) => {
     };
   }
   if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/comments') {
+    const delay = threadDelayMs[params.issue_number as number];
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     return { status: 200, headers: {}, data: threadComments[params.issue_number as number] ?? [] };
   }
   if (route.endsWith('/comments') || route.endsWith('/reviews'))

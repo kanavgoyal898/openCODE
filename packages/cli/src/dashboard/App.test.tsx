@@ -2,7 +2,14 @@ import { EventEmitter } from 'node:events';
 import { render } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
-import { issues, posted, startFakeDaemon, threadComments, type FakeDaemon } from '../testing/fake-daemon.js';
+import {
+  issues,
+  posted,
+  startFakeDaemon,
+  threadComments,
+  threadDelayMs,
+  type FakeDaemon,
+} from '../testing/fake-daemon.js';
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -224,6 +231,37 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       ui.app.unmount();
     } finally {
       delete threadComments[2];
+    }
+  });
+
+  it('never shows a late reply for an item the cursor has left', async () => {
+    const comment = (id: number, body: string) => ({
+      id,
+      body,
+      created_at: '2026-01-05T00:00:00Z',
+      updated_at: '2026-01-05T00:00:00Z',
+      user: { login: 'bob', type: 'User' },
+    });
+    threadComments[1] = [comment(1, 'Slow thread')];
+    threadComments[2] = [comment(2, 'Fast thread')];
+    threadDelayMs[1] = 400;
+    try {
+      await addRepo();
+      const ui = mount();
+      await ui.waitFor('▸ Backlog (2)');
+      await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down); // #1: its slow fetch starts
+      await ui.waitFor('Loading comments…');
+      await new Promise((r) => setTimeout(r, 150)); // past the rest delay: #1's fetch is in flight
+      await ui.press(KEY.up); // #2, answered at once
+      await ui.waitFor('Fast thread');
+      await new Promise((r) => setTimeout(r, 600)); // #1's reply arrives meanwhile
+      expect(ui.screen()).toContain('Fast thread');
+      expect(ui.screen()).not.toContain('Loading comments…');
+      ui.app.unmount();
+    } finally {
+      delete threadComments[1];
+      delete threadComments[2];
+      delete threadDelayMs[1];
     }
   });
 

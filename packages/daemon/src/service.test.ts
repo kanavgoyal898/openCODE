@@ -551,6 +551,18 @@ describe('handlers', () => {
     await call('items.thread', { id: item.id });
     expect(fetches).toBe(4);
 
+    // Entries expire, so a paused repo (no polls, no updated_at change) still sees new comments.
+    const later = Date.now() + 5 * 60_000 + 1;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await call('items.thread', { id: item.id });
+      expect(fetches).toBe(5);
+      await call('items.thread', { id: item.id });
+      expect(fetches).toBe(5);
+    } finally {
+      clock.mockRestore();
+    }
+
     expect(() => call('items.thread', { id: 999 })).toThrow();
     expect(() => call('items.thread', { id: item.id, max: 500 })).toThrow();
 

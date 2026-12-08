@@ -370,21 +370,31 @@ export function Dashboard(props: DashboardProps) {
   useEffect(() => {
     if (!wantsThread || !conn || shownId === undefined) return;
     const id = shownId;
+    // Once the cursor moves on, a reply still in flight is dropped: it must not replace the
+    // comments of the item shown now.
+    let live = true;
     const t = setTimeout(() => {
       setThread((prev) => (prev?.itemId === id ? prev : { itemId: id, view: { state: 'loading' } }));
       loadThread(conn.call.bind(conn), id).then(
-        (comments) =>
-          setThread({ itemId: id, view: comments ? { state: 'ok', comments } : { state: 'unsupported' } }),
-        (err: unknown) =>
+        (comments) => {
+          if (live)
+            setThread({ itemId: id, view: comments ? { state: 'ok', comments } : { state: 'unsupported' } });
+        },
+        (err: unknown) => {
+          if (!live) return;
           // Keep comments already shown; a refresh that fails shouldn't blank them.
           setThread((prev) =>
             prev?.itemId === id && prev.view.state === 'ok'
               ? prev
               : { itemId: id, view: { state: 'error', message: describeError(err) } },
-          ),
+          );
+        },
       );
     }, props.threadAfterMs ?? 600);
-    return () => clearTimeout(t);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
   }, [conn, wantsThread, shownId, shownUpdatedAt, props.threadAfterMs]);
   const threadView = useMemo<ThreadView | undefined>(
     () => (wantsThread ? (thread?.itemId === shownId ? thread.view : { state: 'loading' }) : undefined),
