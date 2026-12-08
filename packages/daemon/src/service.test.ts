@@ -15,6 +15,7 @@ import {
   PlanOutputSchema,
   recordEvent,
   ProfileOutputSchema,
+  ReproduceOutputSchema,
   TriageOutputSchema,
   type DbHandle,
   type RequestFn,
@@ -175,7 +176,16 @@ beforeEach(() => {
       ? triage
       : o.schema === ProfileOutputSchema
         ? profile
-        : plan) as never,
+        : o.schema === ReproduceOutputSchema
+          ? {
+              reproduced: true,
+              command: 'echo "config is null"; exit 3',
+              failureSignal: 'config is null',
+              testFiles: [],
+              observed: 'fails',
+              notes: '',
+            }
+          : plan) as never,
     costUsd: 0.01,
     usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
     numTurns: 1,
@@ -572,6 +582,33 @@ describe('handlers', () => {
     recordEvent(h.db, { type: 'claude.run', repoId: repo.id, costUsd: 9 }); // another item's profile
     const got = (await call('items.get', { id: item.id })) as { spentUsd: number };
     expect(got.spentUsd).toBeCloseTo(0.75);
+  });
+
+  it('reproduces a planned issue on request, checking the command itself', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const item = listItems(h.db).find((i) => i.number === 1)!;
+    await expect(call('reproduce.run', { itemId: item.id })).rejects.toMatchObject({
+      name: 'ReproduceError',
+    });
+    await call('analyze.plan', { itemId: item.id });
+    events = [];
+    const r = (await call('reproduce.run', { itemId: item.id })) as {
+      record: { verdict: string; run: { exitCode: number } };
+      cached: boolean;
+    };
+    expect(r.record).toMatchObject({ verdict: 'confirmed', run: { exitCode: 3 } }); // really ran
+    expect(events).toContainEqual(['item.changed', { itemId: item.id, repoId: item.repoId }]);
+    expect(((await call('reproduce.run', { itemId: item.id })) as { cached: boolean }).cached).toBe(true);
+    expect(() => call('reproduce.run', { itemId: item.id, restart: true })).toThrow(); // strict params
+    // Regression: a forced or deep request at the same time is its own job, not the other's result.
+    const reproRuns = () => runner.mock.calls.filter(([o]) => o.schema === ReproduceOutputSchema).length;
+    const before = reproRuns();
+    await Promise.all([
+      call('reproduce.run', { itemId: item.id, force: true }),
+      call('reproduce.run', { itemId: item.id, tier: 'deep', force: true }),
+    ]);
+    expect(reproRuns()).toBe(before + 2);
   });
 
   it('maps errors over real RPC: invalid params, not found', async () => {

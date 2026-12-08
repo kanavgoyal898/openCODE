@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import {
+  ReproduceRecordSchema,
   TriageOutputSchema,
+  unconfirmedReason,
   type Analysis,
   type CheckCommand,
   type CheckResult,
@@ -245,6 +247,36 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const parsed = TriageOutputSchema.partial().safeParse(output);
     return parsed.success ? parsed.data : undefined;
   };
+  /** A stored reproduction, validated (older or foreign records are simply not shown). */
+  const reproOf = (output: unknown) => {
+    const parsed = ReproduceRecordSchema.safeParse(output);
+    return parsed.success ? parsed.data : undefined;
+  };
+  const verdictText = (r: NonNullable<ReturnType<typeof reproOf>>) =>
+    r.verdict === 'confirmed'
+      ? s.green('reproduced')
+      : r.verdict === 'unconfirmed'
+        ? s.yellow(`not confirmed: ${unconfirmedReason(r, r.run)}`)
+        : s.dim('could not reproduce');
+  /** The reproduction's verdict, command, real result and the end of its output. */
+  const reproLines = (r: NonNullable<ReturnType<typeof reproOf>>): string[] => {
+    const out = [`  ${line1(r.observed)}`];
+    if (r.command) {
+      const result = !r.run
+        ? 'not run'
+        : r.run.timedOut
+          ? 'timed out'
+          : r.run.exitCode === null
+            ? "couldn't run"
+            : `exit ${r.run.exitCode}`;
+      out.push(`  ${s.cyan(line1(r.command))} ${s.dim(`(${result})`)}`);
+    }
+    for (const f of r.testFiles) out.push(s.dim(`  + ${line1(f.path)}: ${line1(f.what)}`));
+    if (r.run?.outputTail.trim()) {
+      for (const l of clean(r.run.outputTail).trimEnd().split('\n').slice(-8)) out.push(s.dim(`    ${l}`));
+    }
+    return out;
+  };
   /** Same colours as the dashboard: yellow new, blue analysed, purple in progress, green done. */
   const statusColor = (st: string) =>
     st === 'new' || st === 'triaged'
@@ -348,6 +380,16 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       lines.push(s.dim(`  No plan yet. Run \`opencode plan ${ref}\`.`));
     }
 
+    const reproduction = d.analyses.find((a) => a.stage === 'reproduce');
+    const repro = reproduction && reproOf(reproduction.output);
+    if (reproduction && repro) {
+      section(
+        'Reproduction',
+        [reproduction.model, usd(reproduction.costUsd), ago(reproduction.createdAt)].join(' · '),
+      );
+      lines.push(`  ${verdictText(repro)}`, ...reproLines(repro));
+    }
+
     if (impl) {
       const tests = impl.checks?.length
         ? checksSummary(impl.checks)
@@ -390,6 +432,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       // Same preconditions as the implement pipeline, so Next never suggests a command that fails.
       const workable =
         item.kind === 'issue' && item.state === 'open' && item.status !== 'done' && item.status !== 'ignored';
+      if (!repro && !impl && workable && plan.outputMd?.trim()) next.push(`opencode reproduce ${ref}`);
       if (!impl && workable && plan.outputMd?.trim()) next.push(`opencode implement ${ref}`);
       if (impl?.commitSha && workable) next.push(`opencode pr ${ref}`);
       if (impl) next.push(`opencode changes ${ref}`);
@@ -986,6 +1029,59 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       // A failed check exits non-zero, so scripts can rely on `opencode check`.
       const failed = res.checks.filter((c) => c.exitCode !== 0).length;
       if (failed) throw new UsageError(`${failed} of ${res.checks.length} checks failed.`);
+    });
+  program
+    .command('reproduce <item>')
+    .alias('repro')
+    .description(
+      'confirm a bug before fixing it: Claude writes and runs a failing test in a throwaway worktree',
+    )
+    .option('--deep', 'use the deep model tier (costs more)')
+    .option('--force', 'run again even if this plan was already reproduced against the same code')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (ref: string, o: { deep?: boolean; force?: boolean; yes?: boolean }) => {
+      const { item, ref: r } = await itemByRef(ref);
+      // Refuse before asking to run anything (the daemon checks again).
+      const label = `${r.owner}/${r.name}#${item.number}`;
+      if (item.kind !== 'issue')
+        throw new UsageError(`${label} is a pull request; only issues can be reproduced.`);
+      if (item.state !== 'open') throw new UsageError(`${label} is ${item.state}; nothing to reproduce.`);
+      if (item.status === 'done' || item.status === 'ignored') {
+        throw new UsageError(`${label} is marked ${item.status}; change its status first to reproduce it.`);
+      }
+      const { analyses } = await rpc<{ analyses: WAnalysis[] }>('items.get', { id: item.id });
+      if (!analyses.some((a) => (a.stage === 'plan' || a.stage === 'refine') && a.outputMd?.trim())) {
+        throw new UsageError(`${label} has no plan yet. Plan it first: \`opencode plan ${ref}\`.`);
+      }
+      out(
+        s.dim(
+          'Claude gets the approved plan (not the issue text), writes a failing test, and runs it. ' +
+            'openCODE then runs its command again to check. The worktree is removed afterwards; the test is kept as a diff.',
+        ),
+      );
+      await confirm(
+        `Let Claude write files and run commands (including ${r.owner}/${r.name}'s own build and test scripts) ` +
+          `in a throwaway worktree on your machine? Nothing is pushed or posted.`,
+        o.yes,
+        'reproduce',
+      );
+      running(o.deep ? 'Reproducing with the deep model' : 'Reproducing');
+      const res = await rpc<{ analysis: WAnalysis; record: unknown; cached: boolean; costUsd: number }>(
+        'reproduce.run',
+        { itemId: item.id, tier: o.deep ? 'deep' : 'plan', force: o.force ?? false },
+      );
+      const repro = reproOf(res.record);
+      if (!repro) throw new UsageError('The daemon returned a reproduction this version cannot read.');
+      out(verdictText(repro));
+      for (const l of reproLines(repro)) out(l);
+      out('');
+      out(
+        s.dim(
+          res.cached
+            ? 'From cache: $0 (this plan was already tried against the same code; --force runs it again)'
+            : `Claude cost: ${usd(res.costUsd)}`,
+        ),
+      );
     });
   program
     .command('implement <item>')

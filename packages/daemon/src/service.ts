@@ -58,6 +58,7 @@ import {
   updateDraftBody,
   postDraft,
   implementItem,
+  reproduceItem,
   currentImplementation,
   recheckImplementation,
   reviewImplementation,
@@ -624,6 +625,26 @@ export class DaemonService {
             const { repoId } = getItem(db, itemId);
             try {
               return await implementItem(this.analysisDeps, itemId, { tier, restart, checksHash });
+            } finally {
+              this.emitter.notify('item.changed', { itemId, repoId });
+            }
+          }),
+      ),
+      /** Approved: Claude writes and runs a failing test in a throwaway worktree (ADR 0007). */
+      'reproduce.run': h(
+        z
+          .object({
+            itemId: Id,
+            tier: z.enum(['plan', 'deep']).default('plan'),
+            force: z.boolean().default(false),
+          })
+          .strict(),
+        ({ itemId, tier, force }) =>
+          // Tier and force are part of the key: a request never gets another request's result.
+          this.analysisJob(`reproduce-${tier}${force ? '-force' : ''}`, itemId, 'user', async () => {
+            const { repoId } = getItem(db, itemId);
+            try {
+              return await reproduceItem(this.analysisDeps, itemId, { tier, force });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId });
             }

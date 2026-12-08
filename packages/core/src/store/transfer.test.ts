@@ -193,6 +193,13 @@ describe('export/import', () => {
     expect(listRepos(dst.db)).toEqual([]);
   });
 
+  it('imports a version-2 file from before reproductions', () => {
+    seed(src.db);
+    const v2 = { ...(viaJson(exportDb(src.db)) as Record<string, unknown>), version: 2 };
+    importDb(dst.db, v2);
+    expect(listRepos(dst.db)).toHaveLength(1);
+  });
+
   it('rejects duplicates and cross-links in hand-edited files before writing anything', () => {
     seed(src.db);
     seed(src.db, 'x', 'y');

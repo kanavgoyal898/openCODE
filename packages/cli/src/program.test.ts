@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
 import { runCli, type CliOptions } from './program.js';
+import { stripAnsi } from './format.js';
 import { posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
@@ -85,7 +86,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(show.out).toContain('My own words');
     expect(show.out).toMatch(/Plan {2}.*sonnet · \$0\.05/);
     expect(show.out).toMatch(
-      /Next\n {2}opencode draft post octo\/repo#1\n {2}opencode implement octo\/repo#1/,
+      /Next\n {2}opencode draft post octo\/repo#1\n {2}opencode reproduce octo\/repo#1\n {2}opencode implement octo\/repo#1/,
     );
 
     expect((await cli('history octo/repo#1')).out).toMatch(/plan\s+sonnet\s+\$0\.05/);
@@ -209,6 +210,27 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('draft rm octo/repo#1 --pr')).err).toContain('--yes');
     expect((await cli('draft rm octo/repo#1 --pr --yes')).out).toContain('Deleted');
     expect((await cli('draft show octo/repo#1 --pr')).err).toMatch(/no PR description draft/);
+  });
+
+  it('reproduces only after confirmation, shows the real result, and reuses it', async () => {
+    await cli('add octo/repo');
+    await settle();
+    expect((await cli('reproduce octo/repo#1 --yes')).err).toMatch(/no plan yet/i);
+    await cli('plan octo/repo#1');
+    expect((await cli('reproduce octo/repo#1')).err).toContain('--yes'); // not a TTY
+    const r = await cli('reproduce octo/repo#1', { isTTY: true, confirm: async () => true });
+    r.out = stripAnsi(r.out);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('reproduced');
+    expect(r.out).toMatch(/sh repro\.sh \(exit 1\)/); // openCODE ran it again itself
+    expect(r.out).toContain('config is null'); // the end of its real output
+    expect(r.out).toMatch(/Claude cost: \$0\.05/);
+    expect((await cli('repro octo/repo#1 --yes')).out).toMatch(/From cache: \$0/);
+    const show = (await cli('show octo/repo#1')).out;
+    expect(show).toMatch(/Reproduction {2}.*sonnet/);
+    expect(show).not.toContain('opencode reproduce'); // already done
+    // Refused before asking anything: no confirmation is needed to learn it can't run.
+    expect((await cli('reproduce octo/repo#3')).err).toMatch(/pull request/);
   });
 
   it('implements only after confirmation, then shows, diffs and discards the change', async () => {

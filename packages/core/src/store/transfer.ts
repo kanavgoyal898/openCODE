@@ -30,7 +30,7 @@ import { findRepo, RepoSettingsSchema } from './repos.js';
  * fresh ids and remaps every reference.
  */
 export const EXPORT_FORMAT = 'opencode-db';
-export const EXPORT_VERSION = 2;
+export const EXPORT_VERSION = 3;
 
 /** Rows reject unknown keys, so a misspelled column in a hand-edited backup is an error, not data loss. */
 const row = z.strictObject;
@@ -212,6 +212,8 @@ export interface ImportSummary {
 /**
  * Upgrade older export versions to the current shape, one version at a time.
  * - 1 → 2: profiles gained `commands` (the check commands the profile found); older ones have none.
+ * - 2 → 3: analyses may have the stage `reproduce`; older files have none, so nothing changes. The
+ *   bump makes an older openCODE refuse a newer file with a clear message instead of a schema error.
  */
 function upgrade(data: unknown): unknown {
   const file = data as { version: number; profiles?: unknown };
@@ -221,6 +223,7 @@ function upgrade(data: unknown): unknown {
       : file.profiles;
     return upgrade({ ...file, version: 2, profiles });
   }
+  if (file.version === 2) return upgrade({ ...file, version: 3 });
   return data;
 }
 
