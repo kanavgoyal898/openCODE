@@ -22,6 +22,8 @@ import {
   line1,
   postableDraft,
   prDraft,
+  reproductionOf,
+  reproductionVerdictText,
   workable,
   wrapLines,
   type Line,
@@ -108,6 +110,7 @@ export const HELP: [string, string][] = [
   ['e', 'edit the draft in $EDITOR'],
   ['a', 'review and post the draft (asks first)'],
   ['d', 'discard the draft'],
+  ['b', 'reproduce the bug: Claude writes and runs a failing test (asks first)'],
   ['i', 'implement the plan in a local worktree (asks first)'],
   ['v', 'view the implementation diff'],
   ['T', "run the repo's tests and lint again (free)"],
@@ -508,7 +511,7 @@ export function Dashboard(props: DashboardProps) {
     return undefined;
   };
 
-  const runConfirm = (c: Confirm, variant?: 'draft') => {
+  const runConfirm = (c: Confirm, variant?: 'draft' | 'force') => {
     dispatch({ type: 'mode', mode: { type: 'normal' } });
     switch (c.type) {
       case 'post':
@@ -555,6 +558,17 @@ export function Dashboard(props: DashboardProps) {
           return r.output.commitSha
             ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
             : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`;
+        });
+      case 'reproduce':
+        return act(`Reproducing ${c.ref} (this can take a few minutes)`, async (conn) => {
+          const r = await conn.call<{ record: unknown; cached: boolean; costUsd: number }>('reproduce.run', {
+            itemId: c.itemId,
+            force: variant === 'force',
+          });
+          const verdict = reproductionVerdictText(r.record);
+          return verdict
+            ? `${verdict} (${cost(r)}). See the detail pane.`
+            : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
         });
       case 'runChecks':
         return act('Running the checks', async (conn) => {
@@ -829,6 +843,27 @@ export function Dashboard(props: DashboardProps) {
         });
       });
     }
+    if (input === 'b') {
+      const d = needDetail();
+      if (!d) return;
+      if (!workable(d)) return toast('Only open issues can be reproduced.');
+      const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+      if (!plan?.outputMd?.trim())
+        return toast('Plan this issue first (p): the reproduction follows the plan.');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'reproduce',
+            itemId: d.item.id,
+            ref: itemRef(d.item),
+            repo: `${d.repo.owner}/${d.repo.name}`,
+            again: Boolean(reproductionOf(d)),
+          },
+        },
+      });
+    }
     if (input === 'T') {
       const d = needDetail();
       if (!d) return;
@@ -949,6 +984,8 @@ export function Dashboard(props: DashboardProps) {
       const seenAll = ui.dialogScroll >= maxConfirmScroll;
       if (input === 'y' && seenAll) return void runConfirm(m.confirm);
       if (input === 'D' && seenAll && m.confirm.type === 'openPr') return void runConfirm(m.confirm, 'draft');
+      if (input === 'F' && seenAll && m.confirm.type === 'reproduce' && m.confirm.again)
+        return void runConfirm(m.confirm, 'force');
       if (input === 'n' || key.escape || input === 'q')
         return dispatch({ type: 'mode', mode: { type: 'normal' } });
       return;
@@ -1002,7 +1039,7 @@ export function Dashboard(props: DashboardProps) {
         {ui.pane === 'repos'
           ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
           : ui.pane === 'detail'
-            ? '↑↓ scroll  esc back  t triage  p plan  r refine  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
+            ? '↑↓ scroll  esc back  t triage  p plan  r refine  b reproduce  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
             : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
       </Text>
     </Box>
@@ -1293,6 +1330,25 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           ...(c.restart ? ['', 'The existing implementation on this branch is replaced.'] : []),
         ],
         keys: 'y  implement      n  cancel',
+      };
+    case 'reproduce':
+      return {
+        title: `${c.again ? 'Reproduce again' : 'Reproduce'} ${c.ref} before fixing it?`,
+        lines: [
+          `Claude gets the approved plan (not the issue text), writes the smallest failing test it can, and runs it, in a throwaway worktree on your machine. That runs ${c.repo}'s own code. Nothing is fixed, pushed or posted.`,
+          '',
+          "openCODE then runs Claude's command again itself: it counts as reproduced only if it fails with the error Claude named.",
+          'The worktree is removed afterwards; the test is kept with the result. Capped at budget.perRunUsd.',
+          ...(c.again
+            ? [
+                '',
+                'If the plan and code are unchanged since the last reproduction, y shows that result for free; F runs Claude again anyway.',
+              ]
+            : []),
+        ],
+        keys: c.again
+          ? 'y  reproduce      F  run Claude again      n  cancel'
+          : 'y  reproduce      n  cancel',
       };
     case 'runChecks':
       return {

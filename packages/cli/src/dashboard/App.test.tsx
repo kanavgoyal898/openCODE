@@ -265,6 +265,46 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     }
   });
 
+  it('reproduces a planned issue with b, only after y', async () => {
+    await addRepo();
+    const ui = mount({ rows: 60 });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    await ui.press('b');
+    await ui.waitFor('Plan this issue first (p)');
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    await ui.waitFor('b  reproduce the bug first'); // the detail pane has the plan now
+    await ui.press('b');
+    await ui.waitFor('Reproduce octo/repo#1 before fixing it?');
+    await ui.press('n'); // cancelled: nothing runs
+    await ui.waitFor('tab issues/PRs');
+    expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Reproduce the problem'))).toBe(false);
+    await ui.press('b');
+    await ui.waitFor('Reproduce octo/repo#1 before fixing it?');
+    await ui.press('y');
+    await ui.waitFor(/Reproduced \(\$0\.05\)/);
+    const s = await ui.waitFor('reproduced: the command fails with the reported'); // wraps
+    expect(s).toContain('sh repro.sh  (exit 1)'); // openCODE really ran it
+    const reproRuns = () =>
+      daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Reproduce the problem')).length;
+    expect(reproRuns()).toBe(1);
+    // Regression: again with nothing changed, y lets the cache answer for free…
+    await ui.press('b');
+    await ui.waitFor('F  run Claude again');
+    await ui.press('y');
+    await ui.waitFor(/Reproduced \(from cache, \$0\)/);
+    expect(reproRuns()).toBe(1);
+    // …and only F forces a new run.
+    await ui.press('b');
+    await ui.waitFor('Reproduce again octo/repo#1 before fixing it?');
+    await ui.press('F');
+    await ui.waitFor(/Reproduced \(\$0\.05\)/);
+    expect(reproRuns()).toBe(2);
+    ui.app.unmount();
+  });
+
   it('plans, then posts the draft only after showing it and getting y', async () => {
     await addRepo();
     const ui = mount();
