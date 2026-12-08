@@ -29,6 +29,7 @@ import {
   implementationDiff,
   implementItem,
   ImplementError,
+  implementationChecks,
   recheckImplementation,
 } from './implement.js';
 import type { CommandExecutor } from './checks.js';
@@ -192,11 +193,11 @@ describe('implementItem', () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
     deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
-    const reproduce = (verdict: string) =>
+    const reproduce = (over: Record<string, unknown> = {}) =>
       saveAnalysis(h.db, {
         itemId: item.id,
         stage: 'reproduce',
-        inputHash: `r-${verdict}`,
+        inputHash: `r${Math.random()}`,
         output: {
           reproduced: true,
           command: 'node repro.test.js',
@@ -204,43 +205,99 @@ describe('implementItem', () => {
           testFiles: [{ path: 'repro.test.js', what: 'run(null)' }],
           observed: 'crash',
           notes: '',
-          verdict,
+          verdict: 'confirmed',
           baseSha: 'abcdef1234567890abcdef1234567890abcdef12',
           run: { exitCode: 1, timedOut: false, outputTail: 'TypeError', durationMs: 1, signalSeen: true },
-          diff: '+++ b/repro.test.js\n+run(null)',
+          diff: 'diff --git a/repro.test.js b/repro.test.js\n--- /dev/null\n+++ b/repro.test.js\n@@ -0,0 +1 @@\n+expect(run(null)).toThrow()',
+          ...over,
         },
       });
-    const r0 = reproduce('confirmed');
+    const r0 = reproduce();
+    // Claude keeps the test as it was, and fixes the bug.
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'repro.test.js'), 'expect(run(null)).toThrow()\n');
+    };
     deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
-    const r = await implementItem(deps, item.id, {
-      checksHash: checksHash([{ kind: 'test', command: 'npm test' }]), // pins the repo's checks only
-    });
+    const shown = implementationChecks(deps, item.id, 'implement');
+    expect(shown.map((c) => c.kind)).toEqual(['test', 'reproduction']);
+    // Regression: the reproduction is pinned too; confirming only the repo's checks is refused.
+    await expect(
+      implementItem(deps, item.id, { checksHash: checksHash([{ kind: 'test', command: 'npm test' }]) }),
+    ).rejects.toThrow(/changed since you confirmed/);
+    const r = await implementItem(deps, item.id, { checksHash: checksHash(shown) });
 
     const prompt = runner.mock.calls[0]![0].prompt;
     expect(prompt).toContain('fails with `node repro.test.js`');
-    expect(prompt).toContain('+run(null)'); // the test to keep
+    expect(prompt).toContain('+expect(run(null)).toThrow()'); // the test to keep
     expect(r.output.checks).toMatchObject([
       { kind: 'test', command: 'npm test' },
       { kind: 'reproduction', command: 'node repro.test.js', exitCode: 0 },
     ]);
-    expect(r.output.reproduction).toMatchObject({ analysisId: r0.id, exitCode: 1 });
-    expect(r.prDraft?.body).toContain(
+    expect(r.output.reproduction).toMatchObject({ analysisId: r0.id, exitCode: 1, testKept: true });
+    const prBody = () => listDrafts(h.db, { itemId: item.id, type: 'pr', status: 'draft' })[0]?.body;
+    expect(prBody()).toContain(
       '- Reproduction test `node repro.test.js`: failed before the change (exit 1 on abcdef1), passes now',
     );
 
-    // A re-check runs it again, even with no repo command known.
+    // A re-check runs it again, even with no repo command, and shows exactly that.
     updateRepo(h.db, repo.id, { settings: { checks: { test: '' } } });
+    expect(implementationChecks(deps, item.id, 'check').map((c) => c.kind)).toEqual(['reproduction']);
     deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 1, timedOut: false, output: 'TypeError' }));
     const again = await recheckImplementation(deps, item.id);
     expect(again.checks).toMatchObject([{ kind: 'reproduction', exitCode: 1 }]);
-    expect(listDrafts(h.db, { itemId: item.id, type: 'pr', status: 'draft' })[0]?.body).toContain(
-      'failed before the change (exit 1 on abcdef1), still failed (exit 1)',
-    );
+    expect(prBody()).toContain('failed before the change (exit 1 on abcdef1), still failed (exit 1)');
 
-    // An unconfirmed reproduction gives the implementation nothing.
-    reproduce('unconfirmed');
-    await implementItem(deps, item.id, { restart: true });
-    expect(runner.mock.calls.at(-1)![0].prompt).not.toContain('repro.test.js');
+    // Regression: a weakened test passing is never reported as the fix working.
+    edit = (cwd) => writeFileSync(join(cwd, 'repro.test.js'), 'expect(run(null)).not.toThrow()\n');
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    const weakened = await implementItem(deps, item.id, { restart: true });
+    expect(weakened.output.reproduction?.testKept).toBe(false);
+    expect(prBody()).toContain("passes now, but its test was changed, so this doesn't confirm the fix");
+  });
+
+  it("doesn't impose an unconfirmed, cut or stale reproduction's test", async () => {
+    const p = plan();
+    const reproduce = (over: Record<string, unknown>) =>
+      saveAnalysis(h.db, {
+        itemId: item.id,
+        stage: 'reproduce',
+        inputHash: `r${Math.random()}`,
+        output: {
+          reproduced: true,
+          command: 'node t.js',
+          failureSignal: 'E',
+          testFiles: [],
+          observed: '',
+          notes: '',
+          verdict: 'confirmed',
+          baseSha: 'abc',
+          run: null,
+          diff: '+++ b/t.js\n+x',
+          ...over,
+        },
+      });
+    const kinds = () => implementationChecks(deps, item.id, 'implement').map((c) => c.kind);
+    const r = reproduce({});
+    expect(kinds()).toContain('reproduction');
+    reproduce({ verdict: 'unconfirmed' });
+    expect(kinds()).not.toContain('reproduction');
+    // Regression: a test whose diff was cut is never offered as "add it as it is".
+    reproduce({ diff: '+++ b/t.js\n+x\n… (cut at 30000 characters)' });
+    expect(kinds()).not.toContain('reproduction');
+    // Regression: a plan made after it, without it, makes it stale; one written from it doesn't.
+    const fresh = reproduce({});
+    saveAnalysis(h.db, { itemId: item.id, stage: 'refine', inputHash: 'x', output: {}, outputMd: '# B' });
+    expect(kinds()).not.toContain('reproduction');
+    saveAnalysis(h.db, {
+      itemId: item.id,
+      stage: 'refine',
+      inputHash: 'y',
+      output: { reproductionId: fresh.id },
+      outputMd: '# C',
+    });
+    expect(kinds()).toContain('reproduction');
+    expect(p.id).toBeLessThan(r.id);
   });
 
   it('runs only the commands the user confirmed, and releases the budget before running them', async () => {

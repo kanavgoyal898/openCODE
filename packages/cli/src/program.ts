@@ -1021,30 +1021,20 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n');
   program
     .command('check <item>')
-    .description("run the repo's test and lint commands on the item's implementation (no Claude, no cost)")
+    .description(
+      "run the repo's test and lint commands, and a kept reproduction test, on the item's implementation (no Claude, no cost)",
+    )
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { yes?: boolean }) => {
       const { repo, item } = await itemByRef(ref);
-      const { commands: repoChecks } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
-        'repos.checks',
-        { id: repo.id },
+      // Exactly what the daemon will run: the repo's checks and the implementation's reproduction test.
+      const { commands: checks } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'implement.checks',
+        { itemId: item.id, purpose: 'check' },
       );
-      // The confirmed reproduction the implementation was given runs too.
-      const { analyses } = await rpc<{ analyses: WAnalysis[] }>('items.get', { id: item.id });
-      const implRepro = (
-        analyses.find((a) => a.stage === 'implement')?.output as {
-          reproduction?: { command?: unknown } | null;
-        } | null
-      )?.reproduction?.command;
-      const checks: CheckCommand[] = [
-        ...repoChecks,
-        ...(typeof implRepro === 'string'
-          ? [{ kind: 'reproduction', command: implRepro, source: 'reproduction' } as const]
-          : []),
-      ];
       if (!checks.length) {
         throw new UsageError(
-          `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+          `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
         );
       }
       out(listChecks(checks));
@@ -1052,7 +1042,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       running('Running checks');
       const res = await rpc<{ checks: CheckResult[] }>('implement.check', {
         itemId: item.id,
-        checksHash: checksHash(repoChecks),
+        checksHash: checksHash(checks),
       });
       showChecks(res.checks);
       // A failed check exits non-zero, so scripts can rely on `opencode check`.
@@ -1119,21 +1109,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--restart', 'discard the current implementation and start over')
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
-      const { repo, item, ref: r } = await itemByRef(ref);
-      const { commands: repoChecks, fixRounds } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
-        'repos.checks',
-        { id: repo.id },
+      const { item, ref: r } = await itemByRef(ref);
+      // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
+      const { commands: checks, fixRounds } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
+        'implement.checks',
+        { itemId: item.id, purpose: 'implement' },
       );
-      // A confirmed reproduction's test is kept, and openCODE runs it too.
-      const { analyses } = await rpc<{ analyses: WAnalysis[] }>('items.get', { id: item.id });
-      const latestRepro = analyses.find((a) => a.stage === 'reproduce');
-      const repro = latestRepro && reproOf(latestRepro.output);
-      const checks: CheckCommand[] = [
-        ...repoChecks,
-        ...(repro?.verdict === 'confirmed' && repro.command?.trim()
-          ? [{ kind: 'reproduction', command: repro.command, source: 'reproduction' } as const]
-          : []),
-      ];
       out(
         checks.length
           ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
@@ -1164,7 +1145,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         itemId: item.id,
         tier: o.deep ? 'deep' : 'plan',
         restart: o.restart ?? false,
-        checksHash: checksHash(repoChecks), // refused if they change before the run
+        checksHash: checksHash(checks), // refused if they change before the run
       });
       showImplementation(res.output, res.diffStat);
       out('');

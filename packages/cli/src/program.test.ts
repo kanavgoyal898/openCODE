@@ -273,7 +273,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     // The profile knows no commands, so nothing runs until the user sets some.
     const none = await cli('implement octo/repo#1', { isTTY: true, confirm: async () => true });
     expect(none.out).toContain('No test or lint command is known');
-    expect((await cli('check octo/repo#1')).err).toMatch(/No test or lint command is known for octo\/repo/);
+    expect((await cli('check octo/repo#1')).err).toMatch(
+      /No test, lint or reproduction check is known for octo\/repo/,
+    );
 
     // Real commands, run in the implementation's worktree: one passes, one fails with output.
     await cli('repo set octo/repo --test-cmd "test -f README.md" --lint-cmd "echo lint: 2 problems; exit 3"');
@@ -315,7 +317,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(passing.out).toMatch(/test passed/);
     expect(passing.out).not.toContain('lint');
     await cli('repo set octo/repo --test-cmd auto --lint-cmd auto');
-    expect((await cli('check octo/repo#1')).err).toMatch(/No test or lint command is known/);
+    expect((await cli('check octo/repo#1')).err).toMatch(/No test, lint or reproduction check is known/);
   });
 
   it('shows GitHub labels in lists, and label tags plus triage in the card', async () => {

@@ -22,7 +22,6 @@ import {
   line1,
   postableDraft,
   prDraft,
-  confirmedReproductionCommand,
   reproductionOf,
   reproductionVerdictText,
   workable,
@@ -821,12 +820,11 @@ export function Dashboard(props: DashboardProps) {
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
       // The dialog says which checks will run afterwards, so fetch them first.
       return void act('Preparing', async (c) => {
+        // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
         const { commands: checks, fixRounds } = await c.call<{
           commands: { kind: string; command: string }[];
           fixRounds: number;
-        }>('repos.checks', { id: d.repo.id });
-        // The confirmed reproduction's test runs too (shown, but not part of the repo's pinned checks).
-        const repro = confirmedReproductionCommand(d);
+        }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
         dispatch({
           type: 'mode',
           mode: {
@@ -838,10 +836,7 @@ export function Dashboard(props: DashboardProps) {
               branch: `opencode/${d.item.kind}-${d.item.number}`,
               repo: `${d.repo.owner}/${d.repo.name}`,
               restart: Boolean(d.impl),
-              checks: [
-                ...checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-                ...(repro ? [`reproduction: ${line1(repro)}`] : []),
-              ],
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
               fixRounds,
             },
@@ -879,11 +874,10 @@ export function Dashboard(props: DashboardProps) {
         const { commands: checks } = await c.call<{
           commands: { kind: string; command: string }[];
           fixRounds: number;
-        }>('repos.checks', { id: d.repo.id });
-        const repro = d.impl?.reproduction?.command;
-        if (!checks.length && !repro) {
+        }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
+        if (!checks.length) {
           throw new Error(
-            `No test or lint command is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
+            `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
           );
         }
         dispatch({
@@ -894,10 +888,7 @@ export function Dashboard(props: DashboardProps) {
               type: 'runChecks',
               itemId: d.item.id,
               ref: itemRef(d.item),
-              checks: [
-                ...checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-                ...(repro ? [`reproduction: ${line1(repro)}`] : []),
-              ],
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
             },
           },

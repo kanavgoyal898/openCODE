@@ -61,8 +61,6 @@ export interface WireNote {
   body: string;
 }
 export interface Implementation {
-  /** The confirmed reproduction it was given: its command runs as the `reproduction` check. */
-  reproduction?: { command: string } | null;
   branch: string;
   worktree: string;
   commitSha: string | null;
