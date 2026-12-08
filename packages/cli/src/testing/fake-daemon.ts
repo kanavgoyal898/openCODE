@@ -37,6 +37,8 @@ export const issues: Record<string, unknown>[] = [
   },
 ];
 export const posted: Record<string, unknown>[] = [];
+/** Issue comments by issue number (tests set and clear them). */
+export const threadComments: Record<number, Record<string, unknown>[]> = {};
 const request: RequestFn = async (route, params) => {
   if (route === 'GET /user') return { status: 200, headers: {}, data: { login: 'me' } };
   if (route === 'POST /repos/{owner}/{repo}/forks') {
@@ -70,12 +72,16 @@ const request: RequestFn = async (route, params) => {
         labels: [],
         ...i,
         html_url: `https://github.com/octo/repo/issues/${i.number}`,
-        comments: 0,
+        comments: threadComments[i.number as number]?.length ?? 0,
         user: { login: 'a', type: 'User' },
       })),
     };
   }
-  if (route.endsWith('/comments')) return { status: 200, headers: {}, data: [] };
+  if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/comments') {
+    return { status: 200, headers: {}, data: threadComments[params.issue_number as number] ?? [] };
+  }
+  if (route.endsWith('/comments') || route.endsWith('/reviews'))
+    return { status: 200, headers: {}, data: [] };
   throw new Error(`unexpected ${route} ${JSON.stringify(params)}`);
 };
 const outputs = {

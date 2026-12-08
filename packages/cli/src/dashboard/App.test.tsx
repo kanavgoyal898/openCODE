@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { render } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
-import { issues, posted, startFakeDaemon, type FakeDaemon } from '../testing/fake-daemon.js';
+import { issues, posted, startFakeDaemon, threadComments, type FakeDaemon } from '../testing/fake-daemon.js';
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -84,6 +84,7 @@ function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promi
       openUrl={openUrl}
       edit={o.edit ?? (async (t) => t)}
       seenAfterMs={20}
+      threadAfterMs={20}
       reconnectMs={20}
     />,
     {
@@ -179,6 +180,50 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       ui.app.unmount();
     } finally {
       delete docs.body;
+    }
+  });
+
+  it("shows an item's comments, the latest first few, and all of them with C", async () => {
+    const at = (n: number) => `2026-01-0${n}T00:00:00Z`;
+    const comment = (id: number, body: string, login = 'bob', type = 'User') => ({
+      id,
+      body,
+      created_at: at(Math.min(id, 9)),
+      updated_at: at(Math.min(id, 9)),
+      user: { login, type },
+      author_association: 'CONTRIBUTOR',
+    });
+    threadComments[2] = [
+      comment(1, 'The oldest comment'),
+      comment(2, 'second'),
+      comment(3, 'third'),
+      comment(4, 'Deploy preview ready', 'netlify[bot]', 'Bot'),
+      comment(5, 'fifth'),
+      comment(6, 'evil \x1b[2J\rtext'),
+      comment(7, 'I can take this'),
+    ];
+    try {
+      await addRepo();
+      const ui = mount({ rows: 60 });
+      await ui.waitFor('▸ Backlog (2)');
+      await ui.press(KEY.down, KEY.enter, KEY.down);
+      let s = await ui.waitFor('… 2 earlier comments (C shows all)');
+      expect(s).toContain('Comments  ·  7');
+      expect(s).toContain('I can take this');
+      expect(s).toContain('bob (contributor)');
+      // A bot is one (wrapped) line: header and the start of its text, no indented body.
+      expect(s).toMatch(
+        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*\n[^\n]*│ Deploy preview ready/,
+      );
+      expect(s).toContain('evil \\u{1b}[2J'); // shown, not interpreted
+      expect(s).not.toContain('The oldest comment');
+      await ui.press(KEY.right, 'C');
+      s = await ui.waitFor('C shows fewer');
+      await ui.press('C');
+      await ui.waitFor('… 2 earlier comments (C shows all)');
+      ui.app.unmount();
+    } finally {
+      delete threadComments[2];
     }
   });
 

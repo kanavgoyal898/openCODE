@@ -93,7 +93,40 @@ export interface Detail {
   drafts: WireDraft[];
   notes: WireNote[];
   impl: Implementation | null;
+  /** Every Claude run for the item, failed ones included (absent from older daemons). */
+  spentUsd?: number;
 }
+
+/** One entry of an item's GitHub conversation (`items.thread`). */
+export interface WireComment {
+  key: string;
+  kind: 'comment' | 'review' | 'review_comment';
+  author: string | null;
+  authorIsBot: boolean;
+  /** OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE… */
+  association: string | null;
+  body: string;
+  createdAt: string;
+  path?: string;
+  line?: number | null;
+  /** Reviews: APPROVED, CHANGES_REQUESTED, COMMENTED. */
+  reviewState?: string;
+}
+
+/** What the detail pane knows about the item's conversation. */
+export type ThreadView =
+  | { state: 'loading' }
+  | { state: 'ok'; comments: WireComment[] }
+  /** The daemon predates `items.thread`. */
+  | { state: 'unsupported' }
+  | { state: 'error'; message: string };
+
+/** How many comments the dashboard asks for. */
+export const THREAD_MAX = 40;
+
+/** The item's conversation, or null when the daemon is too old to have `items.thread`. */
+export const loadThread = (call: Call, itemId: number): Promise<WireComment[] | null> =>
+  call<WireComment[]>('items.thread', { id: itemId, max: THREAD_MAX }).catch(optional(null));
 
 const PAGE = 500;
 /** Enough for any list a person scrolls through; filters search this many per repo. */

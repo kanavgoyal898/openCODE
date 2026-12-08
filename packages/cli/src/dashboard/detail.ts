@@ -6,7 +6,7 @@
 import { TriageOutputSchema } from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
-import type { Detail, WireDraft } from './data.js';
+import type { Detail, ThreadView, WireComment, WireDraft } from './data.js';
 
 export type LineTone =
   'title' | 'heading' | 'dim' | 'accent' | 'success' | 'warn' | 'danger' | 'code' | 'label';
@@ -64,7 +64,10 @@ export const DESCRIPTION_CHARS = 800;
  * The start of an item's description, so the triage, plan and draft stay near the top. HTML
  * comments (issue-template instructions GitHub hides) are dropped, and runs of blank lines collapse.
  */
-export function descriptionPreview(body: string): { lines: Line[]; cut: boolean } {
+export function descriptionPreview(
+  body: string,
+  max: { lines: number; chars: number } = { lines: DESCRIPTION_LINES, chars: DESCRIPTION_CHARS },
+): { lines: Line[]; cut: boolean } {
   const all = markdownLines(body.replace(/<!--[\s\S]*?(?:-->|$)/g, '')).filter(
     (l, i, xs) => l.text.trim() || xs[i - 1]?.text.trim(),
   );
@@ -72,8 +75,8 @@ export function descriptionPreview(body: string): { lines: Line[]; cut: boolean 
   const lines: Line[] = [];
   let chars = 0;
   for (const l of all) {
-    if (lines.length === DESCRIPTION_LINES || chars >= DESCRIPTION_CHARS) return { lines, cut: true };
-    const room = DESCRIPTION_CHARS - chars;
+    if (lines.length === max.lines || chars >= max.chars) return { lines, cut: true };
+    const room = max.chars - chars;
     if (l.text.length > room) {
       // Cut on a code point, never inside a surrogate pair.
       lines.push({ ...l, text: `${[...l.text].slice(0, room).join('').trimEnd()}…` });
@@ -104,7 +107,18 @@ export const workable = (d: Detail) =>
   d.item.status !== 'done' &&
   d.item.status !== 'ignored';
 
-export function detailLines(d: Detail, now = Date.now()): Line[] {
+/** Comments shown before `C` expands the conversation, and how much of each. */
+export const COLLAPSED_COMMENTS = 5;
+const COMMENT_PREVIEW = { lines: 6, chars: 400 };
+
+export interface DetailView {
+  /** The item's GitHub conversation; absent when it wasn't requested (nothing to fetch). */
+  thread?: ThreadView;
+  /** `C`: every fetched comment, in full, instead of the latest few, cut. */
+  allComments?: boolean;
+}
+
+export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}): Line[] {
   const { item, repo } = d;
   const L: Line[] = [];
   const blank = () => L.push({ text: '' });
@@ -133,15 +147,22 @@ export function detailLines(d: Detail, now = Date.now()): Line[] {
   });
   if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
   if (item.queuedAt) L.push({ text: `Queued for analysis  ·  ${ago(item.queuedAt, now)}`, tone: 'warn' });
-  const spent = itemSpend(d);
-  // Only stored analyses: failed or deleted runs aren't included, so don't call it a total.
-  if (spent > 0) L.push({ text: `Saved analyses cost ${usd(spent)}`, tone: 'dim' });
+  // The daemon's total counts every run; older daemons only let us add up the saved analyses.
+  if (d.spentUsd !== undefined) {
+    if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
+  } else if (itemSpend(d) > 0) L.push({ text: `Saved analyses cost ${usd(itemSpend(d))}`, tone: 'dim' });
 
   const preview = descriptionPreview(item.body ?? '');
   if (preview.lines.length) {
     section('Description');
     L.push(...preview.lines);
     if (preview.cut) L.push({ text: '… (g opens the full description on GitHub)', tone: 'dim' });
+  }
+  if (view.thread) {
+    const t = view.thread;
+    const count = t.state === 'ok' ? t.comments.length : item.commentsCount;
+    section('Comments', count ? String(count) : '');
+    L.push(...commentLines(t, item.commentsCount ?? 0, now, view.allComments ?? false));
   }
 
   const triage = d.analyses.find((a) => a.stage === 'triage');
@@ -316,6 +337,67 @@ export function markdownLines(md: string): Line[] {
       });
   }
   return out;
+}
+
+const REVIEW_STATE: Record<string, string> = {
+  APPROVED: 'approved',
+  CHANGES_REQUESTED: 'changes requested',
+  COMMENTED: 'review',
+  DISMISSED: 'dismissed review',
+};
+
+/**
+ * An item's conversation, newest last. Collapsed, it shows the latest few comments, each cut;
+ * bots always take one line, so CI and dependency bots don't drown out the discussion.
+ */
+export function commentLines(t: ThreadView, total: number, now: number, all: boolean): Line[] {
+  if (t.state === 'loading') return [{ text: 'Loading comments…', tone: 'dim' }];
+  if (t.state === 'unsupported')
+    return [{ text: 'Restart the daemon (opencode daemon restart) to see comments here.', tone: 'dim' }];
+  if (t.state === 'error') return [{ text: `Couldn't load comments: ${line1(t.message)}`, tone: 'warn' }];
+  const comments = t.comments;
+  if (!comments.length) return [{ text: 'No comments yet.', tone: 'dim' }];
+  const out: Line[] = [];
+  const shown = all ? comments : comments.slice(-COLLAPSED_COMMENTS);
+  const hidden = comments.length - shown.length;
+  if (hidden)
+    out.push({ text: `… ${hidden} earlier comment${hidden === 1 ? '' : 's'} (C shows all)`, tone: 'dim' });
+  // Issue comments are what GitHub counts; reviews come on top, so only say so when it's clear.
+  if (all && total > comments.length)
+    out.push({
+      text: `Showing the latest ${comments.length} of ${total} (g opens the rest on GitHub)`,
+      tone: 'dim',
+    });
+  for (const c of shown) {
+    out.push({ text: '' });
+    const head = commentHeader(c, now);
+    if (c.authorIsBot) {
+      out.push({ text: `${head}  ·  ${[...line1(c.body)].slice(0, 120).join('')}`, tone: 'dim' });
+      continue;
+    }
+    out.push({ text: head, tone: c.reviewState === 'CHANGES_REQUESTED' ? 'warn' : 'accent' });
+    const body = all
+      ? { lines: markdownLines(c.body), cut: false }
+      : descriptionPreview(c.body, COMMENT_PREVIEW);
+    for (const l of body.lines) out.push({ ...l, text: `  ${l.text}` });
+    if (body.cut) out.push({ text: '  … (C shows all)', tone: 'dim' });
+  }
+  if (all && comments.length > COLLAPSED_COMMENTS)
+    out.push({ text: '' }, { text: 'C shows fewer', tone: 'dim' });
+  return out;
+}
+
+function commentHeader(c: WireComment, now: number): string {
+  const assoc = c.association && c.association !== 'NONE' ? ` (${line1(c.association).toLowerCase()})` : '';
+  return [
+    `${c.author ? line1(c.author) : 'ghost'}${assoc}`,
+    c.authorIsBot ? 'bot' : '',
+    ago(c.createdAt, now),
+    c.reviewState ? (REVIEW_STATE[c.reviewState] ?? line1(c.reviewState).toLowerCase()) : '',
+    c.path ? `${line1(c.path)}${c.line ? `:${c.line}` : ''}` : '',
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
 }
 
 interface Finding {
