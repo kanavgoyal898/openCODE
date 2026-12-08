@@ -99,7 +99,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 ## 6. Product safety rules (must not regress)
 
 1. **Draft-only by default.** Nothing is posted to GitHub (comments, reviews, PRs, forks) and no code is written without an explicit user approval action. Every post is recorded in the `events` table.
-2. **Analysis runs are read-only.** `claude -p` for triage, plan or profile gets only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed **only** in approved implementation runs, inside a dedicated git worktree on branch `opencode/<kind>-<n>`.
+2. **Analysis runs are read-only.** `claude -p` for triage, plan or profile gets only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed **only** in runs the user approved: implementation runs, inside a dedicated git worktree on branch `opencode/<kind>-<n>`, and reproduction runs, inside a throwaway detached worktree that is removed afterwards (ADR 0007). Both get the approved plan, never raw issue text, and no GitHub credentials.
 3. **Credit discipline.** Always check the content-hash cache before calling Claude. Respect the daily budget guard (`--max-budget-usd` plus the stored spend). Default to the cheapest adequate model tier (Haiku for triage, Sonnet for plans, Opus only on request).
 4. **User edits are authoritative.** User-edited profiles, plans and drafts are never overwritten silently.
 5. Never log or persist GitHub tokens. Tokens come from `gh auth token` or `GITHUB_TOKEN` at runtime.

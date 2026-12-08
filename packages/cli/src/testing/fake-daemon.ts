@@ -9,6 +9,7 @@ import {
   ImplementOutputSchema,
   SelfReviewOutputSchema,
   ProfileOutputSchema,
+  ReproduceOutputSchema,
   TriageOutputSchema,
   type DbHandle,
   type RequestFn,
@@ -110,6 +111,13 @@ const outputs = {
     prTitle: 'docs: note the fix',
     prBody: 'Closes #1',
   },
+  reproduce: {
+    reproduced: true,
+    command: 'sh repro.sh',
+    testFiles: [{ path: 'repro.sh', what: 'runs with a null config' }],
+    observed: 'It fails on a null config',
+    notes: '',
+  },
   triage: {
     relevant: true,
     category: 'bug',
@@ -176,6 +184,8 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
   const h = openDb(':memory:');
   const runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
     if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), '# r\n\nFixed.\n');
+    if (o.schema === ReproduceOutputSchema)
+      writeFileSync(join(o.cwd, 'repro.sh'), 'echo "config is null"; exit 1\n');
     return {
       sessionId: 's',
       text: '',
@@ -183,11 +193,13 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
         ? outputs.implement
         : o.schema === SelfReviewOutputSchema
           ? outputs.selfReview
-          : o.schema === TriageOutputSchema
-            ? outputs.triage
-            : o.schema === ProfileOutputSchema
-              ? outputs.profile
-              : outputs.plan) as never,
+          : o.schema === ReproduceOutputSchema
+            ? outputs.reproduce
+            : o.schema === TriageOutputSchema
+              ? outputs.triage
+              : o.schema === ProfileOutputSchema
+                ? outputs.profile
+                : outputs.plan) as never,
       costUsd: 0.05,
       usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
       numTurns: 1,

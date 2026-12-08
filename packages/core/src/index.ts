@@ -34,6 +34,8 @@ export * from './pipeline/analyze.js';
 export * from './pipeline/implement.js';
 export * from './pipeline/checks.js';
 export * from './pipeline/self-review.js';
+export * from './pipeline/reproduce.js';
+export * from './claude/reproduce-prompt.js';
 export * from './claude/review-prompt.js';
 export * from './pipeline/open-pr.js';
 export * from './claude/implement-prompt.js';

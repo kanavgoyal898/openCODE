@@ -397,15 +397,15 @@ opencode cost                          # today's Claude spend vs. the daily budg
 
 Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. The `draft` commands take either an item, meaning its open reply (add `--pr` for its pull request description), or a draft number such as `7` from `opencode drafts`; if an item has more than one open reply, openCODE lists them and asks for the number. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.
 
-| Area              | Commands                                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                                 |
-| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models, check commands), `poll` |
-| Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                               |
-| Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                  |
-| Implementation    | `implement [--deep \| --restart]`, `check`, `changes [--diff \| --review \| --discard]`, `pr [--draft]`             |
-| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm`          |
-| Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                            |
+| Area              | Commands                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                                                      |
+| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models, check commands), `poll`                      |
+| Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                                                    |
+| Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                                       |
+| Implementation    | `reproduce [--deep \| --force]`, `implement [--deep \| --restart]`, `check`, `changes [--diff \| --review \| --discard]`, `pr [--draft]` |
+| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm`                               |
+| Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                                                 |
 
 What the output looks like:
 
@@ -450,6 +450,16 @@ opencode ignore owner/name#98     # not for you
 4. Press **a**, read the final text, and press **y** (or run `opencode draft post <ref>` and confirm).
 
 If the draft changes after you reviewed it, nothing is posted. If an attempt's outcome is unknown, for example after a network error, openCODE won't post the draft again until you've checked GitHub and passed `--force`.
+
+### Reproduce a bug before fixing it
+
+A plan's root cause is Claude's reading of the code, not a fact. To check it, run `opencode reproduce <ref>` once the issue has a plan. Claude gets **the plan you approved** (never the raw issue text), writes the smallest failing test it can in the repo's own test framework, and runs it, without fixing anything. openCODE then **runs Claude's command again itself** and records the real result:
+
+- **reproduced**: Claude says it reproduced the bug, and the command really fails;
+- **not confirmed**: Claude says it did, but the command passed, timed out or couldn't run;
+- **could not reproduce**: Claude couldn't make it fail.
+
+It runs in a throwaway worktree that is removed afterwards. The test is kept as a diff with the result, which `opencode show <ref>` prints with the end of the command's output. It asks you to confirm first, because the repo's own code runs on your machine, and it is capped by `budget.perRunUsd`. Asking again about the same plan and code is free; `--force` runs it again. See [ADR 0007](docs/adr/0007-approved-reproduction-runs.md).
 
 ### Fix an issue and open a pull request
 
@@ -722,7 +732,7 @@ To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME
 These are product guarantees (AGENTS.md §6). Reviews and tests check them:
 
 1. **Draft-only by default.** Nothing is posted to GitHub and no code is written without an explicit approval action by the user. Every post is recorded in the `events` table.
-2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
+2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation and reproduction runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
 3. **Credit discipline.** Check the cache before calling Claude, respect the daily budget, and use the cheapest adequate model.
 4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
 5. **Never log or persist GitHub tokens.**

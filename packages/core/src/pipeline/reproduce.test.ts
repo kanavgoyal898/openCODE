@@ -1,0 +1,202 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BudgetLedger } from '../budget.js';
+import {
+  ReproduceOutputSchema,
+  renderReproduceMd,
+  type ReproduceOutput,
+} from '../claude/reproduce-prompt.js';
+import { ClaudeRunError, type ClaudeRunOptions, type runClaude } from '../claude/runner.js';
+import { defaultConfig } from '../config.js';
+import { openDb, type DbHandle } from '../db/client.js';
+import { ghIssue } from '../github/fixtures.js';
+import { normalizeIssue } from '../github/types.js';
+import { RepoMirror } from '../repos/mirror.js';
+import { saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
+import { spendForItem } from '../store/events.js';
+import { updateItem, upsertItem, type Item } from '../store/items.js';
+import { createRepo, type Repo } from '../store/repos.js';
+import type { AnalysisDeps } from './analyze.js';
+import type { CommandExecutor } from './checks.js';
+import { latestReproduction, reproduceItem, ReproduceError } from './reproduce.js';
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
+
+let h: DbHandle;
+let repo: Repo;
+let item: Item;
+let deps: AnalysisDeps;
+let runner: ReturnType<typeof vi.fn<typeof runClaude>>;
+let exec: ReturnType<typeof vi.fn<CommandExecutor>>;
+let report: ReproduceOutput;
+let worktrees: string[];
+
+beforeEach(() => {
+  const base = mkdtempSync(join(tmpdir(), 'opencode-repro-'));
+  const src = join(base, 'src');
+  mkdirSync(src);
+  execFileSync('git', ['init', '-q', '-b', 'main', src]);
+  git(src, 'config', 'uploadpack.allowFilter', 'true');
+  writeFileSync(join(src, 'src.js'), 'run(config)\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'init');
+
+  h = openDb(':memory:');
+  repo = createRepo(h.db, { owner: 'o', name: 'r' });
+  item = upsertItem(
+    h.db,
+    repo.id,
+    normalizeIssue(ghIssue({ number: 7, title: 'Crash on null config', body: 'SECRET-ISSUE-BODY' })),
+  ).item;
+  report = {
+    reproduced: true,
+    command: 'node repro.test.js',
+    testFiles: [{ path: 'repro.test.js', what: 'calls run(null)' }],
+    observed: 'TypeError on a null config, as the plan says',
+    notes: '',
+  };
+  worktrees = [];
+  runner = vi.fn<typeof runClaude>().mockImplementation(async (opts: ClaudeRunOptions<unknown>) => {
+    worktrees.push(opts.cwd);
+    writeFileSync(join(opts.cwd, 'repro.test.js'), 'run(null)\n');
+    return {
+      sessionId: 's',
+      text: '',
+      data: structuredClone(report) as never,
+      costUsd: 0.3,
+      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      numTurns: 2,
+      durationMs: 1,
+      permissionDenials: 0,
+      attempts: 1,
+    };
+  });
+  exec = vi
+    .fn<CommandExecutor>()
+    .mockResolvedValue({ exitCode: 1, timedOut: false, output: 'TypeError: boom\n' });
+  deps = {
+    db: h.db,
+    request: async () => ({ status: 200, headers: {}, data: [] }),
+    config: defaultConfig(),
+    ledger: new BudgetLedger(),
+    mirrorFor: (r) =>
+      new RepoMirror(
+        { owner: r.owner, name: r.name },
+        { reposDir: join(base, 'repos'), url: `file://${src}` },
+      ),
+    runner,
+    exec,
+  };
+});
+afterEach(() => h.close());
+
+const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') =>
+  saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
+
+describe('reproduceItem', () => {
+  it('runs with edit tools on the approved plan only, then checks the command itself', async () => {
+    const p = plan();
+    updateAnalysisByUser(h.db, p.id, '# My plan\n\nCall run(null) (my wording)');
+    const r = await reproduceItem(deps, item.id);
+
+    const call = runner.mock.calls[0]![0];
+    expect(call).toMatchObject({ mode: 'implement', schema: ReproduceOutputSchema, model: 'sonnet' });
+    expect(call.prompt).toContain('my wording'); // the user's edited plan is authoritative
+    expect(call.prompt).not.toContain('Crash on null config'); // no third-party title…
+    expect(call.prompt).not.toContain('SECRET-ISSUE-BODY'); // …or body
+    expect(call.env?.GITHUB_TOKEN).toBeUndefined();
+    expect(call.env?.GH_CONFIG_DIR).toBeDefined(); // gh's stored login is out of reach
+    expect(call.maxBudgetUsd).toBeLessThanOrEqual(defaultConfig().budget.perRunUsd);
+
+    // openCODE ran Claude's command again, in the worktree, with the same credential-free env.
+    expect(exec).toHaveBeenCalledWith('node repro.test.js', expect.objectContaining({ cwd: call.cwd }));
+    expect(exec.mock.calls[0]![1].env.GITHUB_TOKEN).toBeUndefined();
+
+    expect(r.cached).toBe(false);
+    expect(r.record).toMatchObject({
+      verdict: 'confirmed',
+      run: { exitCode: 1, timedOut: false, outputTail: 'TypeError: boom\n' },
+    });
+    expect(r.record.diff).toContain('+run(null)'); // the test is kept as a diff…
+    expect(existsSync(worktrees[0]!)).toBe(false); // …and the worktree is gone
+    expect(r.analysis).toMatchObject({ stage: 'reproduce', costUsd: 0.3 });
+    expect(r.analysis.outputMd).toContain('# Reproduction: confirmed');
+    expect(latestReproduction(deps, item.id)?.record.verdict).toBe('confirmed');
+    expect(spendForItem(h.db, item.id)).toBeCloseTo(0.3);
+  });
+
+  it("doesn't count a claim the command contradicts, or a timeout", async () => {
+    plan();
+    exec.mockResolvedValueOnce({ exitCode: 0, timedOut: false, output: 'ok' });
+    expect((await reproduceItem(deps, item.id)).record.verdict).toBe('unconfirmed');
+    exec.mockResolvedValueOnce({ exitCode: null, timedOut: true, output: '' });
+    expect((await reproduceItem(deps, item.id, { force: true })).record.verdict).toBe('unconfirmed');
+    // An executor that throws is a result too, never a lost run.
+    exec.mockRejectedValueOnce(new Error('no shell'));
+    const r = await reproduceItem(deps, item.id, { force: true });
+    expect(r.record).toMatchObject({ verdict: 'unconfirmed', run: { exitCode: null } });
+    expect(r.record.run!.outputTail).toContain('no shell');
+
+    report = { ...report, reproduced: false, command: null, testFiles: [], observed: 'Works for me' };
+    const none = await reproduceItem(deps, item.id, { force: true });
+    expect(none.record).toMatchObject({ verdict: 'not-reproduced', run: null });
+    expect(exec).toHaveBeenCalledTimes(3); // nothing to run without a command
+  });
+
+  it('reuses a reproduction of the same plan against the same code', async () => {
+    plan();
+    await reproduceItem(deps, item.id);
+    const again = await reproduceItem(deps, item.id);
+    expect(again).toMatchObject({ cached: true, costUsd: 0 });
+    expect(runner).toHaveBeenCalledTimes(1);
+    await reproduceItem(deps, item.id, { force: true });
+    expect(runner).toHaveBeenCalledTimes(2);
+    plan('# Plan\n\nA different plan');
+    await reproduceItem(deps, item.id);
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses what it cannot reproduce, before spending anything', async () => {
+    await expect(reproduceItem(deps, item.id)).rejects.toThrow(/no plan yet/);
+    plan();
+    updateItem(h.db, item.id, { status: 'ignored' });
+    await expect(reproduceItem(deps, item.id)).rejects.toThrow(ReproduceError);
+    const pr = upsertItem(h.db, repo.id, {
+      ...normalizeIssue(ghIssue({ number: 8, title: 'PR' })),
+      kind: 'pr',
+    }).item;
+    await expect(reproduceItem(deps, pr.id)).rejects.toThrow(/pull request/);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('records the spend of a failed run and still removes the worktree', async () => {
+    plan();
+    runner.mockImplementationOnce(async (opts) => {
+      worktrees.push(opts.cwd);
+      throw new ClaudeRunError('hit the cap', 'error_max_budget_usd', 0.2, 's');
+    });
+    await expect(reproduceItem(deps, item.id)).rejects.toThrow(ClaudeRunError);
+    expect(spendForItem(h.db, item.id)).toBeCloseTo(0.2);
+    expect(existsSync(worktrees[0]!)).toBe(false);
+    expect(latestReproduction(deps, item.id)).toBeNull();
+  });
+});
+
+describe('renderReproduceMd', () => {
+  it("keeps the repo's output inside its code block", () => {
+    const md = renderReproduceMd({
+      verdict: 'confirmed',
+      output: { ...report, command: 'npm test' },
+      run: { exitCode: 1, timedOut: false, outputTail: 'before\n```\n# Not a heading\n' },
+    });
+    expect(md).toContain('Command: `npm test` (exit 1)');
+    expect(md).toContain('````\nbefore\n```\n# Not a heading\n````');
+  });
+});
