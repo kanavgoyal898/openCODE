@@ -60,6 +60,7 @@ import {
   implementItem,
   reproduceItem,
   currentImplementation,
+  implementationChecks,
   recheckImplementation,
   reviewImplementation,
   resolveCheckCommands,
@@ -670,6 +671,15 @@ export class DaemonService {
           }),
       ),
       // Re-run the repo's checks on the current implementation: no Claude call, no cost.
+      // Exactly what `implement.run` or `implement.check` will run for this item (the repo's checks
+      // and a reproduction's test): what the confirmations show and pin with `checksHash`.
+      'implement.checks': h(
+        z.object({ itemId: Id, purpose: z.enum(['implement', 'check']) }).strict(),
+        ({ itemId, purpose }) => ({
+          commands: implementationChecks(this.analysisDeps, itemId, purpose),
+          fixRounds: this.analysisDeps.config.implement.fixRounds,
+        }),
+      ),
       'implement.check': h(
         z.object({ itemId: Id, checksHash: ChecksHash }).strict(),
         ({ itemId, checksHash }) =>

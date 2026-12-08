@@ -1021,17 +1021,20 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n');
   program
     .command('check <item>')
-    .description("run the repo's test and lint commands on the item's implementation (no Claude, no cost)")
+    .description(
+      "run the repo's test and lint commands, and a kept reproduction test, on the item's implementation (no Claude, no cost)",
+    )
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { yes?: boolean }) => {
       const { repo, item } = await itemByRef(ref);
+      // Exactly what the daemon will run: the repo's checks and the implementation's reproduction test.
       const { commands: checks } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
-        'repos.checks',
-        { id: repo.id },
+        'implement.checks',
+        { itemId: item.id, purpose: 'check' },
       );
       if (!checks.length) {
         throw new UsageError(
-          `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+          `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
         );
       }
       out(listChecks(checks));
@@ -1106,10 +1109,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .option('--restart', 'discard the current implementation and start over')
     .option('-y, --yes', 'do not ask for confirmation')
     .action(async (ref: string, o: { deep?: boolean; restart?: boolean; yes?: boolean }) => {
-      const { repo, item, ref: r } = await itemByRef(ref);
+      const { item, ref: r } = await itemByRef(ref);
+      // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
       const { commands: checks, fixRounds } = await rpc<{ commands: CheckCommand[]; fixRounds: number }>(
-        'repos.checks',
-        { id: repo.id },
+        'implement.checks',
+        { itemId: item.id, purpose: 'implement' },
       );
       out(
         checks.length

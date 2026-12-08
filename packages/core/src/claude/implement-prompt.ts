@@ -40,6 +40,49 @@ export interface ImplementContext {
   notes: string[];
   /** The repository's pull request template, if it has one (repository content: fenced as data). */
   prTemplate?: string | null;
+  /**
+   * A reproduction openCODE confirmed: the failing test an earlier approved run wrote from the
+   * plan, and the command that showed it failing (ADR 0007). Never issue text.
+   */
+  reproduction?: { command: string; diff: string } | null;
+}
+
+/**
+ * The lines a unified diff adds, per file it adds them to (deleted files have none). Used to check
+ * that an implementation kept a reproduction's test as it was.
+ */
+export function addedLinesByFile(diff: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  let file: string | null = null;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) file = null;
+    else if (line.startsWith('+++ ')) {
+      const path = line.slice(4).trim();
+      file = path === '/dev/null' ? null : path.replace(/^b\//, '');
+      if (file) out[file] ??= [];
+    } else if (file && line.startsWith('+')) out[file]!.push(line.slice(1));
+  }
+  return out;
+}
+
+/**
+ * Whether every line the reproduction's test added is still added, unchanged, in the same file of
+ * the implementation's diff (more lines are fine). Not a proof the test can't be bypassed, but a
+ * skipped, deleted or rewritten assertion shows up as a missing line.
+ */
+export function reproductionTestKept(testLines: Record<string, string[]>, implDiff: string): boolean {
+  const files = Object.entries(testLines);
+  if (!files.length) return false;
+  const impl = addedLinesByFile(implDiff);
+  return files.every(([path, lines]) => {
+    const have = new Map<string, number>();
+    for (const l of impl[path] ?? []) have.set(l, (have.get(l) ?? 0) + 1);
+    return lines.every((l) => {
+      const n = have.get(l) ?? 0;
+      have.set(l, n - 1);
+      return n > 0;
+    });
+  });
 }
 
 /**
@@ -59,6 +102,14 @@ export function buildImplementPrompt(c: ImplementContext): string {
   if (c.profileMd) parts.push(fence('repo_profile', c.profileMd));
   if (c.notes.length) parts.push(fence('maintainer_notes', c.notes.map((n) => `- ${n}`).join('\n')));
   if (c.prTemplate) parts.push(fence('pull_request_template', c.prTemplate));
+  if (c.reproduction) {
+    // The caller passes only a complete diff (a cut one is never offered as "add it as it is").
+    const diff = c.reproduction.diff;
+    parts.push(
+      `openCODE confirmed this bug before you started: the test below, written in an earlier run, fails with ${codeSpan(c.reproduction.command)}. Add it as it is, at the same path, so that command still runs it, and make it pass by fixing the bug, never by weakening or skipping the test. openCODE runs that command again after you finish.`,
+      fence('reproduction_test', diff),
+    );
+  }
   parts.push(
     'When done, report what you changed and the checks you ran with their results (in the report, not in the PR description), and propose a PR title and description.',
   );
@@ -115,6 +166,8 @@ export const VERIFICATION_MARKER = '<!-- opencode:verification -->';
 export function renderPrVerification(v: {
   commitSha: string | null;
   checks: readonly RenderedCheck[];
+  /** The confirmed reproduction the implementation was given: how its test failed before. */
+  reproduction?: { exitCode: number | null; baseSha: string; testKept?: boolean | null } | null;
   review?: {
     verdict: 'ready' | 'needs-changes';
     mustFix: number;
@@ -131,7 +184,21 @@ export function renderPrVerification(v: {
         : c.exitCode === null
           ? 'could not run'
           : `failed (exit ${c.exitCode})`;
-    lines.push(`- ${codeSpan(c.command)}: ${verdict}`);
+    if (c.kind === 'reproduction' && v.reproduction) {
+      // Both results are openCODE's own runs of the same command: before (at the reproduction's
+      // base) and after (on this commit).
+      const before = `failed before the change (exit ${v.reproduction.exitCode ?? '?'} on ${v.reproduction.baseSha.slice(0, 7)})`;
+      const passes = c.exitCode === 0 && !c.timedOut;
+      // "Passes now" is claimed only for the same test: a changed one proves nothing about the fix.
+      const now = !passes
+        ? `still ${verdict}`
+        : v.reproduction.testKept
+          ? 'passes now'
+          : v.reproduction.testKept === false
+            ? "passes now, but its test was changed, so this doesn't confirm the fix"
+            : "passes now (openCODE couldn't check that its test is unchanged)";
+      lines.push(`- Reproduction test ${codeSpan(c.command)}: ${before}, ${now}`);
+    } else lines.push(`- ${codeSpan(c.command)}: ${verdict}`);
   }
   const r = v.review;
   const findings = (n: number) => `${n} must-fix finding${n === 1 ? '' : 's'}`;
@@ -167,6 +234,7 @@ export function withVerification(body: string, verification: string): string {
 
 /** A check openCODE ran itself, as the Markdown needs it (see `pipeline/checks.ts`). */
 export interface RenderedCheck {
+  kind?: string;
   command: string;
   exitCode: number | null;
   timedOut: boolean;

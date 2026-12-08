@@ -302,6 +302,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('F');
     await ui.waitFor(/Reproduced \(\$0\.05\)/);
     expect(reproRuns()).toBe(2);
+    // Implementing keeps the confirmed test: the dialog says openCODE runs it afterwards.
+    await ui.press('i');
+    await ui.waitFor('reproduction: sh repro.sh');
+    await ui.press('n');
     ui.app.unmount();
   });
 

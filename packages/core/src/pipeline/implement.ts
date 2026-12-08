@@ -16,7 +16,9 @@ import { buildReviewFixPrompt } from '../claude/review-prompt.js';
 import { runSelfReview, type SelfReviewResult } from './self-review.js';
 import {
   buildFixPrompt,
+  addedLinesByFile,
   buildImplementPrompt,
+  reproductionTestKept,
   IMPLEMENT_SYSTEM_PROMPT,
   ImplementOutputSchema,
   renderImplementMd,
@@ -34,7 +36,6 @@ import { advanceItemStatus, getItem, type Item } from '../store/items.js';
 import { listNotes } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
-import type { ProfileCommands } from '../db/schema.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
 import {
@@ -46,6 +47,7 @@ import {
   type CheckResult,
 } from './checks.js';
 import { checksHash } from '../rpc/checks.js';
+import { planReproductionId, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
 
@@ -98,6 +100,21 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   reviewNote: z.string().nullable().default(null),
   /** The approved plan this implementation carried out (reviews compare against it). */
   planMd: z.string().nullable().default(null),
+  /** The confirmed reproduction it was given; its test runs as the `reproduction` check. */
+  reproduction: z
+    .object({
+      analysisId: z.number().int().positive(),
+      command: z.string(),
+      /** openCODE's run of the command before the change, at `baseSha`. */
+      exitCode: z.number().int().nullable(),
+      baseSha: z.string(),
+      /** Lines the reproduction's test added, per file (`addedLinesByFile`). */
+      testLines: z.record(z.string(), z.array(z.string())).default({}),
+      /** Whether the implementation still adds all of them unchanged (null: not checked). */
+      testKept: z.boolean().nullable().default(null),
+    })
+    .nullable()
+    .default(null),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -109,6 +126,77 @@ export interface ImplementResult {
   /** PR description draft (used when opening the PR); null when nothing changed. */
   prDraft: Draft | null;
 }
+
+/** The marker `reproduceItem` adds to a diff it had to cut. */
+const DIFF_CUT_MARKER = '\n… (cut at ';
+
+/**
+ * The reproduction an implementation of this item would be given: the latest one, if openCODE
+ * confirmed it, its test diff is complete, and it was made for the current plan (after it, or the
+ * plan was written from it). Otherwise none: an unconfirmed, cut or stale test isn't imposed.
+ */
+function usableReproduction(deps: AnalysisDeps, item: Item) {
+  if (item.kind !== 'issue') return null;
+  const a = latestAnalysisOf(deps.db, item.id, ['reproduce']);
+  const r = a && ReproduceRecordSchema.safeParse(a.output);
+  if (!a || !r?.success) return null;
+  const { verdict, command, diff } = r.data;
+  if (verdict !== 'confirmed' || !command?.trim() || !diff.trim() || diff.includes(DIFF_CUT_MARKER))
+    return null;
+  const plan = latestAnalysisOf(deps.db, item.id, ['plan', 'refine']);
+  if (plan && plan.id > a.id && planReproductionId(plan.output) !== a.id) return null;
+  const testLines = addedLinesByFile(diff);
+  if (!Object.keys(testLines).length) return null;
+  return {
+    record: {
+      analysisId: a.id,
+      command,
+      exitCode: r.data.run?.exitCode ?? null,
+      baseSha: r.data.baseSha,
+      testLines,
+      testKept: null,
+    } satisfies NonNullable<ImplementRecord['reproduction']>,
+    diff,
+  };
+}
+
+/**
+ * What an implement run (`purpose: 'implement'`) or a re-check (`'check'`) of this item will run,
+ * in order: the repo's checks, then a reproduction's test. The confirmations show exactly this, and
+ * `checksHash` pins all of it.
+ */
+export function implementationChecks(
+  deps: AnalysisDeps,
+  itemId: number,
+  purpose: 'implement' | 'check',
+): CheckCommand[] {
+  const item = getItem(deps.db, itemId);
+  const repo = getRepo(deps.db, item.repoId);
+  const repro =
+    purpose === 'implement'
+      ? usableReproduction(deps, item)?.record
+      : currentImplementation(deps, itemId)?.record.reproduction;
+  return [
+    ...resolveCheckCommands(repo.settings, getProfile(deps.db, repo.id)?.commands),
+    ...(repro ? [reproductionCheck(repro)] : []),
+  ];
+}
+
+/** Refuse if what would run differs from what the user confirmed (`checksHash`). */
+function assertConfirmed(repo: Repo, commands: readonly CheckCommand[], confirmed: string | undefined): void {
+  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
+    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
+    throw new ConflictError(
+      `The checks for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
+    );
+  }
+}
+
+const reproductionCheck = (r: { command: string }): CheckCommand => ({
+  kind: 'reproduction',
+  command: r.command,
+  source: 'reproduction',
+});
 
 /** Branch for an item's implementation (AGENTS.md §6.2). */
 export const implementBranch = (item: Pick<Item, 'kind' | 'number'>) =>
@@ -170,7 +258,9 @@ export async function implementItem(
     );
   }
   const profile = getProfile(db, repo.id);
-  const commands = confirmedChecks(repo, profile?.commands, opts.checksHash);
+  const repro = usableReproduction(deps, item);
+  const commands = implementationChecks(deps, itemId, 'implement');
+  assertConfirmed(repo, commands, opts.checksHash);
 
   const defaultBranch = await mirror.freshen();
   const baseSha =
@@ -208,6 +298,7 @@ export async function implementItem(
           profileMd: profile?.profileMd ?? null,
           notes,
           prTemplate: readPrTemplate(worktree),
+          reproduction: repro ? { command: repro.record.command, diff: repro.diff } : null,
         }),
         cwd: worktree,
         model,
@@ -441,6 +532,15 @@ export async function implementItem(
       }
     }
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
+    // Did the final change keep the reproduction's test as it was? Only then does it passing count.
+    const reproduction = repro
+      ? {
+          ...repro.record,
+          testKept: commitSha
+            ? reproductionTestKept(repro.record.testLines, await mirror.worktreeDiff(worktree, baseSha))
+            : false,
+        }
+      : null;
     const record: ImplementRecord = {
       ...out,
       branch,
@@ -453,6 +553,7 @@ export async function implementItem(
       review,
       reviewNote,
       planMd: plan.outputMd,
+      reproduction,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -552,26 +653,6 @@ export async function reviewImplementation(
   return r;
 }
 
-/**
- * The checks to run, refusing if they differ from the ones the user confirmed. Profile commands
- * come from Claude reading the repo and refresh when its default branch moves, so they can change
- * between the confirmation and the run.
- */
-function confirmedChecks(
-  repo: Repo,
-  profile: ProfileCommands | null | undefined,
-  confirmed: string | undefined,
-): CheckCommand[] {
-  const commands = resolveCheckCommands(repo.settings, profile);
-  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
-    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
-    throw new ConflictError(
-      `The check commands for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
-    );
-  }
-  return commands;
-}
-
 /** `{lint: 0, test: 1}`-style summary for the audit log (null = didn't finish). */
 const summarizeChecks = (checks: readonly CheckResult[]) =>
   Object.fromEntries(checks.map((c) => [c.kind, c.exitCode]));
@@ -589,10 +670,11 @@ export async function recheckImplementation(
   if (!cur) throw new ImplementError('No implementation to check. Implement the item first.');
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
-  const commands = confirmedChecks(repo, getProfile(deps.db, repo.id)?.commands, opts.checksHash);
+  const commands = implementationChecks(deps, itemId, 'check');
+  assertConfirmed(repo, commands, opts.checksHash);
   if (!commands.length) {
     throw new ImplementError(
-      `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
+      `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
   }
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
@@ -612,7 +694,15 @@ export async function recheckImplementation(
       const diff = await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha);
       if (sha256(diff) !== review.diffHash) review = { ...review, stale: true };
     }
-    const record: ImplementRecord = { ...cur.record, checks, fixStopped, reviewNote, review };
+    // The user may have changed the worktree since: check the reproduction's test again too.
+    const reproduction = cur.record.reproduction && {
+      ...cur.record.reproduction,
+      testKept: reproductionTestKept(
+        cur.record.reproduction.testLines,
+        await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
+      ),
+    };
+    const record: ImplementRecord = { ...cur.record, checks, fixStopped, reviewNote, review, reproduction };
     const analysis = replaceAnalysisOutput(
       deps.db,
       cur.analysis.id,

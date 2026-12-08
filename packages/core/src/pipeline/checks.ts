@@ -8,11 +8,15 @@ import type { ProfileCommands, RepoSettings } from '../db/schema.js';
  * is what the commands actually did (exit codes and output), not what Claude says it saw.
  */
 
+/** The repo's own checks, from its settings or profile. */
 export const CHECK_KINDS = ['lint', 'test'] as const;
 export type CheckKind = (typeof CHECK_KINDS)[number];
+/** Everything openCODE runs on an implementation: the repo's checks, and a confirmed reproduction's test. */
+export const CHECK_RESULT_KINDS = [...CHECK_KINDS, 'reproduction'] as const;
+export type CheckResultKind = (typeof CHECK_RESULT_KINDS)[number];
 
 export const CheckResultSchema = z.object({
-  kind: z.enum(CHECK_KINDS),
+  kind: z.enum(CHECK_RESULT_KINDS),
   command: z.string(),
   /** null when the command didn't finish (timed out or couldn't start). */
   exitCode: z.number().int().nullable(),
@@ -27,9 +31,9 @@ export const checkPassed = (c: CheckResult) => c.exitCode === 0;
 
 /** Where a command came from, so the user can tell what will run and why. */
 export interface CheckCommand {
-  kind: CheckKind;
+  kind: CheckResultKind;
   command: string;
-  source: 'repo setting' | 'profile';
+  source: 'repo setting' | 'profile' | 'reproduction';
 }
 
 /**
