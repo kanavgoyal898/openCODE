@@ -490,6 +490,12 @@ export function reproductionOf(d: Detail) {
   };
 }
 
+/** The confirmed reproduction's command, which an implementation keeps and openCODE re-runs. */
+export function confirmedReproductionCommand(d: Detail): string | null {
+  const r = reproductionOf(d)?.record;
+  return r?.verdict === 'confirmed' && r.command?.trim() ? r.command : null;
+}
+
 /** A `reproduce.run` result's verdict in words, or null if this client can't read the record. */
 export function reproductionVerdictText(record: unknown): string | null {
   const parsed = ReproduceRecordSchema.safeParse(record);

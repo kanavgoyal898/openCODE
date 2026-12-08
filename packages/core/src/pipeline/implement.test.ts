@@ -188,6 +188,61 @@ describe('implementItem', () => {
     }
   });
 
+  it("keeps a confirmed reproduction's test and shows it failing before and passing after", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    const reproduce = (verdict: string) =>
+      saveAnalysis(h.db, {
+        itemId: item.id,
+        stage: 'reproduce',
+        inputHash: `r-${verdict}`,
+        output: {
+          reproduced: true,
+          command: 'node repro.test.js',
+          failureSignal: 'TypeError',
+          testFiles: [{ path: 'repro.test.js', what: 'run(null)' }],
+          observed: 'crash',
+          notes: '',
+          verdict,
+          baseSha: 'abcdef1234567890abcdef1234567890abcdef12',
+          run: { exitCode: 1, timedOut: false, outputTail: 'TypeError', durationMs: 1, signalSeen: true },
+          diff: '+++ b/repro.test.js\n+run(null)',
+        },
+      });
+    const r0 = reproduce('confirmed');
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    const r = await implementItem(deps, item.id, {
+      checksHash: checksHash([{ kind: 'test', command: 'npm test' }]), // pins the repo's checks only
+    });
+
+    const prompt = runner.mock.calls[0]![0].prompt;
+    expect(prompt).toContain('fails with `node repro.test.js`');
+    expect(prompt).toContain('+run(null)'); // the test to keep
+    expect(r.output.checks).toMatchObject([
+      { kind: 'test', command: 'npm test' },
+      { kind: 'reproduction', command: 'node repro.test.js', exitCode: 0 },
+    ]);
+    expect(r.output.reproduction).toMatchObject({ analysisId: r0.id, exitCode: 1 });
+    expect(r.prDraft?.body).toContain(
+      '- Reproduction test `node repro.test.js`: failed before the change (exit 1 on abcdef1), passes now',
+    );
+
+    // A re-check runs it again, even with no repo command known.
+    updateRepo(h.db, repo.id, { settings: { checks: { test: '' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 1, timedOut: false, output: 'TypeError' }));
+    const again = await recheckImplementation(deps, item.id);
+    expect(again.checks).toMatchObject([{ kind: 'reproduction', exitCode: 1 }]);
+    expect(listDrafts(h.db, { itemId: item.id, type: 'pr', status: 'draft' })[0]?.body).toContain(
+      'failed before the change (exit 1 on abcdef1), still failed (exit 1)',
+    );
+
+    // An unconfirmed reproduction gives the implementation nothing.
+    reproduce('unconfirmed');
+    await implementItem(deps, item.id, { restart: true });
+    expect(runner.mock.calls.at(-1)![0].prompt).not.toContain('repro.test.js');
+  });
+
   it('runs only the commands the user confirmed, and releases the budget before running them', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });

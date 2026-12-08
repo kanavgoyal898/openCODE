@@ -40,7 +40,15 @@ export interface ImplementContext {
   notes: string[];
   /** The repository's pull request template, if it has one (repository content: fenced as data). */
   prTemplate?: string | null;
+  /**
+   * A reproduction openCODE confirmed: the failing test an earlier approved run wrote from the
+   * plan, and the command that showed it failing (ADR 0007). Never issue text.
+   */
+  reproduction?: { command: string; diff: string } | null;
 }
+
+/** Characters of the reproduction test's diff given to the implementation run. */
+const REPRODUCTION_DIFF_LIMIT = 20_000;
 
 /**
  * The implementation prompt deliberately carries the APPROVED PLAN, not the raw issue or comment
@@ -59,6 +67,16 @@ export function buildImplementPrompt(c: ImplementContext): string {
   if (c.profileMd) parts.push(fence('repo_profile', c.profileMd));
   if (c.notes.length) parts.push(fence('maintainer_notes', c.notes.map((n) => `- ${n}`).join('\n')));
   if (c.prTemplate) parts.push(fence('pull_request_template', c.prTemplate));
+  if (c.reproduction) {
+    const diff =
+      c.reproduction.diff.length > REPRODUCTION_DIFF_LIMIT
+        ? `${c.reproduction.diff.slice(0, REPRODUCTION_DIFF_LIMIT)}\n…[truncated]`
+        : c.reproduction.diff;
+    parts.push(
+      `openCODE confirmed this bug before you started: the test below, written in an earlier run, fails with ${codeSpan(c.reproduction.command)}. Add it as it is, at the same path, so that command still runs it, and make it pass by fixing the bug, never by weakening or skipping the test. openCODE runs that command again after you finish.`,
+      fence('reproduction_test', diff),
+    );
+  }
   parts.push(
     'When done, report what you changed and the checks you ran with their results (in the report, not in the PR description), and propose a PR title and description.',
   );
@@ -115,6 +133,8 @@ export const VERIFICATION_MARKER = '<!-- opencode:verification -->';
 export function renderPrVerification(v: {
   commitSha: string | null;
   checks: readonly RenderedCheck[];
+  /** The confirmed reproduction the implementation was given: how its test failed before. */
+  reproduction?: { exitCode: number | null; baseSha: string } | null;
   review?: {
     verdict: 'ready' | 'needs-changes';
     mustFix: number;
@@ -131,7 +151,14 @@ export function renderPrVerification(v: {
         : c.exitCode === null
           ? 'could not run'
           : `failed (exit ${c.exitCode})`;
-    lines.push(`- ${codeSpan(c.command)}: ${verdict}`);
+    if (c.kind === 'reproduction' && v.reproduction) {
+      // Both results are openCODE's own runs of the same command: before (at the reproduction's
+      // base) and after (on this commit).
+      const before = `failed before the change (exit ${v.reproduction.exitCode ?? '?'} on ${v.reproduction.baseSha.slice(0, 7)})`;
+      lines.push(
+        `- Reproduction test ${codeSpan(c.command)}: ${before}, ${c.exitCode === 0 && !c.timedOut ? 'passes now' : `still ${verdict}`}`,
+      );
+    } else lines.push(`- ${codeSpan(c.command)}: ${verdict}`);
   }
   const r = v.review;
   const findings = (n: number) => `${n} must-fix finding${n === 1 ? '' : 's'}`;
@@ -167,6 +194,7 @@ export function withVerification(body: string, verification: string): string {
 
 /** A check openCODE ran itself, as the Markdown needs it (see `pipeline/checks.ts`). */
 export interface RenderedCheck {
+  kind?: string;
   command: string;
   exitCode: number | null;
   timedOut: boolean;

@@ -22,6 +22,7 @@ import {
   line1,
   postableDraft,
   prDraft,
+  confirmedReproductionCommand,
   reproductionOf,
   reproductionVerdictText,
   workable,
@@ -824,6 +825,8 @@ export function Dashboard(props: DashboardProps) {
           commands: { kind: string; command: string }[];
           fixRounds: number;
         }>('repos.checks', { id: d.repo.id });
+        // The confirmed reproduction's test runs too (shown, but not part of the repo's pinned checks).
+        const repro = confirmedReproductionCommand(d);
         dispatch({
           type: 'mode',
           mode: {
@@ -835,7 +838,10 @@ export function Dashboard(props: DashboardProps) {
               branch: `opencode/${d.item.kind}-${d.item.number}`,
               repo: `${d.repo.owner}/${d.repo.name}`,
               restart: Boolean(d.impl),
-              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checks: [
+                ...checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+                ...(repro ? [`reproduction: ${line1(repro)}`] : []),
+              ],
               checksHash: checksHash(checks),
               fixRounds,
             },
@@ -874,7 +880,8 @@ export function Dashboard(props: DashboardProps) {
           commands: { kind: string; command: string }[];
           fixRounds: number;
         }>('repos.checks', { id: d.repo.id });
-        if (!checks.length) {
+        const repro = d.impl?.reproduction?.command;
+        if (!checks.length && !repro) {
           throw new Error(
             `No test or lint command is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
           );
@@ -887,7 +894,10 @@ export function Dashboard(props: DashboardProps) {
               type: 'runChecks',
               itemId: d.item.id,
               ref: itemRef(d.item),
-              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checks: [
+                ...checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+                ...(repro ? [`reproduction: ${line1(repro)}`] : []),
+              ],
               checksHash: checksHash(checks),
             },
           },

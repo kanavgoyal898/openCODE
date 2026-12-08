@@ -267,7 +267,7 @@ Each stage works the same way:
 
 ## Implementation runs (`packages/core/src/pipeline/implement.ts`)
 
-[ADR 0004](adr/0004-implementation-runs-follow-the-approved-plan.md) describes the security model.
+[ADR 0004](adr/0004-implementation-runs-follow-the-approved-plan.md) describes the security model. If the issue's latest reproduction is confirmed, the prompt also carries its test diff and command (`reproduction_test`, ADR 0007). The command joins the checks as kind `reproduction` (`CHECK_RESULT_KINDS`), and the record stores `reproduction` (the analysis id, the command, and the exit code and base before). `renderPrVerification` writes "failed before the change …, passes now" from those two runs.
 
 1. **Preconditions.** The item is open and has a plan (the latest `plan` or `refine`; the user's edit wins). An existing implementation needs `restart`.
 2. **Worktree.** `RepoMirror.branchWorktree` creates `wt/impl-<kind>-<n>` on branch `opencode/<kind>-<n>`, based on the default branch for issues or the PR head for PRs. A restart resets both.

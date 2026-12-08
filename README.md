@@ -464,6 +464,8 @@ It runs in a throwaway worktree that is removed afterwards. The test is kept as 
 
 The result then feeds the plan. Plans for bugs now include a **Reproduction** section (steps, expected, actual). After a reproduction, `show` and the dashboard suggest planning again (`opencode plan <ref>` or **p**), or refining instead if you edited the plan, so your edits are kept. The new plan gets the verified result and the test, so a confirmed failure has to be explained by the root cause and its test stays in the test plan, while an unconfirmed one makes Claude reconsider. A refinement made after a reproduction gets it too. This runs read-only like any plan.
 
+Once a reproduction is **confirmed**, implementing (`opencode implement` or **i**) keeps its failing test. Claude must make the test pass without weakening it, and openCODE runs its command after the change as one more check, next to the repo's lint and tests (the confirmation lists it). The PR's Verification section then says, from openCODE's own runs: ``Reproduction test `cmd`: failed before the change (exit 1 on abc1234), passes now``.
+
 ### Fix an issue and open a pull request
 
 1. **Implement.** Press **i** (or run `opencode implement <ref>`). Claude carries out **the plan as you approved it**; it never sees the raw issue text. The work happens in a separate git worktree on the branch `opencode/issue-<n>`, and the result is committed locally. Nothing is pushed. openCODE asks you to confirm first, because Claude will edit files and run commands, including the repo's own build and test scripts, on your machine. Each run is capped by `budget.implementRunUsd` (default $3). See [ADR 0004](docs/adr/0004-implementation-runs-follow-the-approved-plan.md).

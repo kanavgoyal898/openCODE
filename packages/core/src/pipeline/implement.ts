@@ -46,6 +46,7 @@ import {
   type CheckResult,
 } from './checks.js';
 import { checksHash } from '../rpc/checks.js';
+import { ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
 
@@ -98,6 +99,17 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   reviewNote: z.string().nullable().default(null),
   /** The approved plan this implementation carried out (reviews compare against it). */
   planMd: z.string().nullable().default(null),
+  /** The confirmed reproduction it was given; its test runs as the `reproduction` check. */
+  reproduction: z
+    .object({
+      analysisId: z.number().int().positive(),
+      command: z.string(),
+      /** openCODE's run of the command before the change, at `baseSha`. */
+      exitCode: z.number().int().nullable(),
+      baseSha: z.string(),
+    })
+    .nullable()
+    .default(null),
 });
 export type ImplementRecord = z.infer<typeof ImplementRecordSchema>;
 
@@ -109,6 +121,32 @@ export interface ImplementResult {
   /** PR description draft (used when opening the PR); null when nothing changed. */
   prDraft: Draft | null;
 }
+
+/**
+ * The item's latest reproduction, if openCODE confirmed it: the implementation keeps its test and
+ * openCODE runs its command as a check. An unconfirmed or newer failed attempt gives nothing.
+ */
+function confirmedReproduction(deps: AnalysisDeps, item: Item) {
+  if (item.kind !== 'issue') return null;
+  const a = latestAnalysisOf(deps.db, item.id, ['reproduce']);
+  const r = a && ReproduceRecordSchema.safeParse(a.output);
+  if (!a || !r?.success || r.data.verdict !== 'confirmed' || !r.data.command?.trim()) return null;
+  return {
+    record: {
+      analysisId: a.id,
+      command: r.data.command,
+      exitCode: r.data.run?.exitCode ?? null,
+      baseSha: r.data.baseSha,
+    },
+    diff: r.data.diff,
+  };
+}
+
+const reproductionCheck = (r: { command: string }): CheckCommand => ({
+  kind: 'reproduction',
+  command: r.command,
+  source: 'reproduction',
+});
 
 /** Branch for an item's implementation (AGENTS.md §6.2). */
 export const implementBranch = (item: Pick<Item, 'kind' | 'number'>) =>
@@ -170,7 +208,11 @@ export async function implementItem(
     );
   }
   const profile = getProfile(db, repo.id);
-  const commands = confirmedChecks(repo, profile?.commands, opts.checksHash);
+  const repro = confirmedReproduction(deps, item);
+  const commands = [
+    ...confirmedChecks(repo, profile?.commands, opts.checksHash),
+    ...(repro ? [reproductionCheck(repro.record)] : []),
+  ];
 
   const defaultBranch = await mirror.freshen();
   const baseSha =
@@ -208,6 +250,7 @@ export async function implementItem(
           profileMd: profile?.profileMd ?? null,
           notes,
           prTemplate: readPrTemplate(worktree),
+          reproduction: repro ? { command: repro.record.command, diff: repro.diff } : null,
         }),
         cwd: worktree,
         model,
@@ -453,6 +496,7 @@ export async function implementItem(
       review,
       reviewNote,
       planMd: plan.outputMd,
+      reproduction: repro?.record ?? null,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -589,7 +633,10 @@ export async function recheckImplementation(
   if (!cur) throw new ImplementError('No implementation to check. Implement the item first.');
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
-  const commands = confirmedChecks(repo, getProfile(deps.db, repo.id)?.commands, opts.checksHash);
+  const commands = [
+    ...confirmedChecks(repo, getProfile(deps.db, repo.id)?.commands, opts.checksHash),
+    ...(cur.record.reproduction ? [reproductionCheck(cur.record.reproduction)] : []),
+  ];
   if (!commands.length) {
     throw new ImplementError(
       `No test or lint command is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
