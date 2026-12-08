@@ -37,6 +37,9 @@ export interface ProfileCommands {
 export interface RepoSettings {
   pollIntervalSec?: number;
   models?: { triage?: string; plan?: string; deep?: string };
+  /** What runs automatically on new or updated items (overrides `analysis.auto`). */
+  auto?: 'off' | 'triage' | 'plan';
+  /** Deprecated: with `auto: plan`, stop after triage. */
   lazy?: boolean;
   paused?: boolean;
   /**

@@ -7,7 +7,7 @@ export interface WireRepo {
   id: number;
   owner: string;
   name: string;
-  settings: { paused?: boolean; lazy?: boolean };
+  settings: { paused?: boolean; lazy?: boolean; auto?: 'off' | 'triage' | 'plan' };
   lastPolledAt: string | null;
 }
 export interface WireItem {
@@ -283,6 +283,8 @@ export function repoMeta(repo: WireRepo, now = Date.now()): string[] {
   const out: string[] = [];
   const age = shortAge(repo.lastPolledAt, now);
   out.push(!age ? 'not polled yet' : age === 'now' ? 'polled just now' : `polled ${age} ago`);
+  // Only a repo's own setting is known here; the config's default (`off`) shows nothing.
+  if (repo.settings.auto && repo.settings.auto !== 'off') out.push(`auto ${repo.settings.auto}`);
   if (repo.settings.lazy) out.push('lazy');
   if (repo.settings.paused) out.push('paused');
   return out;

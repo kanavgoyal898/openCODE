@@ -8,6 +8,7 @@ import {
   clearItemQueued,
   ConflictError,
   ConfigSchema,
+  autoAnalysisFor,
   createRepo,
   deleteAnalysis,
   deleteDraft,
@@ -43,6 +44,7 @@ import {
   parseGitHub,
   planItem,
   pollRepo,
+  prefilterItem,
   processItem,
   recordEvent,
   refineItem,
@@ -287,8 +289,10 @@ export class DaemonService {
     this.assertNotRemoving(repoId);
     return this.queue.enqueue({
       key: `poll:${repoId}`,
-      // Polls don't touch worktrees, so they don't wait behind a long analysis of the same repo.
+      // Polls don't touch worktrees, so they don't wait behind a long analysis of the same repo,
+      // and use their own lane, so they don't wait for a free Claude slot either.
       group: `poll:${repoId}`,
+      lane: 'io',
       priority,
       run: () => this.pollOnce(repoId),
     });
@@ -301,10 +305,18 @@ export class DaemonService {
   }
 
   processJob(itemId: number, priority: Priority): Promise<ProcessOutcome> {
+    // Background work follows the repo's `auto` setting (ADR 0008); a user request runs as asked.
+    const item = getItem(this.o.db, itemId);
+    const auto =
+      priority === 'background' ? autoAnalysisFor(getRepo(this.o.db, item.repoId), this.config) : 'plan';
+    if (auto === 'off') {
+      clearItemQueued(this.o.db, itemId); // e.g. queued before auto analysis was turned off
+      return Promise.resolve({ action: 'filtered', reason: 'automatic analysis is off' });
+    }
     return this.analysisJob('process', itemId, priority, async () => {
       let outcome: ProcessOutcome;
       try {
-        outcome = await processItem(this.analysisDeps, itemId);
+        outcome = await processItem(this.analysisDeps, itemId, { through: auto });
       } catch (err) {
         // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
         // Claude error, whose cost is already recorded) is not retried automatically.
@@ -341,17 +353,27 @@ export class DaemonService {
       }
       let imported = 0;
       let queued = 0;
+      // With automatic analysis off, nothing is queued: new items are only announced (no Claude).
+      const auto = autoAnalysisFor(repo, this.config);
+      const announced: { itemId: number; ref: string; title: string }[] = [];
       for (const raw of res.items) {
         // On the first poll PR details are fetched lazily (when analysed) to save API calls.
         const n = first ? raw : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
         // First poll: create as `backlog` atomically. Later: mark changed open items as queued in
         // the same write, so the work survives a crash or shutdown before it runs.
-        const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: true });
+        const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: auto !== 'off' });
         if (!r.changed) continue;
         imported++;
         if (r.item.queuedAt) {
           queued++;
           this.background(this.processJob(r.item.id, 'background'));
+        } else if (!first && r.created && prefilterItem(this.analysisDeps, r.item.id).pass) {
+          // The free filters still run (a bot's item is ignored without spending anything).
+          announced.push({
+            itemId: r.item.id,
+            ref: `${repo.owner}/${repo.name}#${n.number}`,
+            title: n.title,
+          });
         }
         this.emitter.notify('item.changed', { itemId: r.item.id, repoId });
       }
@@ -359,6 +381,7 @@ export class DaemonService {
       this.pollFailures.delete(repoId);
       if (res.truncated) this.log(`${repo.owner}/${repo.name}: poll truncated at the page cap`);
       this.emitter.notify('repo.polled', { repoId, imported, queued });
+      if (announced.length) this.announceNew(repo, announced);
       return { status: 'ok', imported, queued };
     } catch (err) {
       const prev = this.pollFailures.get(repoId);
@@ -367,6 +390,24 @@ export class DaemonService {
       recordEvent(db, { type: 'poll.failed', repoId, detail: { message } });
       this.emitter.notify('repo.polled', { repoId, error: message });
       throw err;
+    }
+  }
+
+  /** New items found by a poll while automatic analysis is off: an alert, no Claude. */
+  private announceNew(repo: Repo, items: { itemId: number; ref: string; title: string }[]): void {
+    this.emitter.notify('item.new', { repoId: repo.id, items });
+    if (
+      !this.stopping &&
+      this.config.notifications.os &&
+      this.emitter.subscriberCount() === 0 &&
+      this.o.notifier
+    ) {
+      const shown = items.slice(0, 3).map((i) => `#${i.ref.split('#')[1]} ${i.title}`);
+      const more = items.length > 3 ? `\n…and ${items.length - 3} more` : '';
+      void this.o.notifier(
+        `openCODE · ${items.length} new in ${repo.owner}/${repo.name}`,
+        `${shown.join('\n')}${more}`,
+      );
     }
   }
 

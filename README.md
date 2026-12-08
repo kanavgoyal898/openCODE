@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe5196.svg)](https://www.conventionalcommits.org)
 
-**Watch the open-source repos you care about. Have Claude Code triage every new issue and PR, write a plan, and draft the comment, all before you write a line of code.**
+**Watch the open-source repos you care about. See every new issue and PR as it arrives, and have Claude Code triage it, write a plan and draft the comment when you ask, all before you write a line of code.**
 
 openCODE is a local tool for open-source contributors and maintainers. You tell it which GitHub repositories to watch. When an issue or pull request is opened or updated, it alerts you and runs the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) in headless mode against a local copy of the repository. For each item you get:
 
@@ -77,7 +77,7 @@ You don't need to know anything about how openCODE works inside to use it. The [
 
 4. **Watch a repository.** Press **n**, type `owner/name` (for example `octocat/Hello-World`) and press **enter**. Or, from a shell: `opencode add octocat/Hello-World`.
 
-   Issues and PRs that are **already open** when you add a repo go to the **Backlog** without being analysed, so a large project doesn't spend your credits on day one. From then on, every new or updated item is triaged automatically. To analyse something from the backlog, select it and press **p**.
+   Issues and PRs that are **already open** when you add a repo go to the **Backlog** without being analysed, so a large project doesn't spend your credits on day one. From then on, new items are listed and announced as they arrive, but **Claude runs only when you ask**: press **t** to triage or **p** to plan, in any group. To have new items triaged (or triaged and planned) automatically, set `analysis.auto` (see [Configuration](#configuration)).
 
 5. **Review what Claude prepared.** Select an item to see its triage, plan and draft. Press **e** to edit the draft in your editor, then **a** to review and post it. openCODE shows the exact text and posts only after you press **y**.
 
@@ -139,7 +139,8 @@ flowchart TD
   isnew -->|yes| backlog["Backlog<br/>(analysed only if you ask)"]
   isnew -->|no| filter{"2. Filter (free)<br/>bot? draft PR? excluded label?"}
   filter -->|dropped| skip["Not analysed<br/>(marked ignored)"]
-  filter -->|kept| triage["3. Triage (Haiku, cheap)<br/>relevant? category? difficulty?"]
+  filter -->|kept| alertnew["Listed and announced ($0)"]
+  alertnew -.->|"you press t or p<br/>(or analysis.auto)"| triage["3. Triage (Haiku, cheap)<br/>relevant? category? difficulty?"]
   triage -->|not relevant| dim["Shown dimmed"]
   triage -->|relevant| cache{"4. Same inputs<br/>analysed before?"}
   cache -->|yes| reuse["Reuse the cached plan ($0)"]
@@ -156,7 +157,7 @@ flowchart TD
 ```
 
 1. **Poll.** Every `pollIntervalSec` (5 minutes by default), the scheduler asks GitHub for issues and PRs updated since the last poll. When you first add a repo, the items already open go to the **backlog** without being analysed, so a big repo doesn't use up credits on day one.
-2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call.
+2. **Filter (free).** Rule-based filters drop bots, draft PRs, excluded labels and keywords before any Claude call. What's left is listed and announced. **Nothing below runs until you ask** (**t**, **p**, `opencode triage|plan`), unless you turned on `analysis.auto`.
 3. **Triage (cheap).** A short Haiku run decides whether the item is relevant and estimates its category and difficulty.
 4. **Cache.** Every analysis is stored with a hash of everything that went into it: the item's title, body, labels, state and head SHA; its comments; the repo profile version; your notes; the model; and the prompt version. If none of that changed, the stored result is reused for free. Switching models or editing a note means a new, paid run.
 5. **Plan.** For relevant items, a Sonnet run in a fresh worktree of the repo writes the plan and, if useful, a draft comment or review. The prompt includes the cached **repo profile**, so Claude doesn't re-explore the codebase each time.
@@ -229,15 +230,15 @@ openCODE uses **your** Claude account through the Claude Code CLI, so analyses c
 
 | Mechanism              | What it does                                                                                                                                                   |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backlog on first add   | Items already open when you add a repo aren't analysed until you ask.                                                                                          |
+| Analysis on request    | Claude runs only when you ask (`analysis.auto` is `off` by default); polling and the free filters cost nothing.                                                |
+| Backlog on first add   | Items already open when you add a repo aren't analysed until you ask, even with `analysis.auto` on.                                                            |
 | Free filters first     | Bots, draft PRs, excluded labels and keywords are dropped before Claude sees anything.                                                                         |
 | Cheap triage           | Haiku decides relevance first; only relevant items get a Sonnet plan.                                                                                          |
 | Content-hash cache     | Asking again about an unchanged item reuses the stored result for $0.                                                                                          |
 | Repo profile           | A summary of the project is built once and reused, so each plan doesn't start by exploring the codebase.                                                       |
-| Lazy mode              | With `analysis.lazy` on, plans run only when you ask for one (`p` or `opencode plan`); triage still runs.                                                      |
 | Per-run and daily caps | Each run is capped (`budget.perRunUsd`, default $1; implementations `budget.implementRunUsd`, default $3), and so is each day (`budget.dailyUsd`, default $5). |
 
-When the daily cap is reached, automatic analyses are held and resume on their own after midnight (local time), or within a minute of raising the cap. A run you start yourself while the cap is used up is refused, with a message saying so.
+When the daily cap is reached, automatic analyses (with `analysis.auto` on) are held and resume on their own after midnight (local time), or within a minute of raising the cap. A run you start yourself while the cap is used up is refused, with a message saying so.
 
 To see what you've spent: `opencode cost` (today), `opencode history <ref>` (every run for one item, with model and cost), or press **c** in the dashboard.
 
@@ -351,7 +352,7 @@ flowchart TB
 
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
 - **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
-- **Each row** shows the item's status once it's past `new` (`triaged`, `analyzed`, `implementing`…), the triaged difficulty, the number of comments (`3c`), its labels and the time since its last activity. The item pane's title says when the repo was last polled and whether it is lazy or paused.
+- **Each row** shows the item's status once it's past `new` (`triaged`, `analyzed`, `implementing`…), the triaged difficulty, the number of comments (`3c`), its labels and the time since its last activity. The item pane's title says when the repo was last polled, its `auto` setting if it has one, and whether it is paused. A poll that finds new items shows a message (and rings the bell).
 - **The detail pane** starts with the item's header (kind, state, status, draft PR, author, comment count, PR head commit), a **Queued for analysis** line while it waits in the queue, and what Claude has cost for this item so far, failed runs included. Then come the **Description** the author wrote (the start of it, without the template instructions GitHub hides; **g** opens the rest on GitHub), the **Comments**, the triage, the plan, the **Reproduction** (its verdict, the command openCODE ran and the end of its output), the implementation, open drafts, a **History** of what was posted (with links) or discarded, and your notes.
 - **Comments** (issue comments, PR reviews and review comments) load from GitHub once the cursor rests on an item that has any. The latest 5 are shown, each cut short, and bots take one line; **C** shows all of the latest 40 in full. The daemon keeps them in memory for up to 5 minutes, or until a poll sees the item change on GitHub, so moving around the list doesn't use up your GitHub rate limit.
 - **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing, opening a pull request and removing a repo ask first too.
@@ -401,7 +402,7 @@ Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub UR
 | Area              | Commands                                                                                                                                 |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Daemon            | `status`, `daemon start/stop/restart/status/logs/install/uninstall`                                                                      |
-| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, lazy, pause, labels, models, check commands), `poll`                      |
+| Repos             | `add`, `remove [--purge]`, `repos`, `repo set` (poll interval, `--auto`, pause, labels, models, check commands), `poll`                  |
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                                                    |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                                       |
 | Implementation    | `reproduce [--deep \| --force]`, `implement [--deep \| --restart]`, `check`, `changes [--diff \| --review \| --discard]`, `pr [--draft]` |
@@ -502,32 +503,33 @@ opencode db import opencode-backup.json --on-conflict skip   # merge into an ins
 
 Settings live in `~/.opencode/config.json`. The file is validated on load, and missing keys get defaults. Change settings with `opencode config set <key> <value>` (it applies immediately), or edit the file and run `opencode daemon restart`. `opencode config get` prints them all.
 
-| Key                                             | Default                     | Meaning                                                                                                                                                                  |
-| ----------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                                                                                               |
-| `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                                                                                          |
-| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap |
-| `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                     |
-| `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run, fix rounds included                                                                                                             |
-| `implement.fixRounds`                           | `2`                         | When openCODE's checks fail after an implementation, how many times Claude gets the failures to fix them (0 turns it off)                                                |
-| `implement.selfReview`                          | `true`                      | After implementing, a read-only Claude run reviews the change; must-fix findings get one fix round                                                                       |
-| `analysis.lazy`                                 | `false`                     | Don't plan automatically: plans run only when you ask for one (`p`, `opencode plan`). Triage still runs                                                                  |
-| `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                  |
-| `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                             |
-| `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                                                  |
+| Key                                             | Default                     | Meaning                                                                                                                                                                                                                          |
+| ----------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                                                                                                                                                       |
+| `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                                                                                                                                                  |
+| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap                                                         |
+| `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                                                                             |
+| `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run, fix rounds included                                                                                                                                                                     |
+| `implement.fixRounds`                           | `2`                         | When openCODE's checks fail after an implementation, how many times Claude gets the failures to fix them (0 turns it off)                                                                                                        |
+| `implement.selfReview`                          | `true`                      | After implementing, a read-only Claude run reviews the change; must-fix findings get one fix round                                                                                                                               |
+| `analysis.auto`                                 | `off`                       | What runs on new or updated items without you asking: `off` (nothing; you press **t**/**p**), `triage` (a cheap Haiku triage), or `plan` (triage, then a plan for relevant items). Per repo: `opencode repo set <repo> --auto …` |
+| `analysis.lazy`                                 | `false`                     | Deprecated: with `analysis.auto plan`, stop after triage (the same as `analysis.auto triage`)                                                                                                                                    |
+| `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                                                                          |
+| `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                                                                                     |
+| `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                                                                                                          |
 
 Some examples:
 
 ```bash
 opencode config set budget.dailyUsd 2          # spend at most $2 a day
-opencode config set analysis.lazy true         # plan only when you ask (p or opencode plan)
+opencode config set analysis.auto triage       # triage new items automatically (default: off)
 opencode config set pollIntervalSec 900        # poll every 15 minutes
 opencode config set notifications.os false     # no OS notifications
 ```
 
 `opencode config set` refuses keys it doesn't know, so a typo can't silently do nothing.
 
-**Per-repo settings** (labels, poll interval, lazy mode, pause, models, and the test and lint commands openCODE runs after implementing) are set with `opencode repo set`; see `opencode repo set --help`. A repo setting only replaces the keys you set, so later changes to the global defaults still reach that repo. Pausing is also **space** in the dashboard.
+**Per-repo settings** (labels, poll interval, `--auto`, pause, models, and the test and lint commands openCODE runs after implementing) are set with `opencode repo set`; see `opencode repo set --help`. A repo setting only replaces the keys you set, so later changes to the global defaults still reach that repo. Pausing is also **space** in the dashboard.
 
 ## FAQ
 
@@ -541,7 +543,7 @@ It depends on how busy your repos are and which models you use. Spending is capp
 Yes, as long as your `gh` login can read them.
 
 **I added a repo and nothing was analysed. Is it broken?**
-Probably not. Items that were already open go to the **Backlog** on purpose. Only new or updated items are analysed automatically. Open the Backlog group and press **p** on anything you want analysed.
+No. Claude runs only when you ask: select an item and press **t** (triage) or **p** (plan). Items that were already open go to the **Backlog**, and new ones are listed and announced as they arrive. To analyse new items automatically, set `analysis.auto` to `triage` or `plan`.
 
 **Can I change what Claude wrote?**
 Yes. Drafts open in your editor with `e` in the dashboard or `opencode draft edit`; plans with `opencode plan <ref> --edit`; repo profiles with `opencode profile edit`. Your edits are never silently overwritten by a later run.

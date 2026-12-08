@@ -176,6 +176,22 @@ export function Dashboard(props: DashboardProps) {
         if (disposed) return c.close();
         c.onNotification((method, params) => {
           if (!REFRESH_EVENTS.has(method)) return;
+          if (method === 'item.new') {
+            const p = params as { items?: { ref?: string; title?: string }[] };
+            const items = p.items ?? [];
+            const first = items[0];
+            if (first) {
+              dispatch({
+                type: 'toast',
+                text:
+                  items.length === 1
+                    ? `New: ${first.ref ?? ''} ${line1(first.title ?? '')} (t triage · p plan)`
+                    : `${items.length} new items, e.g. ${first.ref ?? ''} ${line1(first.title ?? '')}`,
+                tone: 'info',
+              });
+              propsRef.current.bell?.();
+            }
+          }
           if (method === 'item.analyzed') {
             const p = params as { ref?: string; title?: string; summary?: string };
             dispatch({

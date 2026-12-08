@@ -9,8 +9,17 @@ export interface JobSpec<T> {
    */
   group: string;
   priority: Priority;
+  /**
+   * `claude` (default) jobs share the configured concurrency. `io` jobs (polls: GitHub API only)
+   * have their own small limit, so they never wait behind long Claude runs.
+   */
+  lane?: Lane;
   run: () => Promise<T>;
 }
+
+export type Lane = 'claude' | 'io';
+/** Concurrent `io` jobs (polls of different repos), independent of the Claude concurrency. */
+export const IO_CONCURRENCY = 4;
 
 interface Entry {
   spec: JobSpec<unknown>;
@@ -105,8 +114,18 @@ export class JobQueue {
     await new Promise<void>((r) => this.idleWaiters.push(r));
   }
 
+  private limit(lane: Lane): number {
+    return lane === 'io' ? IO_CONCURRENCY : this.concurrency;
+  }
+
+  private runningIn(lane: Lane): number {
+    let n = 0;
+    for (const e of this.running.values()) if ((e.spec.lane ?? 'claude') === lane) n++;
+    return n;
+  }
+
   private pump(): void {
-    while (!this.stopped && this.running.size < this.concurrency) {
+    while (!this.stopped) {
       const next = this.pickNext();
       if (!next) break;
       this.pending.splice(this.pending.indexOf(next), 1);
@@ -115,11 +134,15 @@ export class JobQueue {
     this.onChange(this.stats);
   }
 
-  /** Highest priority first, then FIFO, skipping groups that already have a running job. */
+  /**
+   * Highest priority first, then FIFO, skipping groups that already have a running job and lanes
+   * that are full.
+   */
   private pickNext(): Entry | undefined {
+    const full = new Set<Lane>((['claude', 'io'] as const).filter((l) => this.runningIn(l) >= this.limit(l)));
     let best: Entry | undefined;
     for (const e of this.pending) {
-      if (this.busyGroups.has(e.spec.group)) continue;
+      if (this.busyGroups.has(e.spec.group) || full.has(e.spec.lane ?? 'claude')) continue;
       if (
         !best ||
         (e.spec.priority === 'user' && best.spec.priority !== 'user') ||

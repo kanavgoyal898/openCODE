@@ -223,6 +223,7 @@ describe('repos.add + polling', () => {
   });
 
   it('processes only activity after the first poll: triage, plan, drafts, notification', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
     // Nothing changed: ETag hit, no work.
@@ -333,7 +334,39 @@ describe('repos.add + polling', () => {
     expect(events).toContainEqual(['repo.polled', { repoId: repo.id, error: 'API down' }]);
   });
 
+  it('by default runs no Claude on new items: it announces them and still applies the free filters', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    runner.mockClear();
+    events.length = 0;
+    etag++;
+    const now = new Date().toISOString();
+    ghIssues.push(issue(3, now, { title: 'New crash' }));
+    ghIssues.push(issue(4, now, { title: 'Bump deps', user: { login: 'renovate[bot]', type: 'Bot' } }));
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ status: 'ok', queued: 0 });
+    await settle();
+    expect(runner).not.toHaveBeenCalled(); // no triage, no profile, no cost
+    const byNumber = (n: number) => listItems(h.db).find((i) => i.number === n)!;
+    expect(byNumber(3)).toMatchObject({ status: 'new', queuedAt: null });
+    expect(byNumber(4).status).toBe('ignored'); // the bot filter is free
+    const announced = events.filter(([m]) => m === 'item.new');
+    expect(announced).toHaveLength(1);
+    expect(announced[0]![1]).toMatchObject({ items: [{ ref: 'Octo/Repo#3', title: 'New crash' }] });
+    expect(notifier).toHaveBeenCalledWith('openCODE · 1 new in Octo/Repo', '#3 New crash');
+    // Asking still works, and a repo can opt in to triage only.
+    await call('analyze.triage', { itemId: byNumber(3).id });
+    expect(runner).toHaveBeenCalled();
+    await call('repos.update', { id: repo.id, patch: { settings: { auto: 'triage' } } });
+    runner.mockClear();
+    etag++;
+    ghIssues.push(issue(5, new Date().toISOString(), { title: 'Another' }));
+    await svc.pollOnce(repo.id);
+    await settle();
+    expect(runner.mock.calls.map((c) => c[0].schema)).toEqual([TriageOutputSchema]); // no plan
+  });
+
   it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
     // Tracked and backlog items are never resumed automatically.
@@ -370,7 +403,15 @@ describe('repos.add + polling', () => {
     const pending = listItems(h.db).find((i) => i.number === 2)!;
     expect(pending.queuedAt).not.toBeNull();
 
-    svc = makeService({ tickMs: 3_600_000 });
+    const auto = defaultConfig();
+    svc = makeService({
+      tickMs: 3_600_000,
+      config: {
+        ...auto,
+        analysis: { ...auto.analysis, auto: 'plan' },
+        budget: { dailyUsd: 5, perRunUsd: 0.5, implementRunUsd: 1 },
+      },
+    });
     svc.start();
     await settle();
     expect(getItem(h.db, pending.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
@@ -379,6 +420,7 @@ describe('repos.add + polling', () => {
   });
 
   it('resumes analyses held by the daily budget once money is available again', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
     expect(svc.resumeHeld()).toBe(0); // nothing held: no-op
@@ -406,6 +448,7 @@ describe('repos.add + polling', () => {
   });
 
   it('resumes held work at the next local day', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
     // A $0.01 cap runs out during the first analysis (the profile build), so the rest is held.

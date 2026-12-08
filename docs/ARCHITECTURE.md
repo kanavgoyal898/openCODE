@@ -80,7 +80,7 @@ How credits are saved:
 3. **Session resume.** Follow-ups (new comments, `refine`) use `claude -p --resume <session_id>` instead of starting cold.
 4. **Tiered models.** The free rule filter runs first, then a short **Haiku** triage (`{relevant, difficulty, category, needs_comment}`). A **Sonnet** deep plan runs only for relevant or starred items. **Opus** runs only when requested (`--model opus` or a command option).
 5. **Daily USD budget guard**, based on `total_cost_usd` from the CLI output. When the cap is reached, jobs queue and a warning shows in the status bar and CLI.
-6. **Optional lazy mode.** No automatic plan: the plan runs only when the user asks for one.
+6. **Analysis on request ([ADR 0008](adr/0008-analysis-on-request-by-default.md)).** `analysis.auto` (`off` by default, per repo `settings.auto`) decides what runs on new or updated items without the user asking: nothing, triage, or triage then plan. The deprecated `lazy` caps `plan` at `triage`.
 
 ## User CRUD access to the repository database
 
@@ -88,7 +88,7 @@ The user gets full create/read/update/delete access to everything stored per rep
 
 | Entity                                                           | Create                                                         | Read                                                            | Update                                                                                             | Delete                                                                                                   |
 | ---------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Repos**                                                        | `opencode add`; dashboard `n`                                  | `repos`; dashboard repo pane                                    | `repo set` (filters, labels, poll interval, models, lazy, pause); dashboard `space` (pause/resume) | `remove` (`--purge` also deletes the mirror); dashboard `R` (asks first)                                 |
+| **Repos**                                                        | `opencode add`; dashboard `n`                                  | `repos`; dashboard repo pane                                    | `repo set` (filters, labels, poll interval, models, auto, pause); dashboard `space` (pause/resume) | `remove` (`--purge` also deletes the mirror); dashboard `R` (asks first)                                 |
 | **Repo profile**                                                 | built on the first analysis; `profile rebuild`                 | `profile show`                                                  | `profile edit` opens it in `$EDITOR`; saved as `user_edited`, so auto-refresh won't overwrite it   | `profile rm`                                                                                             |
 | **Items**                                                        | the poller; `track <ref>` pulls in one issue/PR                | `inbox`, `backlog`, `items`, `show`; dashboard lists and detail | `set` (status, star), `ignore`, `done`; dashboard `s`, `x`, `D`                                    | cascade when the repo is removed                                                                         |
 | **Analyses** (cached Claude output)                              | `triage`, `plan`, `refine`; dashboard `t`, `p`/`P`, `r`        | `history <ref>`, `show`; dashboard detail                       | `plan --edit` saves a user-edited version                                                          | `cache clear <ref>` (keeps user-edited plans unless asked), which forces a re-run next time              |
@@ -154,7 +154,7 @@ This implements ADR 0002.
   - Logs go to `~/.opencode/logs/daemon.log`.
   - On SIGINT/SIGTERM it stops polling and finishes running jobs while clients are still connected. Then it removes the socket and lock and closes the DB. A second signal exits immediately.
 - **Job queue (`queue.ts`):**
-  - Concurrency is bounded (`analysis.concurrency`), and user requests run before background work. A user request for queued background work upgrades it.
+  - Concurrency is bounded per **lane**: `claude` jobs by `analysis.concurrency`, and `io` jobs (polls) by `IO_CONCURRENCY` (4), so polls never wait behind long Claude runs. User requests run before background work. A user request for queued background work upgrades it.
   - Jobs with the same key are deduplicated.
   - **At most one running job per repo**, because analyses share the repo's worktrees.
   - On shutdown, pending jobs are dropped and running ones finish. **Durability:** when a poll finds activity, it sets `items.queued_at` in the same write. The marker is cleared when processing finishes. It is kept when the budget ran out, and cleared after other failures, whose cost is already recorded, so they aren't retried at a cost. On startup the daemon resumes **exactly** the items with the marker. While the budget is exhausted, every scheduler tick checks whether money is available again (the local day rolled over, or the cap was raised). As soon as it is, the held items are resumed without a restart. Items that were tracked, imported or are in the backlog are never resumed, and an import never restores the marker.
@@ -162,9 +162,9 @@ This implements ADR 0002.
   - `repos.remove` blocks new jobs for the repo and cancels its queued ones. It waits for running jobs, which use its worktrees, before deleting.
 - **Scheduler.** A 30 s tick polls every unpaused repo whose interval (`settings.pollIntervalSec` or `pollIntervalSec`) has elapsed.
   - **The first poll creates open items directly as `backlog` (in one write), and they are never analysed automatically.** A big repo's backlog would otherwise spend the whole daily budget. Backlog items can be analysed on demand, and any later activity on them triggers processing.
-  - After the first poll, new or changed open items go to `processItem` (filter, triage, then plan), where PRs are enriched.
+  - After the first poll, what happens to new or changed open items depends on `autoAnalysisFor(repo, config)`. With `off` (the default) they are upserted **without** a queue marker; new ones that pass the free filters (`prefilterItem`, which marks the rest `ignored`) are announced with `item.new`, and no Claude runs. With `triage` or `plan` they are queued for `processItem` (filter, triage, then a plan unless the mode is `triage`), where PRs are enriched. Background `processJob`s for a repo whose mode is `off` just clear their marker.
   - A failed poll records a `poll.failed` event and backs off exponentially from the last attempt (interval × 2^(n−1), capped at 6 h). A successful poll resets the backoff.
-- **Events.** `queue.changed`, `repo.changed`, `repo.polled`, `item.changed`, and `item.analyzed` (relevant items, with the triage summary).
+- **Events.** `queue.changed`, `repo.changed`, `repo.polled`, `item.changed`, `item.new` (new items a poll found while `auto` is off: refs and titles), and `item.analyzed` (relevant items, with the triage summary).
   - When no client is subscribed (no dashboard open) and `notifications.os` is on, the daemon shows an OS notification instead: `osascript` on macOS, `notify-send` on Linux. Text is passed as argv, never as script.
 - **RPC methods.** Params are zod-validated and strict, so unknown keys are rejected.
 
@@ -230,12 +230,12 @@ Every run, successful or failed, is recorded in `events` with its cost. Profile 
 
 ## Analysis pipeline (`packages/core/src/pipeline/analyze.ts`)
 
-| Function      | What it does                                                                                                                                                                                                                                   | Model (default)  |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `processItem` | The daemon's entry point after a poll. It skips items that aren't open ($0) and applies the free rule filter (filtered items become `ignored`). Then it runs triage, and a plan only if triage says the item is relevant and lazy mode is off. | —                |
-| `triageItem`  | Category, difficulty, relevance, and whether a comment is needed                                                                                                                                                                               | `haiku`          |
-| `planItem`    | Summary, root cause, affected files, steps, risks, test plan, effort, open questions, a **comment draft**, and for PRs a **review draft** with line comments. `tier: 'deep'` uses Opus.                                                        | `sonnet`         |
-| `refineItem`  | **Resumes the plan's Claude session** with the contributor's request and any comments posted since, so the repo context isn't paid for again                                                                                                   | the plan's model |
+| Function      | What it does                                                                                                                                                                                                                                                                                                                                                                                     | Model (default)  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
+| `processItem` | The daemon's entry point after a poll. It skips items that aren't open ($0) and applies the free rule filter (filtered items become `ignored`). Then it runs triage, and a plan only if triage says the item is relevant and `through` isn't `triage` (nor the deprecated `lazy`). The daemon calls it in the background only when `analysis.auto` allows; `analyze.process` runs it on request. | —                |
+| `triageItem`  | Category, difficulty, relevance, and whether a comment is needed                                                                                                                                                                                                                                                                                                                                 | `haiku`          |
+| `planItem`    | Summary, root cause, affected files, steps, risks, test plan, effort, open questions, a **comment draft**, and for PRs a **review draft** with line comments. `tier: 'deep'` uses Opus.                                                                                                                                                                                                          | `sonnet`         |
+| `refineItem`  | **Resumes the plan's Claude session** with the contributor's request and any comments posted since, so the repo context isn't paid for again                                                                                                                                                                                                                                                     | the plan's model |
 
 Each stage works the same way:
 
@@ -308,7 +308,7 @@ PR items are out of scope here: their implementation builds on the PR's own bran
 
 ## Item flow
 
-1. The daemon polls and upserts items, then calls `processItem` for new or changed open items.
+1. The daemon polls and upserts items. With `analysis.auto` off (the default) it announces new items and stops; otherwise it calls `processItem` for new or changed open items.
 2. When an item is relevant, the daemon emits an RPC event. An open dashboard refreshes, shows a message and rings the bell. With no dashboard open, an OS notification appears instead.
 3. Plans, drafts and profiles live in the DB. The dashboard and the CLI show them, and open `$EDITOR` for edits, which are written back through RPC.
 4. The user acts from the dashboard's keys or the CLI:

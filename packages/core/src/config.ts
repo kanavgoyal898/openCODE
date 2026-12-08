@@ -41,6 +41,10 @@ export const FilterOverridesSchema = z.object(filterFields).partial().strict();
 export type FilterOverrides = z.infer<typeof FilterOverridesSchema>;
 export type Filters = z.infer<typeof FiltersSchema>;
 
+/** What runs automatically on new or updated items (ADR 0008). */
+export const AUTO_ANALYSIS = ['off', 'triage', 'plan'] as const;
+export type AutoAnalysis = (typeof AUTO_ANALYSIS)[number];
+
 export const ConfigSchema = z.object({
   version: z.literal(1).default(1),
   pollIntervalSec: z.number().int().min(60).default(300),
@@ -73,7 +77,12 @@ export const ConfigSchema = z.object({
     .prefault({}),
   analysis: z
     .object({
-      /** If true, plans never run automatically, only when the user asks for one. */
+      /**
+       * What runs on new or updated items without you asking: nothing (`off`, the default: you
+       * trigger triage and plans), a cheap triage, or triage then a plan for relevant items.
+       */
+      auto: z.enum(AUTO_ANALYSIS).default('off'),
+      /** Deprecated: with `auto: plan`, stop after triage (same as `auto: triage`). */
       lazy: z.boolean().default(false),
       concurrency: z.number().int().min(1).max(8).default(2),
     })
