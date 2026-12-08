@@ -1,17 +1,17 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { z } from 'zod';
 import { reserveBudget } from '../budget.js';
 import {
   buildReproducePrompt,
   renderReproduceMd,
   REPRODUCE_PROMPT_VERSION,
   REPRODUCE_SYSTEM_PROMPT,
-  REPRODUCTION_VERDICTS,
   ReproduceOutputSchema,
+  ReproduceRecordSchema,
   reproductionVerdict,
   type ReproduceOutput,
+  type ReproduceRecord,
 } from '../claude/reproduce-prompt.js';
 import { ClaudeRunError, implementRunEnv, runClaude } from '../claude/runner.js';
 import { findCachedAnalysis, latestAnalysisOf, saveAnalysis, type Analysis } from '../store/analyses.js';
@@ -31,26 +31,6 @@ export class ReproduceError extends Error {
 
 /** Characters of the reproduction's diff kept with the record. */
 const DIFF_LIMIT = 30_000;
-
-/** What a reproduce analysis stores besides Claude's report (validated when read back). */
-export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
-  verdict: z.enum(REPRODUCTION_VERDICTS),
-  baseSha: z.string(),
-  /** openCODE's own run of `command`: the real result, not Claude's account of it. */
-  run: z
-    .object({
-      exitCode: z.number().int().nullable(),
-      timedOut: z.boolean(),
-      outputTail: z.string(),
-      durationMs: z.number().nonnegative(),
-      /** Whether the output contained Claude's `failureSignal` (checked on the whole output kept). */
-      signalSeen: z.boolean().default(false),
-    })
-    .nullable(),
-  /** The test or script Claude wrote, as a diff against `baseSha` (cut at DIFF_LIMIT). */
-  diff: z.string(),
-});
-export type ReproduceRecord = z.infer<typeof ReproduceRecordSchema>;
 
 export interface ReproduceResult {
   analysis: Analysis;

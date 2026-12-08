@@ -285,6 +285,15 @@ describe('detail pane', () => {
     expect(nextSteps(stale)).toContain('b  reproduce again: the plan changed since the last reproduction');
     expect(reproductionVerdictText(record)).toBe('Reproduced');
     expect(reproductionVerdictText({ ...record, verdict: 'maybe' })).toBeNull();
+    // A plan made after the reproduction, with it in front of it, doesn't make it stale…
+    const replanned = { ...plan, id: 99, output: { reproductionId: 9 } };
+    expect(nextSteps({ ...base, analyses: [replanned, repro()] }).join('\n')).not.toMatch(
+      /reproduce again|plan again/,
+    );
+    // …and a reproduction newer than the plan suggests planning again with it.
+    expect(nextSteps({ ...base, analyses: [repro(), plan] })).toContain(
+      'p  plan again with the reproduction result',
+    );
     // A record this version can't read is not shown, rather than shown wrong.
     expect(
       detailLines({ ...base, analyses: [plan, repro({ verdict: 'maybe' })] }, NOW).map((l) => l.text),

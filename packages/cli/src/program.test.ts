@@ -229,6 +229,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const show = (await cli('show octo/repo#1')).out;
     expect(show).toMatch(/Reproduction {2}.*sonnet/);
     expect(show).not.toContain('opencode reproduce'); // already done
+    // The plan predates the reproduction: planning again lets it use the result…
+    expect(show).toContain('opencode plan octo/repo#1');
+    await cli('plan octo/repo#1');
+    // …and once it has, that suggestion is gone.
+    expect((await cli('show octo/repo#1')).out).not.toContain('opencode plan octo/repo#1');
     // Refused before asking anything: no confirmation is needed to learn it can't run.
     expect((await cli('reproduce octo/repo#3')).err).toMatch(/pull request/);
   });

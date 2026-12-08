@@ -22,4 +22,5 @@ A plan is static analysis: Claude reads the code and writes a likely root cause,
 - Injected text in an issue can still only shape the plan, which the user reads before approving the run.
 - As with implementations, the tool denials are defence in depth, **not a sandbox**. The repository's own code runs on the user's machine, as the user, with network access through other programs. The confirmation says so.
 - The command openCODE re-runs is written by Claude during the run. It runs with the same trust as Claude's own Bash in that run, so it adds no new exposure.
-- Feeding the result into plans and implementations (so the fix keeps the failing test and the PR shows it failing before and passing after) is a follow-up.
+- Plans and refinements get the latest reproduction as fenced data (`renderReproductionForPrompt`): openCODE's verdict and exit code, plus the output and test, which come from repo code. These are read-only analysis runs, which already read the repository, so this adds no new exposure. A stored plan records which reproduction it was given (`reproductionId`), so clients can tell a plan written after a reproduction from one it is stale against.
+- Feeding the result into implementations (so the fix keeps the failing test and the PR shows it failing before and passing after) is a follow-up.
