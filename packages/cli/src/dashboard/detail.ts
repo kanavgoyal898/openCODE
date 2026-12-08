@@ -3,7 +3,7 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
-import { TriageOutputSchema } from '@opencode/core';
+import { ReproduceRecordSchema, TriageOutputSchema, unconfirmedReason } from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
 import type { Detail, ThreadView, WireComment, WireDraft } from './data.js';
@@ -198,6 +198,35 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   } else {
     section('Plan');
     L.push({ text: 'No plan yet. Press p to plan (P uses the deep model).', tone: 'dim' });
+  }
+
+  const repro = reproductionOf(d);
+  if (repro) {
+    const { analysis: a, record: r } = repro;
+    section('Reproduction', [a.model, usd(a.costUsd), ago(a.createdAt, now)].join('  ·  '));
+    L.push(
+      r.verdict === 'confirmed'
+        ? { text: 'reproduced: the command fails with the reported error', tone: 'success' }
+        : r.verdict === 'unconfirmed'
+          ? { text: `not confirmed: ${unconfirmedReason(r, r.run)}`, tone: 'warn' }
+          : { text: 'could not reproduce', tone: 'dim' },
+    );
+    if (r.observed.trim()) L.push({ text: line1(r.observed) });
+    if (r.command) {
+      const result = !r.run
+        ? 'not run'
+        : r.run.timedOut
+          ? 'timed out'
+          : r.run.exitCode === null
+            ? "couldn't run"
+            : `exit ${r.run.exitCode}`;
+      L.push({ text: `${line1(r.command)}  (${result})`, tone: 'code' });
+    }
+    for (const f of r.testFiles) L.push({ text: `+ ${line1(f.path)}: ${line1(f.what)}`, tone: 'dim' });
+    if (r.run?.outputTail.trim()) {
+      for (const raw of clean(r.run.outputTail).trimEnd().split('\n').slice(-8))
+        L.push({ text: `  ${raw}`, tone: 'dim' });
+    }
   }
 
   if (d.impl) {
@@ -433,13 +462,23 @@ function reviewFindings(d: Detail, analysisId: number): Finding[] {
   );
 }
 
+/** The item's latest reproduction, validated (records this version can't read are not shown). */
+export function reproductionOf(d: Detail) {
+  const analysis = d.analyses.find((a) => a.stage === 'reproduce');
+  const parsed = analysis && ReproduceRecordSchema.safeParse(analysis.output);
+  return analysis && parsed?.success ? { analysis, record: parsed.data } : null;
+}
+
 /** Key hints for what makes sense next, mirroring `opencode show`'s "Next" section. */
 export function nextSteps(d: Detail): string[] {
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
   const next: string[] = [];
   if (!plan) return ['p  plan this item'];
   if (postableDraft(d)) next.push('a  review and post the draft    e  edit it    d  discard it');
-  if (!d.impl && workable(d) && plan.outputMd?.trim()) next.push('i  implement the plan in a local worktree');
+  if (!d.impl && workable(d) && plan.outputMd?.trim()) {
+    if (!reproductionOf(d)) next.push('b  reproduce the bug first (Claude writes and runs a failing test)');
+    next.push('i  implement the plan in a local worktree');
+  }
   if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {
     next.push('w  review the changes (read-only)');
   }

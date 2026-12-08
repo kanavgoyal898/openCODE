@@ -95,6 +95,7 @@ describe('detail pane', () => {
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
       'a  review and post the draft    e  edit it    d  discard it',
+      'b  reproduce the bug first (Claude writes and runs a failing test)',
       'i  implement the plan in a local worktree',
       'r  refine the plan',
     ]);
@@ -224,6 +225,60 @@ describe('detail pane', () => {
     const imported = detailLines({ ...d, spentUsd: 0 }, NOW).map((l) => l.text);
     expect(imported).toContain('Saved analyses cost $0.08');
     expect(detailLines({ ...base, spentUsd: 0 }, NOW).some((l) => /^(Spent|Saved)/.test(l.text))).toBe(false);
+  });
+
+  it('shows the reproduction: the real result, why it was not confirmed, and safe output', () => {
+    const record = {
+      reproduced: true,
+      command: 'npm test -- repro',
+      failureSignal: 'TypeError',
+      testFiles: [{ path: 'test/repro.test.js', what: 'null config' }],
+      observed: 'TypeError on a null config',
+      notes: '',
+      verdict: 'confirmed',
+      baseSha: 'abc',
+      run: {
+        exitCode: 1,
+        timedOut: false,
+        outputTail: 'ok 1\nnot ok 2 \x1b[31mTypeError\x1b[0m\n',
+        durationMs: 5,
+        signalSeen: true,
+      },
+      diff: '+x',
+    };
+    const repro = (over: Record<string, unknown> = {}) => ({
+      id: 9,
+      stage: 'reproduce',
+      model: 'sonnet',
+      costUsd: 0.12,
+      output: { ...record, ...over },
+      outputMd: '',
+      createdAt: '2026-12-05T11:00:00Z',
+    });
+    const lines = detailLines({ ...base, analyses: [plan, repro()] }, NOW);
+    const text = lines.map((l) => l.text);
+    expect(text).toContain('Reproduction  ·  sonnet  ·  $0.12  ·  1h ago');
+    expect(lines).toContainEqual({
+      text: 'reproduced: the command fails with the reported error',
+      tone: 'success',
+    });
+    expect(text).toContain('npm test -- repro  (exit 1)');
+    expect(text).toContain('+ test/repro.test.js: null config');
+    expect(text.some((t) => t.includes('\x1b'))).toBe(false); // the repo's output is made safe
+    // Once reproduced, the hint is gone; implementing is still offered.
+    expect(nextSteps({ ...base, analyses: [plan, repro()] })).not.toContain(
+      'b  reproduce the bug first (Claude writes and runs a failing test)',
+    );
+
+    const notConfirmed = detailLines(
+      { ...base, analyses: [plan, repro({ verdict: 'unconfirmed', run: { ...record.run, exitCode: 0 } })] },
+      NOW,
+    );
+    expect(notConfirmed).toContainEqual({ text: 'not confirmed: the command passed', tone: 'warn' });
+    // A record this version can't read is not shown, rather than shown wrong.
+    expect(
+      detailLines({ ...base, analyses: [plan, repro({ verdict: 'maybe' })] }, NOW).map((l) => l.text),
+    ).not.toContain('Reproduction  ·  sonnet  ·  $0.12  ·  1h ago');
   });
 
   it('makes control characters in untrusted text visible', () => {

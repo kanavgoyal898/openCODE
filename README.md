@@ -352,7 +352,7 @@ flowchart TB
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
 - **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
 - **Each row** shows the item's status once it's past `new` (`triaged`, `analyzed`, `implementing`…), the triaged difficulty, the number of comments (`3c`), its labels and the time since its last activity. The item pane's title says when the repo was last polled and whether it is lazy or paused.
-- **The detail pane** starts with the item's header (kind, state, status, draft PR, author, comment count, PR head commit), a **Queued for analysis** line while it waits in the queue, and what Claude has cost for this item so far, failed runs included. Then come the **Description** the author wrote (the start of it, without the template instructions GitHub hides; **g** opens the rest on GitHub), the **Comments**, the triage, the plan, the implementation, open drafts, a **History** of what was posted (with links) or discarded, and your notes.
+- **The detail pane** starts with the item's header (kind, state, status, draft PR, author, comment count, PR head commit), a **Queued for analysis** line while it waits in the queue, and what Claude has cost for this item so far, failed runs included. Then come the **Description** the author wrote (the start of it, without the template instructions GitHub hides; **g** opens the rest on GitHub), the **Comments**, the triage, the plan, the **Reproduction** (its verdict, the command openCODE ran and the end of its output), the implementation, open drafts, a **History** of what was posted (with links) or discarded, and your notes.
 - **Comments** (issue comments, PR reviews and review comments) load from GitHub once the cursor rests on an item that has any. The latest 5 are shown, each cut short, and bots take one line; **C** shows all of the latest 40 in full. The daemon keeps them in memory for up to 5 minutes, or until a poll sees the item change on GitHub, so moving around the list doesn't use up your GitHub rate limit.
 - **Everything goes through the same confirmations as the CLI.** **a** shows the exact text of the draft, with any hidden control characters made visible, and posts it only when you press **y**; for long drafts you must scroll to the end first. Implementing, opening a pull request and removing a repo ask first too.
 - **e** opens the draft in `$EDITOR`; your text is what gets posted.
@@ -370,6 +370,7 @@ flowchart TB
 | `p` `P`       | plan; plan with the deep model                            |
 | `r`           | refine the plan with your instructions                    |
 | `e` `a` `d`   | edit, review and post, or discard the draft               |
+| `b`           | reproduce the bug before fixing it (asks first)           |
 | `i` `v` `o`   | implement in a local worktree, view the diff, open the PR |
 | `T`           | run the repo's tests and lint again (no Claude, free)     |
 | `w`           | review the changes, read-only (free if already reviewed)  |
@@ -453,7 +454,7 @@ If the draft changes after you reviewed it, nothing is posted. If an attempt's o
 
 ### Reproduce a bug before fixing it
 
-A plan's root cause is Claude's reading of the code, not a fact. To check it, run `opencode reproduce <ref>` once the issue has a plan. Claude gets **the plan you approved** (never the raw issue text), writes the smallest failing test it can in the repo's own test framework, and runs it, without fixing anything. openCODE then **runs Claude's command again itself** and records the real result:
+A plan's root cause is Claude's reading of the code, not a fact. To check it, press **b** in the dashboard (or run `opencode reproduce <ref>`) once the issue has a plan. Claude gets **the plan you approved** (never the raw issue text), writes the smallest failing test it can in the repo's own test framework, and runs it, without fixing anything. openCODE then **runs Claude's command again itself** and records the real result:
 
 - **reproduced**: Claude says it reproduced the bug, the command really fails, and its output shows the failure Claude named (such as the error message), so a missing dependency doesn't count;
 - **not confirmed**: Claude says it did, but the command passed, timed out, couldn't run, or failed some other way (the reason is shown);
