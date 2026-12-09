@@ -10,14 +10,15 @@ export function issueEditText(title: string, body: string): string {
 
 /**
  * The title and body back from the edited text. The first non-blank line is the title (a leading
- * Markdown `#` is dropped, since people write titles as headings); the rest, trimmed, is the body.
- * Either may come back empty; the caller decides what that means.
+ * Markdown heading mark, `# `, is dropped, since people write titles as headings); the rest,
+ * trimmed, is the body. Either may come back empty; the caller decides what that means.
  */
 export function parseIssueEdit(text: string): { title: string; body: string } {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const first = lines.findIndex((l) => l.trim() !== '');
   if (first === -1) return { title: '', body: '' };
-  const title = lines[first]!.replace(/^\s*#+\s*/, '').trim();
+  // Only a Markdown heading mark (`# `): a title like `#45 breaks on Windows` is kept as is.
+  const title = lines[first]!.replace(/^\s*#{1,6}\s+/, '').trim();
   const body = lines
     .slice(first + 1)
     .join('\n')

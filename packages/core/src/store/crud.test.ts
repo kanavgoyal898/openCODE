@@ -365,6 +365,11 @@ describe('drafts', () => {
     );
     const d = createDraft(h.db, { itemId: it1.id, type: 'issue', title: ' Broken link ', body: 'b' });
     expect(d.title).toBe('Broken link');
+    // One line only: what is shown for approval is exactly the title GitHub gets.
+    expect(() =>
+      createDraft(h.db, { itemId: it1.id, type: 'issue', title: 'Fix typo\n\nSee below', body: 'b' }),
+    ).toThrow(/single line/);
+    expect(() => updateDraftBody(h.db, d.id, 'b', 'A\r\nB')).toThrow(/single line/);
     const c = createDraft(h.db, { itemId: it1.id, type: 'comment', body: 'c' });
     expect(() => updateDraftBody(h.db, c.id, 'c2', 'a title')).toThrow(/no title/);
     expect(updateDraftBody(h.db, d.id, 'b2', 'Broken link in README')).toMatchObject({

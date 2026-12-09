@@ -514,6 +514,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await settle();
     const id = /Draft #(\d+) \(issue\)/.exec((await cli('plan octo/repo#1')).out)![1];
 
+    // No look-alike yet, and the output says only fetched issues were compared.
+    expect((await cli(`draft post ${id}`)).out).toContain(
+      'No open issue openCODE has fetched from octo/repo has a similar title (GitHub was not searched).',
+    );
+
     // Title and body are edited together: the title on the first line.
     const edited = await cli(`draft edit ${id}`, {
       edit: async (t) => {

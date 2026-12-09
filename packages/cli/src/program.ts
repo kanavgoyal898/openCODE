@@ -1594,13 +1594,22 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         const { repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
         const where = `${repo.owner}/${repo.name}`;
         out(s.dim(`Draft #${d.id} → a new issue in ${where}`));
-        out(`Title: ${showDeceptiveChars(d.title ?? '')}`);
+        // One line, escapes visible: exactly the title GitHub gets (titles can't hold line breaks).
+        out(`Title: ${line1(d.title ?? '')}`);
         out('');
         out(showDeceptiveChars(d.body));
         out('');
+        // Only issues openCODE has fetched are compared; it doesn't search GitHub, so say so.
         const dups = await rpc<WItem[]>('drafts.duplicates', { id: d.id });
-        if (dups.length) {
-          out(s.yellow('Possible duplicates, open issues with a similar title:'));
+        if (!dups.length) {
+          out(
+            s.dim(
+              `No open issue openCODE has fetched from ${where} has a similar title (GitHub was not searched).`,
+            ),
+          );
+          out('');
+        } else {
+          out(s.yellow('Possible duplicates, open issues openCODE has fetched with a similar title:'));
           for (const i of dups)
             out(`  #${i.number} ${line1(i.title)}${i.htmlUrl ? s.dim(`  ${i.htmlUrl}`) : ''}`);
           out('');
