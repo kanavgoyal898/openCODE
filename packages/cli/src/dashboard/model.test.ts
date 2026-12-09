@@ -6,8 +6,9 @@ import {
   matchesFilter,
   parseFilter,
   repoMeta,
-  rowMeta,
-  rowRight,
+  fitTo,
+  progressOf,
+  rowText,
   shortAge,
   type TriageSummary,
   type WireItem,
@@ -74,6 +75,18 @@ describe('dashboard model', () => {
       { type: 'group', group: 'closed', count: 3, open: false },
     ]);
     expect(groupCount(undefined, 'closed')).toBeUndefined();
+    // An empty group is left out; one of unknown size stays.
+    const empty = buildRows({
+      kind: 'issue',
+      active: [issue(1)],
+      groups: {},
+      open: new Set(),
+      counts: { byStatus: { backlog: 1 }, unseen: 0 },
+    });
+    expect(empty.map((r) => (r.type === 'group' ? r.group : r.type))).toEqual(['item', 'backlog']);
+    expect(
+      buildRows({ kind: 'issue', active: [], groups: {}, open: new Set() }).filter((r) => r.type === 'group'),
+    ).toHaveLength(2);
 
     // Expanded groups list their items of this kind (or say they're loading).
     const open = buildRows({
@@ -115,16 +128,19 @@ describe('dashboard model', () => {
     expect(shortAge('garbage', NOW)).toBe('');
   });
 
-  it('tags rows with status, difficulty and comments, and describes the repo', () => {
-    expect(rowMeta(item, triage)).toEqual(['analyzed', 'easy']);
-    expect(rowMeta({ ...item, status: 'new', commentsCount: 4 }, undefined)).toEqual(['4c']);
-    expect(rowMeta({ ...item, status: 'backlog' }, { ...triage, difficulty: 'Hard' })).toEqual(['hard']);
-    expect(rowRight(item, triage, ['bug'], 90, NOW)).toBe('analyzed easy  bug  2h');
-    // Regression: in a narrow pane the tags are cut too, so they can't push the title out.
-    const busy = { ...item, status: 'implementing', commentsCount: 12 };
-    const narrow = rowRight(busy, { ...triage, difficulty: 'hard' }, ['bug', 'docs'], 30, NOW);
-    expect(narrow).toBe('implement…  2h'); // room = 30 / 3
-    expect(narrow.length).toBeLessThanOrEqual(10 + 2 + 2);
+  it('lines rows up in fixed columns with a progress mark, and describes the repo', () => {
+    const r = rowText({ ...item, number: 7 }, 'Crash on start', 40, 3, NOW);
+    expect(r.num).toBe('  #7'); // right-aligned to the widest number (3 digits)
+    expect(r.age).toBe('  2h');
+    expect(4 + (r.num.length + 2) + (r.title.length + 2) + r.age.length).toBe(40); // fills the row
+    expect(r.title.trimEnd()).toBe('Crash on start');
+    expect(rowText(item, 'x'.repeat(80), 40, 3, NOW).title.endsWith('…')).toBe(true);
+    // Wide characters count as two columns.
+    expect(fitTo('\u4F60\u597D\u4F60\u597D', 5)).toBe('\u4F60\u597D…');
+    expect(fitTo('ab', 4)).toBe('ab  ');
+    expect(progressOf({ ...item, status: 'analyzed' }).mark).toBe('◐');
+    expect(progressOf({ ...item, status: 'done' }).mark).toBe('✓');
+    expect(progressOf({ ...item, status: 'analyzed', queuedAt: '2026-12-05T11:00:00Z' }).mark).toBe('⋯');
     const repo = { id: 1, owner: 'o', name: 'r', settings: {}, lastPolledAt: '2026-12-05T11:57:00Z' };
     expect(repoMeta(repo, NOW)).toEqual(['polled 3m ago']);
     expect(repoMeta({ ...repo, lastPolledAt: '2026-12-05T11:59:50Z' }, NOW)).toEqual(['polled just now']);

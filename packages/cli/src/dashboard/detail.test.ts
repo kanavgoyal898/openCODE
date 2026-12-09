@@ -105,7 +105,8 @@ describe('detail pane', () => {
     expect(text).not.toContain('Description'); // no body
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
-      'a  post the reply (asks first)    e  edit    d  discard',
+      'a  post the reply (asks first)',
+      'e  edit the reply    d  discard it',
       'b  reproduce the bug first (Claude writes a failing test)',
       'i  implement the plan locally',
       'r  refine the plan',
@@ -254,6 +255,35 @@ describe('detail pane', () => {
     const text = detailLines({ ...base, analyses: [{ ...plan, outputMd: md }] }, NOW).map((l) => l.text);
     expect(text).toContain('Plan  ·  effort S  ·  sonnet  ·  $0.08  ·  1h ago');
     expect(text.some((t) => t.includes('Plan: octo/repo#12'))).toBe(false);
+  });
+
+  it("wraps openCODE's own lines between fields, and leaves other text exactly as it is", () => {
+    expect(wrap('#1  ·  issue  ·  open  ·  by alice', 18, true)).toEqual([
+      '#1  ·  issue',
+      'open  ·  by alice',
+    ]);
+    // Fields are never split: "* starred" and "by a" stay whole.
+    expect(wrap('#1  ·  issue  ·  * starred  ·  by a', 20, true)).toEqual([
+      '#1  ·  issue',
+      '* starred  ·  by a',
+    ]);
+    expect(wrap('b  reproduce the bug first', 16, true)).toEqual(['b  reproduce the', '   bug first']);
+    // Regression: text from GitHub or Claude (draft bodies, dialogs) loses nothing but the breaks,
+    // so the confirm dialog shows exactly what is posted.
+    for (const t of [
+      'Result  ·  fails on Node 22 when the config is empty',
+      '· step one is to run it',
+      'a  b c d e f g h',
+    ]) {
+      const w = wrap(t, 12);
+      expect(w.join(' ').replace(/\s+/g, ' ')).toBe(t.replace(/\s+/g, ' '));
+      expect(w.every((l) => !/^\s{3}/.test(l) || /^\s{3}/.test(t))).toBe(true);
+    }
+    expect(
+      wrapLines([{ text: '· x  ·  y  ·  z', own: false }], 6)
+        .map((l) => l.text)
+        .join(' '),
+    ).toContain('·');
   });
 
   it("prefers the daemon's spend total, which includes failed runs", () => {
