@@ -2,8 +2,9 @@ import { and, desc, eq, isNull, ne, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import type { DRAFT_STATUSES } from '../db/schema.js';
-import { DRAFT_TYPES, drafts, items } from '../db/schema.js';
+import { DRAFT_TYPES, drafts, events, items } from '../db/schema.js';
 import { ConflictError, must } from './errors.js';
+import { recordEvent } from './events.js';
 import { getAnalysis } from './analyses.js';
 import { getItem } from './items.js';
 
@@ -135,13 +136,47 @@ export function deleteDraft(db: Db, id: number): Draft {
   throw new ConflictError(`Draft ${id} was posted to GitHub; it is kept as a record`);
 }
 
-/** Titles of every issue draft in a repo, in any status: proposals already made (ADR 0013). */
+/**
+ * Store a proposed issue as an issue draft and record `issue.proposed` (ADR 0013). The event
+ * outlives the draft and its item, so a proposal the user discarded and then deleted is still
+ * known and never offered again.
+ */
+export function createProposedIssue(
+  db: Db,
+  input: { itemId: number; analysisId: number | null; title: string; body: string },
+): Draft {
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const draft = createDraft(t, { ...input, type: 'issue' });
+    recordEvent(t, {
+      type: 'issue.proposed',
+      repoId: getItem(t, input.itemId).repoId,
+      itemId: input.itemId,
+      detail: { draftId: draft.id, title: draft.title, analysisId: input.analysisId },
+    });
+    return draft;
+  });
+}
+
+/**
+ * Titles of every issue proposed in a repo: its issue drafts in any status, and the
+ * `issue.proposed` events, which survive deleting the draft or its item (ADR 0013).
+ */
 export function issueDraftTitles(db: Db, repoId: number): string[] {
-  return db
+  const fromDrafts = db
     .select({ title: drafts.title })
     .from(drafts)
     .innerJoin(items, eq(items.id, drafts.itemId))
     .where(and(eq(items.repoId, repoId), eq(drafts.type, 'issue')))
     .all()
-    .flatMap((r) => (r.title ? [r.title] : []));
+    .map((r) => r.title);
+  const fromEvents = db
+    .select({ detail: events.detail })
+    .from(events)
+    .where(and(eq(events.repoId, repoId), eq(events.type, 'issue.proposed')))
+    .all()
+    .map((r) => r.detail.title);
+  const titles = new Set<string>();
+  for (const t of [...fromDrafts, ...fromEvents]) if (typeof t === 'string' && t) titles.add(t);
+  return [...titles];
 }

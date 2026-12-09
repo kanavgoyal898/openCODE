@@ -22,6 +22,7 @@ import {
 import {
   createDraft,
   deleteDraft,
+  createProposedIssue,
   discardDraft,
   issueDraftTitles,
   listDrafts,
@@ -380,6 +381,30 @@ describe('drafts', () => {
       ConflictError,
     );
     expect(markDraftPosted(h.db, e.id, 'https://github.com/o/r/issues/2', 'b', 'T').status).toBe('posted');
+  });
+
+  it('remembers a proposed issue after its draft and its item are deleted', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const it2 = upsertItem(h.db, repo.id, item({ number: 2 })).item;
+    const a = createProposedIssue(h.db, {
+      itemId: it1.id,
+      analysisId: null,
+      title: 'Broken link',
+      body: 'b',
+    });
+    createProposedIssue(h.db, { itemId: it2.id, analysisId: null, title: 'Missing test', body: 'b' });
+    expect(itemEvents(h.db, it1.id, 'issue.proposed')[0]!.detail).toMatchObject({
+      draftId: a.id,
+      title: 'Broken link',
+    });
+    discardDraft(h.db, a.id);
+    deleteDraft(h.db, a.id);
+    deleteItem(h.db, it2.id);
+    expect(listDrafts(h.db, { type: 'issue' })).toEqual([]);
+    expect(issueDraftTitles(h.db, repo.id).sort()).toEqual(['Broken link', 'Missing test']);
+    // Another repo's proposals are its own.
+    expect(issueDraftTitles(h.db, createRepo(h.db, { owner: 'o', name: 'other' }).id)).toEqual([]);
   });
 
   it('finds open issues with a similar title', () => {

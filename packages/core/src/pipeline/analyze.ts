@@ -38,7 +38,14 @@ import {
   type Analysis,
   type AnalysisStage,
 } from '../store/analyses.js';
-import { createDraft, discardDraft, issueDraftTitles, listDrafts, type Draft } from '../store/drafts.js';
+import {
+  createDraft,
+  createProposedIssue,
+  discardDraft,
+  issueDraftTitles,
+  listDrafts,
+  type Draft,
+} from '../store/drafts.js';
 import { recordEvent } from '../store/events.js';
 import { ConflictError } from '../store/errors.js';
 import {
@@ -320,8 +327,8 @@ const PROPOSED_BODY_MAX = 8000;
 /**
  * Store the plan's proposed issues as issue drafts for the user to file or discard. Unlike
  * comment drafts they are never superseded: each is about other code, so it stays until the user
- * decides. A proposal is skipped when its title is like any issue draft in the repo (so a
- * discarded one never comes back) or any open issue on GitHub.
+ * decides. A proposal is skipped when its title is like any issue proposed in the repo before (so
+ * a discarded one never comes back, even once deleted) or any open issue on GitHub.
  */
 function keepProposedIssues(
   deps: AnalysisDeps,
@@ -339,7 +346,7 @@ function keepProposedIssues(
     if (known.some((t) => titleSimilarity(t, title) >= SIMILAR_TITLE)) continue;
     if (similarOpenIssues(deps.db, repoId, title, 1).length) continue;
     known.push(title);
-    out.push(createDraft(deps.db, { itemId, analysisId, type: 'issue', title, body }));
+    out.push(createProposedIssue(deps.db, { itemId, analysisId, title, body }));
   }
   return out;
 }

@@ -485,7 +485,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       section('Drafts', closed ? `${closed} posted or discarded` : '');
       for (const x of open) {
         lines.push(
-          `  ${s.cyan(`#${x.id}`)} ${x.type}${x.userEdited ? s.dim(' (edited)') : ''}: ${truncate(line1(x.body), 80)}`,
+          `  ${s.cyan(`#${x.id}`)} ${x.type}${x.userEdited ? s.dim(' (edited)') : ''}: ${truncate(line1(x.type === 'issue' && x.title ? x.title : x.body), 80)}`,
         );
       }
     }
@@ -511,12 +511,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const next: string[] = [];
     if (!plan) next.push(`opencode plan ${ref}`);
     else {
-      const comment = open.find((x) => x.type !== 'pr');
+      // Replies only: a proposed issue (`issue` draft) is never the item's reply.
+      const replies = open.filter((x) => x.type === 'comment' || x.type === 'review');
       // The item ref is easier to type; fall back to the id when the item has several replies.
-      if (comment)
-        next.push(
-          `opencode draft post ${open.filter((x) => x.type !== 'pr').length === 1 ? ref : comment.id}`,
-        );
+      if (replies[0]) next.push(`opencode draft post ${replies.length === 1 ? ref : replies[0].id}`);
       // Same preconditions as the implement pipeline, so Next never suggests a command that fails.
       const workable =
         item.kind === 'issue' && item.state === 'open' && item.status !== 'done' && item.status !== 'ignored';
@@ -1510,7 +1508,17 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const list = await rpc<WDraft[]>('drafts.list', { ...(itemId ? { itemId } : {}), status: o.status });
       if (o.json) return json(list);
       if (!list.length) return out(s.dim('No drafts.'));
-      out(table(list.map((d) => [`#${d.id}`, d.type, d.userEdited ? 'edited' : '', truncate(d.body, 80)])));
+      out(
+        table(
+          list.map((d) => [
+            `#${d.id}`,
+            d.type,
+            d.userEdited ? 'edited' : '',
+            // A proposed issue by its title, which is what would be filed first.
+            truncate(line1(d.type === 'issue' && d.title ? d.title : d.body), 80),
+          ]),
+        ),
+      );
     });
   const draft = program.command('draft').description('view or change one draft');
   draft
@@ -1520,7 +1528,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .action(async (arg: string, o: { pr?: boolean }) => {
       const d = await draftByArg(arg, o);
       out(s.dim(`Draft #${d.id} · ${d.type} · ${d.status}${d.userEdited ? ' · edited' : ''}`));
-      out(d.body);
+      // Escapes shown visibly: drafts are written after reading untrusted issue text.
+      if (d.type === 'issue') out(`Title: ${showDeceptiveChars(d.title ?? '')}`);
+      out(showDeceptiveChars(d.body));
     });
   draft
     .command('edit')

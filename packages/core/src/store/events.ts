@@ -12,6 +12,7 @@ export type EventType =
   | 'draft.posting'
   | 'draft.posted'
   | 'draft.post_failed'
+  | 'issue.proposed'
   | 'note.accepted'
   | 'note.dismissed'
   | 'analysis.reverted'
