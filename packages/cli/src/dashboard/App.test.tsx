@@ -243,7 +243,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       expect(s).toContain('bob (contributor)');
       // A bot is one (wrapped) line: header and its text, no indented body.
       expect(s).toMatch(
-        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*(?:\n[^\n]*│ )?Deploy preview ready/,
+        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*Deploy(?: |\s*│\n[^\n]*│ )preview ready/,
       );
       expect(s).toContain('evil \\u{1b}[2J'); // shown, not interpreted
       expect(s).not.toContain('The oldest comment');

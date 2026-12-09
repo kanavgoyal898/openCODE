@@ -19,6 +19,8 @@ export type LineTone =
 export interface Line {
   text: string;
   tone?: LineTone;
+  /** openCODE's own wording (no text from GitHub or Claude): wraps between fields (`wrap`). */
+  own?: boolean;
 }
 
 export const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
@@ -26,36 +28,40 @@ export const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-/** Word-wrap one line of plain text to `cols` terminal columns (long words are split). */
 const FIELD_SEP = '  ·  ';
 
-export function wrap(text: string, cols: number): string[] {
+/**
+ * Word-wrap one line to `cols` terminal columns (long words are split). The text comes out as it
+ * went in, apart from where it breaks: draft bodies and dialogs must show exactly what is posted.
+ *
+ * `own` is for lines openCODE writes itself (the item's meta line, headings, key hints), never
+ * text from GitHub or Claude: those break between "  ·  " fields with no stray dot, and a key
+ * hint ("a  post the reply") continues under its text.
+ */
+export function wrap(text: string, cols: number, own = false): string[] {
   if (cols < 4 || width(text) <= cols) return [text];
-  // A line of "  ·  "-separated fields breaks between fields, never inside one.
-  const fields = text.split(FIELD_SEP);
-  if (fields.length > 1 && fields.every((f) => f.trim() && width(f) <= cols)) {
-    const out: string[] = [];
-    for (const f of fields) {
-      const last = out.length ? out[out.length - 1]! : null;
-      if (last !== null && width(last + FIELD_SEP + f) <= cols) out[out.length - 1] = last + FIELD_SEP + f;
-      else out.push(f);
+  if (own) {
+    const fields = text.split(FIELD_SEP);
+    if (fields.length > 1 && fields.every((f) => f.trim() && width(f) <= cols)) {
+      const out: string[] = [];
+      for (const f of fields) {
+        const last = out.length ? out[out.length - 1]! : null;
+        if (last !== null && width(last + FIELD_SEP + f) <= cols) out[out.length - 1] = last + FIELD_SEP + f;
+        else out.push(f);
+      }
+      return out;
     }
-    return out;
   }
   const first = /^\s*/.exec(text)![0];
-  // A key hint ("a  post the reply") continues under its text, not under the key.
-  const indent = /^\S {2}(?=\S)/.test(text) ? '   ' : first;
+  const indent = own && /^\S {2}(?=\S)/.test(text) ? '   ' : first;
   const out: string[] = [];
   let cur = first;
   const push = () => {
-    // A break at a "  ·  " separator leaves no stray dot at either end.
-    out.push(cur.trimEnd().replace(/\s+·$/, ''));
+    out.push(cur.trimEnd());
     cur = indent;
   };
   for (const word of text.slice(first.length).split(/(\s+)/)) {
     if (!word) continue;
-    if (word === '·' && !cur.trim()) continue;
-    if (/^\s+$/.test(word) && !cur.trim() && out.length) continue;
     if (width(cur + word) <= cols) {
       cur += word;
       continue;
@@ -65,7 +71,6 @@ export function wrap(text: string, cols: number): string[] {
       continue;
     }
     if (cur.trim()) push();
-    if (word === '·') continue;
     for (const { segment } of segmenter.segment(word)) {
       if (width(cur + segment) > cols && cur.trim()) push();
       cur += segment;
@@ -76,7 +81,9 @@ export function wrap(text: string, cols: number): string[] {
 }
 
 export const wrapLines = (lines: Line[], cols: number): Line[] =>
-  lines.flatMap((l) => wrap(l.text, cols).map((text) => ({ text, ...(l.tone ? { tone: l.tone } : {}) })));
+  lines.flatMap((l) =>
+    wrap(l.text, cols, l.own).map((text) => ({ text, ...(l.tone ? { tone: l.tone } : {}) })),
+  );
 
 /**
  * How much of an item's description the detail pane shows: lines and characters both count, since
@@ -156,7 +163,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   const blank = () => L.push({ text: '' });
   const section = (title: string, meta = '') => {
     blank();
-    L.push({ text: meta ? `${title}  ·  ${meta}` : title, tone: 'heading' });
+    L.push({ text: meta ? `${title}  ·  ${meta}` : title, tone: 'heading', own: true });
   };
 
   L.push({ text: line1(item.title), tone: 'title' });
@@ -177,6 +184,8 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
       .filter(Boolean)
       .join('  ·  '),
     tone: 'dim',
+    // The author is collapsed to one line, so it can't add a separator of its own.
+    own: true,
   });
   if (item.labels.length) L.push({ text: item.labels.map((l) => `[${line1(l)}]`).join(' '), tone: 'label' });
   if (item.queuedAt) L.push({ text: `Queued for analysis  ·  ${ago(item.queuedAt, now)}`, tone: 'warn' });
@@ -191,7 +200,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   const next = nextSteps(d);
   if (next.length) {
     section('Next');
-    for (const n of next) L.push({ text: n, tone: 'accent' });
+    for (const n of next) L.push({ text: n, tone: 'accent', own: true });
   }
   const waiting = d.drafts.filter((x) => x.status === 'draft');
   if (waiting.length || d.suggestedNotes) {
