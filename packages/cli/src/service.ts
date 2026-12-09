@@ -6,7 +6,7 @@ import { UsageError } from './refs.js';
 export interface ServiceSpec {
   nodePath: string;
   daemonBin: string;
-  /** PATH for the daemon: it runs `git`, `gh` and `claude`. Never a token (AGENTS.md §6.5). */
+  /** PATH for the daemon: it runs `git`, `gh` and `claude`. Never a token (AGENTS.md §6.6). */
   path: string;
   /** OPENCODE_HOME, when not the default. */
   opencodeHome?: string;
