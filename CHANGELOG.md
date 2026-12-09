@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.0](https://github.com/kanavgoyal898/openCODE/compare/v3.0.0...v3.1.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** show how much of the Claude plan is left ([#65](https://github.com/kanavgoyal898/openCODE/issues/65)) ([b4278c8](https://github.com/kanavgoyal898/openCODE/commit/b4278c85b3a051e2e952d7d610e47614f6bb938c))
+* **core:** allow turning off the daily budget ([#64](https://github.com/kanavgoyal898/openCODE/issues/64)) ([bc4323c](https://github.com/kanavgoyal898/openCODE/commit/bc4323c0fbe0acd296a9ce8ace6343068337ce44))
+
+
+### Bug Fixes
+
+* **cli:** say when there is nothing further to revert ([#62](https://github.com/kanavgoyal898/openCODE/issues/62)) ([0aa6ca1](https://github.com/kanavgoyal898/openCODE/commit/0aa6ca1a313d00a065b6d973b3f184cd8f925f5e))
+
 ## [3.0.0](https://github.com/kanavgoyal898/openCODE/compare/v2.0.1...v3.0.0) (2026-12-09)
 
 
