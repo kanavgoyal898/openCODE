@@ -45,7 +45,8 @@ import {
   type TriageSummary,
   type WireItem,
 } from './model.js';
-import { initialState, reducer, type Confirm, type Pane, type PromptKind } from './state.js';
+import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
+import { initialState, reducer, type Confirm, type MemoryMode, type Pane, type PromptKind } from './state.js';
 
 export interface DashboardProps {
   connect: () => Promise<Conn>;
@@ -94,6 +95,7 @@ const STATUS_COLOR: Partial<Record<string, string>> = {
 const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
   filter: { title: 'Filter', hint: FILTER_HELP },
   refine: { title: 'How should the plan change?', hint: 'e.g. keep it smaller; no new dependencies' },
+  note: { title: 'New note', hint: 'a fact Claude should know, e.g. tests need NODE_ENV=test' },
   addRepo: { title: 'Watch a repo', hint: 'owner/name' },
 };
 
@@ -121,6 +123,7 @@ export const HELP: [string, string][] = [
   ['s  x  D', 'star · ignore · done'],
   ['n  R', 'watch a repo · remove the selected repo'],
   ['space  u', 'pause or resume the repo · poll now'],
+  ['m', "memory: the repo's profile and notes, and Claude's suggested notes to review"],
   ['c', 'spend and budget'],
   ['q', 'quit'],
 ];
@@ -427,6 +430,23 @@ export function Dashboard(props: DashboardProps) {
     return () => clearTimeout(t);
   }, [ui.toast]);
 
+  // The Memory view's data, reloaded on every refresh while it is open.
+  const memMode = ui.mode.type === 'memory' ? ui.mode : null;
+  const memRepoId = memMode?.repoId;
+  const [memory, setMemory] = useState<{ repoId: number; data: MemoryData } | null>(null);
+  useEffect(() => {
+    if (memRepoId === undefined) return;
+    load(async (c) => {
+      const data = await c.call<MemoryData>('memory.get', { repoId: memRepoId });
+      setMemory({ repoId: memRepoId, data });
+    });
+  }, [load, memRepoId, tick]);
+  const memData = memory && memory.repoId === memRepoId ? memory.data : null;
+  const memNotes: MemoryNote[] = useMemo(
+    () => (memData && memMode ? memoryEntries(memData, memMode.itemId) : []),
+    [memData, memMode],
+  );
+
   // ------------------------------------------------------------ layout
 
   const wide = columns >= WIDE;
@@ -467,6 +487,18 @@ export function Dashboard(props: DashboardProps) {
         : [],
     [ui.mode, columns],
   );
+  /** The Memory view, wrapped, with the selected note's first line (to keep it in view). */
+  const memView = useMemo(() => {
+    if (!memMode || !memData) return null;
+    const v = memoryLines(memData, { ...memMode, now: Math.max(clock, Date.now()) });
+    const out: Line[] = [];
+    let cursorLine = 0;
+    v.lines.forEach((l, i) => {
+      if (i === v.cursorLine) cursorLine = out.length;
+      out.push(...wrapLines([l], columns - 4));
+    });
+    return { lines: out, cursorLine };
+  }, [memMode, memData, columns, clock]);
   const confirm = ui.mode.type === 'confirm' ? confirmContent(ui.mode.confirm) : null;
   const confirmLines: Line[] = confirm
     ? wrapLines(
@@ -510,6 +542,11 @@ export function Dashboard(props: DashboardProps) {
     [conn, toast, refresh],
   );
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
+  /** After a run: Claude's new suggested notes wait in the Memory view. */
+  const suggestedToast = (r: { suggestions?: unknown[] }) => {
+    const n = r.suggestions?.length ?? 0;
+    return n ? ` Claude suggested ${n} note${n === 1 ? '' : 's'} to remember (m to review).` : '';
+  };
   /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
   const itemRef = (i: WireItem) => {
     const r = repos.find((x) => x.id === i.repoId);
@@ -528,7 +565,7 @@ export function Dashboard(props: DashboardProps) {
   };
 
   const runConfirm = (c: Confirm, variant?: 'draft' | 'force') => {
-    dispatch({ type: 'mode', mode: { type: 'normal' } });
+    dispatch({ type: 'mode', mode: 'back' in c ? c.back : { type: 'normal' } });
     switch (c.type) {
       case 'post':
         return act(`Posting to ${c.ref}`, async (conn) => {
@@ -570,20 +607,28 @@ export function Dashboard(props: DashboardProps) {
           const r = await conn.call<{
             output: { branch: string; commitSha: string | null; summary: string };
             costUsd: number;
+            suggestions?: unknown[];
           }>('implement.run', { itemId: c.itemId, restart: c.restart, checksHash: c.checksHash });
-          return r.output.commitSha
-            ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
-            : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`;
+          return (
+            (r.output.commitSha
+              ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
+              : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
+          );
         });
       case 'reproduce':
         return act(`Reproducing ${c.ref} (this can take a few minutes)`, async (conn) => {
-          const r = await conn.call<{ record: unknown; cached: boolean; costUsd: number }>('reproduce.run', {
+          const r = await conn.call<{
+            record: unknown;
+            cached: boolean;
+            costUsd: number;
+            suggestions?: unknown[];
+          }>('reproduce.run', {
             itemId: c.itemId,
             force: variant === 'force',
           });
           const verdict = reproductionVerdictText(r.record);
           return verdict
-            ? `${verdict} (${cost(r)}). See the detail pane.`
+            ? `${verdict} (${cost(r)}). See the detail pane.${suggestedToast(r)}`
             : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
         });
       case 'runChecks':
@@ -610,13 +655,185 @@ export function Dashboard(props: DashboardProps) {
           await conn.call('repos.remove', { id: c.repoId, purge: false });
           return `Stopped watching ${c.ref}.`;
         });
+      case 'deleteNote':
+        return act('Deleting the note', async (conn) => {
+          await conn.call('notes.delete', { id: c.noteId });
+          return `Deleted note #${c.noteId}. It is no longer added to prompts.`;
+        });
+      case 'rebuildProfile':
+        return act(`Rebuilding the profile of ${c.repo} (this can take a few minutes)`, async (conn) => {
+          const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
+            'profile.rebuild',
+            { repoId: c.repoId, force: c.edited },
+          );
+          return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
+        });
     }
   };
 
-  const submitPrompt = (prompt: PromptKind, value: string) => {
-    dispatch({ type: 'mode', mode: { type: 'normal' } });
+  // ------------------------------------------------------------ memory view
+
+  const openMemory = () => {
+    const r = ui.pane === 'repos' || !selected ? repo : repos.find((x) => x.id === selected.repoId);
+    if (!r) return toast('Select a repo first.');
+    const item = ui.pane === 'repos' ? undefined : selected;
+    dispatch({
+      type: 'mode',
+      mode: {
+        type: 'memory',
+        repoId: r.id,
+        repo: `${r.owner}/${r.name}`,
+        itemId: item?.id ?? null,
+        itemNumber: item?.number ?? null,
+        cursor: 0,
+      },
+    });
+  };
+  /** Hand the terminal to $EDITOR; undefined when it failed or nothing changed. */
+  const editInEditor = async (text: string, file: string): Promise<string | undefined> => {
+    let out = text;
+    try {
+      await suspendTerminal(async () => {
+        out = await props.edit(text, file);
+      });
+    } catch (err) {
+      toast(describeError(err), 'error');
+      return undefined;
+    }
+    if (out === text) {
+      toast('No changes.');
+      return undefined;
+    }
+    return out;
+  };
+  const onMemoryKey = (m: MemoryMode, input: string, key: Key) => {
+    const note = memNotes[Math.min(m.cursor, memNotes.length - 1)];
+    const move = (delta: number) =>
+      dispatch({
+        type: 'mode',
+        mode: { ...m, cursor: Math.max(0, Math.min(m.cursor + delta, memNotes.length - 1)) },
+      });
+    if (key.escape || input === 'q' || input === 'm')
+      return dispatch({ type: 'mode', mode: { type: 'normal' } });
+    if (key.upArrow || input === 'k') return move(-1);
+    if (key.downArrow || input === 'j') return move(1);
+    if (key.pageUp) return move(-10);
+    if (key.pageDown) return move(10);
+    if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
+    if (input === 'a' || input === 'A') {
+      if (input === 'A' && m.itemId === null)
+        return toast('Open the Memory view from an item to add a note for it.');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'prompt',
+          prompt: 'note',
+          value: '',
+          note: { repoId: m.repoId, itemId: input === 'A' ? m.itemId : null, back: m },
+        },
+      });
+    }
+    if (input === 'E') {
+      const p = memData?.profile;
+      if (!p) return toast('No profile yet: press R to build it.');
+      return void (async () => {
+        const md = await editInEditor(p.profileMd, `${m.repo.replace('/', '-')}-profile.md`);
+        if (md === undefined) return;
+        if (!md.trim()) return toast('The profile is empty; nothing saved.', 'error');
+        await act('Saving the profile', async (c) => {
+          await c.call('profile.update', { repoId: m.repoId, profileMd: md });
+          return 'Saved your profile. Automatic refreshes will not overwrite it.';
+        });
+      })();
+    }
+    if (input === 'R') {
+      return void act('Loading the budget', async (c) => {
+        const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'rebuildProfile',
+              repoId: m.repoId,
+              repo: m.repo,
+              edited: memData?.profile?.userEdited ?? false,
+              capUsd: cfg.budget.perRunUsd,
+              back: m,
+            },
+          },
+        });
+      });
+    }
+    if (!note)
+      return input === 'y' || input === 'x' || input === 'e' || input === 'd'
+        ? toast('No note selected.')
+        : undefined;
+    const suggested = note.status === 'suggested';
+    if (input === 'y') {
+      if (!suggested) return toast('Already in use. y accepts a suggested note.');
+      return void act('Accepting the note', async (c) => {
+        await c.call('notes.accept', { id: note.id });
+        return `Accepted note #${note.id}: it is used from the next run.`;
+      });
+    }
+    if (input === 'x') {
+      if (!suggested) return toast('x dismisses a suggested note; d deletes one in use.');
+      return void act('Dismissing the note', async (c) => {
+        await c.call('notes.dismiss', { id: note.id });
+        return `Dismissed note #${note.id}. It won't be suggested again.`;
+      });
+    }
+    if (input === 'e') {
+      return void (async () => {
+        const text = await editInEditor(`${note.body}\n`, `note-${note.id}.md`);
+        const body = text?.trim();
+        if (text === undefined) return;
+        if (!body) return toast('The note is empty; nothing saved.', 'error');
+        await act(suggested ? 'Accepting the note' : 'Saving the note', async (c) => {
+          await c.call(suggested ? 'notes.accept' : 'notes.update', { id: note.id, body });
+          return suggested
+            ? `Accepted your version of note #${note.id}: it is used from the next run.`
+            : `Saved note #${note.id}.`;
+        });
+      })();
+    }
+    if (input === 'd') {
+      if (suggested) return toast('Press x to dismiss a suggestion (so it is not suggested again).');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'deleteNote',
+            noteId: note.id,
+            body: note.body,
+            where: note.itemId === null ? m.repo : `${m.repo}#${note.itemNumber ?? '?'}`,
+            back: m,
+          },
+        },
+      });
+    }
+  };
+
+  const submitPrompt = (
+    prompt: PromptKind,
+    value: string,
+    note?: { repoId: number; itemId: number | null; back: MemoryMode },
+  ) => {
+    dispatch({ type: 'mode', mode: note ? note.back : { type: 'normal' } });
     if (prompt === 'filter') return dispatch({ type: 'setFilter', filter: value });
     if (!value.trim()) return;
+    if (prompt === 'note' && note) {
+      return act('Adding the note', async (c) => {
+        const n = await c.call<{ id: number }>('notes.add', {
+          repoId: note.repoId,
+          itemId: note.itemId,
+          body: value.trim(),
+        });
+        return `Added note #${n.id}. It goes into every prompt for this ${note.itemId === null ? 'repo' : 'item'}.`;
+      });
+    }
     if (prompt === 'addRepo') {
       const m = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(value.trim());
       if (!m) return toast('Enter a repo as owner/name.', 'error');
@@ -628,11 +845,14 @@ export function Dashboard(props: DashboardProps) {
     const i = selected;
     if (!i) return;
     return act(`Refining the plan for ${itemRef(i)}`, async (c) => {
-      const r = await c.call<{ cached: boolean; costUsd: number }>('analyze.refine', {
-        itemId: i.id,
-        message: value.trim(),
-      });
-      return `Plan refined (${cost(r)}).`;
+      const r = await c.call<{ cached: boolean; costUsd: number; suggestions?: unknown[] }>(
+        'analyze.refine',
+        {
+          itemId: i.id,
+          message: value.trim(),
+        },
+      );
+      return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
     });
   };
 
@@ -698,6 +918,7 @@ export function Dashboard(props: DashboardProps) {
       return;
     }
     if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
+    if (input === 'm') return openMemory();
     if (input === '/')
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: ui.filter } });
     if (input === 'n')
@@ -785,11 +1006,16 @@ export function Dashboard(props: DashboardProps) {
       return void act(
         `Planning ${itemRef(i)}${tier === 'deep' ? ' with the deep model' : ''} (this can take a few minutes)`,
         async (c) => {
-          const r = await c.call<{ cached: boolean; costUsd: number; drafts: unknown[] }>('analyze.plan', {
+          const r = await c.call<{
+            cached: boolean;
+            costUsd: number;
+            drafts: unknown[];
+            suggestions?: unknown[];
+          }>('analyze.plan', {
             itemId: i.id,
             tier,
           });
-          return `Plan ready (${cost(r)}).${r.drafts.length ? ' A draft reply is waiting for your review; nothing is posted until you approve it.' : ''}`;
+          return `Plan ready (${cost(r)}).${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting for your review; nothing is posted until you approve it.' : ''}`;
         },
       );
     }
@@ -982,8 +1208,8 @@ export function Dashboard(props: DashboardProps) {
   useInput((input, key) => {
     const m = ui.mode;
     if (m.type === 'prompt') {
-      if (key.escape) return dispatch({ type: 'mode', mode: { type: 'normal' } });
-      if (key.return) return submitPrompt(m.prompt, m.value);
+      if (key.escape) return dispatch({ type: 'mode', mode: m.note ? m.note.back : { type: 'normal' } });
+      if (key.return) return submitPrompt(m.prompt, m.value, m.note);
       if (key.backspace || key.delete) return dispatch({ type: 'promptInput', value: m.value.slice(0, -1) });
       if (key.ctrl && input === 'u') return dispatch({ type: 'promptInput', value: '' });
       if (input && !key.ctrl && !key.meta)
@@ -1004,9 +1230,10 @@ export function Dashboard(props: DashboardProps) {
       if (input === 'F' && seenAll && m.confirm.type === 'reproduce' && m.confirm.again)
         return void runConfirm(m.confirm, 'force');
       if (input === 'n' || key.escape || input === 'q')
-        return dispatch({ type: 'mode', mode: { type: 'normal' } });
+        return dispatch({ type: 'mode', mode: 'back' in m.confirm ? m.confirm.back : { type: 'normal' } });
       return;
     }
+    if (m.type === 'memory') return onMemoryKey(m, input, key);
     if (m.type === 'help' || m.type === 'view') {
       if (key.escape || input === 'q' || input === '?')
         return dispatch({ type: 'mode', mode: { type: 'normal' } });
@@ -1053,11 +1280,13 @@ export function Dashboard(props: DashboardProps) {
         {ui.busy ? `⋯ ${ui.busy}…` : ui.toast ? ui.toast.text : ' '}
       </Text>
       <Text dimColor wrap="truncate-end">
-        {ui.pane === 'repos'
-          ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
-          : ui.pane === 'detail'
-            ? '↑↓ scroll  esc back  t triage  p plan  r refine  b reproduce  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
-            : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
+        {ui.mode.type === 'memory'
+          ? '↑↓ select  y accept  e edit  x dismiss  a add repo note  A add item note  d delete  E edit profile  R rebuild profile  esc back'
+          : ui.pane === 'repos'
+            ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
+            : ui.pane === 'detail'
+              ? '↑↓ scroll  esc back  t triage  p plan  r refine  b reproduce  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
+              : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
       </Text>
     </Box>
   );
@@ -1084,6 +1313,19 @@ export function Dashboard(props: DashboardProps) {
       <Pane title={`${ui.mode.title}   (esc to close)`} width={columns} height={bodyHeight} focused>
         {viewLines.slice(ui.dialogScroll, ui.dialogScroll + innerHeight).map((l, i) => (
           <Text key={i} wrap="truncate-end" {...diffStyle(l.text)}>
+            {l.text || ' '}
+          </Text>
+        ))}
+      </Pane>
+    );
+  } else if (ui.mode.type === 'memory') {
+    const all = memView?.lines ?? [{ text: 'Loading…', tone: 'dim' as const }];
+    const h = Math.max(1, innerHeight);
+    const start = Math.max(0, Math.min((memView?.cursorLine ?? 0) - Math.floor(h / 3), all.length - h));
+    body = (
+      <Pane title={`Memory · ${ui.mode.repo}   (esc to close)`} width={columns} height={bodyHeight} focused>
+        {all.slice(start, start + h).map((l, i) => (
+          <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
             {l.text || ' '}
           </Text>
         ))}
@@ -1122,6 +1364,7 @@ export function Dashboard(props: DashboardProps) {
                   {r.owner}/{r.name}
                 </Text>
                 {c?.unseen ? <Text color="yellow"> {c.unseen} new</Text> : null}
+                {c?.suggestedNotes ? <Text color="magenta"> {c.suggestedNotes}✎</Text> : null}
               </Box>
             );
           })
@@ -1390,6 +1633,26 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           'This deletes its items, plans, drafts and notes from openCODE on this machine. Nothing on GitHub changes.',
         ],
         keys: 'y  remove      n  cancel',
+      };
+    case 'deleteNote':
+      return {
+        title: `Delete note #${c.noteId} on ${c.where}?`,
+        lines: [
+          ...showDeceptiveChars(c.body).split('\n'),
+          '',
+          'It is no longer added to prompts. This cannot be undone.',
+        ],
+        keys: 'y  delete      n  cancel',
+      };
+    case 'rebuildProfile':
+      return {
+        title: `Rebuild the repo profile of ${c.repo} with Claude?`,
+        lines: [
+          'Claude reads the repository (read-only) and writes a new summary of its layout, commands and conventions, which every later run starts from.',
+          `It costs at most ${usd(c.capUsd)} (budget.perRunUsd), within the daily budget.`,
+          ...(c.edited ? ['', 'You edited the current profile: your version is replaced.'] : []),
+        ],
+        keys: 'y  rebuild      n  cancel',
       };
   }
 }

@@ -95,6 +95,8 @@ export interface Detail {
   impl: Implementation | null;
   /** Every Claude run for the item, failed ones included (absent from older daemons). */
   spentUsd?: number;
+  /** Claude's suggested notes for the repo waiting for review (absent from older daemons). */
+  suggestedNotes?: number;
 }
 
 /** One entry of an item's GitHub conversation (`items.thread`). */

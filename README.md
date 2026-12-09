@@ -380,6 +380,7 @@ flowchart TB
 | `s` `x` `D`   | star, ignore, mark done                                                                                      |
 | `n` `R`       | watch a repo, remove the selected repo                                                                       |
 | `space` `u`   | pause or resume the repo, poll it now                                                                        |
+| `m`           | **Memory** of the repo (or the selected item's repo): profile, notes, and Claude's suggested notes to review |
 | `c` `?` `q`   | spend and budget, help, quit                                                                                 |
 
 ## Using the CLI
@@ -502,6 +503,19 @@ opencode note dismiss 13                 # never suggested again
 ```
 
 `opencode show <ref>` has a **Memory** section saying which profile revision and notes the latest plan used, and how many suggestions are waiting. Accepted notes behave like your own (`note edit`, `note rm`); duplicates of existing or dismissed notes are skipped, and at most 20 suggestions wait per repo.
+
+In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2✎` in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
+
+| Key     | Action                                                                       |
+| ------- | ---------------------------------------------------------------------------- |
+| `↑` `↓` | select a note                                                                |
+| `y`     | accept the selected suggestion as shown                                      |
+| `e`     | edit the note in `$EDITOR` (a suggestion is accepted as you left it)         |
+| `x`     | dismiss the suggestion (never suggested again)                               |
+| `a` `A` | add a repo note · add a note for the item you opened it from                 |
+| `d`     | delete a note in use (asks first, showing its text)                          |
+| `E` `R` | edit the profile · rebuild it with Claude (asks first, showing the cost cap) |
+| `esc`   | back                                                                         |
 
 ### Back up and restore
 

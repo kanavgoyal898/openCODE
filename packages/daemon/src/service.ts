@@ -614,7 +614,11 @@ export class DaemonService {
       ),
       'items.counts': h(z.object({ repoId: Id }).strict(), ({ repoId }) => {
         getRepo(db, repoId); // NotFoundError for unknown repos
-        return countItems(db, repoId);
+        // Plus Claude's suggested notes waiting for review (the dashboard's repo badge).
+        return {
+          ...countItems(db, repoId),
+          suggestedNotes: listNotes(db, { repoId, status: 'suggested' }).length,
+        };
       }),
       'items.update': h(z.object({ id: Id, patch: UpdateItemSchema }).strict(), ({ id, patch }) => {
         const item = updateItem(db, id, patch);
