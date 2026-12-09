@@ -1,5 +1,30 @@
 # Changelog
 
+## [3.0.0](https://github.com/kanavgoyal898/openCODE/compare/v2.0.1...v3.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **daemon:** analyse items only when you ask; polls never wait ([#58](https://github.com/kanavgoyal898/openCODE/issues/58))
+
+### Features
+
+* **cli:** accept an item for draft commands ([#44](https://github.com/kanavgoyal898/openCODE/issues/44)) ([2326281](https://github.com/kanavgoyal898/openCODE/commit/2326281477cf43562c40300632765f5019c4f35b))
+* **cli:** manage memory from the dashboard ([#60](https://github.com/kanavgoyal898/openCODE/issues/60)) ([6f19d8e](https://github.com/kanavgoyal898/openCODE/commit/6f19d8ec075536a43d983cf38f9ab5b47fb8952c))
+* **cli:** reproduce bugs from the dashboard ([#55](https://github.com/kanavgoyal898/openCODE/issues/55)) ([dec22fb](https://github.com/kanavgoyal898/openCODE/commit/dec22fb00822b939821cba802f64436840de790e))
+* **cli:** show the description, history and more context in the dashboard ([#52](https://github.com/kanavgoyal898/openCODE/issues/52)) ([f56074d](https://github.com/kanavgoyal898/openCODE/commit/f56074d00cd06fca35d8fea04a455db467fb10c3))
+* **cli:** undo and reset ([#61](https://github.com/kanavgoyal898/openCODE/issues/61)) ([2255263](https://github.com/kanavgoyal898/openCODE/commit/2255263e312f73bbea6ab2e0af1580926cb52d0c))
+* **core:** keep a confirmed reproduction's test when implementing ([#57](https://github.com/kanavgoyal898/openCODE/issues/57)) ([2229b98](https://github.com/kanavgoyal898/openCODE/commit/2229b98f28d2cc609cee396d5846459468db9c23))
+* **core:** let Claude fix the checks it failed ([#48](https://github.com/kanavgoyal898/openCODE/issues/48)) ([f728836](https://github.com/kanavgoyal898/openCODE/commit/f728836c5660778bd7f742b40c0fdbbea3b2864d))
+* **core:** reproduce an issue in an approved, isolated run ([#54](https://github.com/kanavgoyal898/openCODE/issues/54)) ([cf6354d](https://github.com/kanavgoyal898/openCODE/commit/cf6354db6b5afd4849c7bcf5a49aa4bfe3fd3a88))
+* **core:** review each implementation with a read-only run ([#49](https://github.com/kanavgoyal898/openCODE/issues/49)) ([1e46edd](https://github.com/kanavgoyal898/openCODE/commit/1e46eddccfdcdec4e96ff4f40009477c05167275))
+* **core:** run the repo's checks after implementing ([#46](https://github.com/kanavgoyal898/openCODE/issues/46)) ([200493b](https://github.com/kanavgoyal898/openCODE/commit/200493b758c2453975cbb4990086e50c2b6f199e))
+* **core:** suggested notes that you approve ([#59](https://github.com/kanavgoyal898/openCODE/issues/59)) ([aeb2f3a](https://github.com/kanavgoyal898/openCODE/commit/aeb2f3a1bd5f521acb7da70346cbb3a3d87c03e0))
+* **core:** use the reproduction when planning ([#56](https://github.com/kanavgoyal898/openCODE/issues/56)) ([b9b41a6](https://github.com/kanavgoyal898/openCODE/commit/b9b41a6b7f9b80e495d37f6a2f3be0b8a37feb71))
+* **core:** write PR descriptions to the repo's template, with real results ([#50](https://github.com/kanavgoyal898/openCODE/issues/50)) ([19a2544](https://github.com/kanavgoyal898/openCODE/commit/19a254400714964c5e13a4d732fae6a53d20f255))
+* **daemon:** analyse items only when you ask; polls never wait ([#58](https://github.com/kanavgoyal898/openCODE/issues/58)) ([7b0657d](https://github.com/kanavgoyal898/openCODE/commit/7b0657d4641f0909372a4b5ca087aa7196741175))
+* **daemon:** fetch an item's comments for the dashboard ([#53](https://github.com/kanavgoyal898/openCODE/issues/53)) ([9981757](https://github.com/kanavgoyal898/openCODE/commit/99817576f54f6095e460af6b598c39ee97c62033))
+
 ## [2.0.1](https://github.com/kanavgoyal898/openCODE/compare/v2.0.0...v2.0.1) (2026-12-06)
 
 
