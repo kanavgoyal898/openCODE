@@ -19,6 +19,8 @@ export interface OpencodePaths {
   out: string;
   socket: string;
   logs: string;
+  /** The latest reading of the Claude plan's usage (ADR 0011). */
+  claudeUsage: string;
 }
 
 export function opencodePaths(home: string = opencodeHome()): OpencodePaths {
@@ -30,5 +32,6 @@ export function opencodePaths(home: string = opencodeHome()): OpencodePaths {
     out: join(home, 'out'),
     socket: join(home, 'opencode.sock'),
     logs: join(home, 'logs'),
+    claudeUsage: join(home, 'claude-usage.json'),
   };
 }

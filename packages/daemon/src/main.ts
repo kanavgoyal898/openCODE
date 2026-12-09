@@ -51,6 +51,7 @@ export async function startDaemon(
     db,
     config,
     configPath: paths.config,
+    claudeUsagePath: paths.claudeUsage,
     request: github.request,
     reposDir: paths.repos,
     version: VERSION,

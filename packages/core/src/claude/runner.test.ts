@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   toCliJsonSchema,
+  ClaudeStreamReader,
   buildClaudeArgs,
   checkClaudeCli,
   ClaudeCliError,
@@ -32,6 +33,13 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
   if (mode === 'garbage') { console.error('boom'); process.exit(1); }
   if (mode === 'hang') { setTimeout(() => {}, 60000); return; }
+  // Dies or hangs after streaming part of the transcript.
+  if (mode === 'stream-then-hang' || mode === 'stream-then-crash') {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+    console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
+    if (mode === 'stream-then-hang') { setTimeout(() => {}, 60000); return; }
+    console.error('auth expired'); process.exit(2);
+  }
   const env = {
     type: 'result', subtype: 'success', is_error: false, session_id: resumed ? 'sess-2' : 'sess-1',
     total_cost_usd: 0.01, num_turns: 1, duration_ms: 5,
@@ -42,7 +50,12 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (mode === 'bad-then-good') env.structured_output = resumed ? { ok: true, n: 1 } : { ok: 'nope' };
   if (mode === 'always-bad') env.structured_output = { ok: 'nope' };
   if (mode === 'error') { env.is_error = true; env.subtype = 'error_max_budget_usd'; }
-  console.log(JSON.stringify(env));
+  console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+  if (process.env.FAKE_LIMITS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_LIMITS) }));
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
+  // The real CLI doesn't print \`type\` first in the result line.
+  const { type, ...rest } = env;
+  console.log(JSON.stringify({ ...rest, type }));
 });
 `,
 );
@@ -80,10 +93,11 @@ describe('buildClaudeArgs', () => {
       maxBudgetUsd: 0.5,
       jsonSchema: { a: 1 },
     });
-    expect(args.slice(0, 7)).toEqual([
+    expect(args.slice(0, 8)).toEqual([
       '-p',
       '--output-format',
-      'json',
+      'stream-json',
+      '--verbose',
       '--model',
       'sonnet',
       '--restricted',
@@ -116,6 +130,21 @@ describe('runClaude', () => {
     expect(echoed.token).toBeNull();
     expect(r).toMatchObject({ sessionId: 'sess-1', costUsd: 0.01, attempts: 1, data: undefined });
     expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheCreationTokens: 0 });
+  });
+
+  it("reads the plan's usage from the stream, on success and on failure", async () => {
+    const info = JSON.stringify({
+      status: 'allowed',
+      unifiedWindows: { five_hour: { utilization: 0.25, resetsAt: 1796812200, status: 'allowed' } },
+    });
+    const r = await runClaude({ ...base, env: withMode('plain', { FAKE_LIMITS: info }) });
+    expect(r.limits?.windows).toEqual([
+      { name: 'five_hour', usedFraction: 0.25, resetsAt: '2026-12-09T10:30:00.000Z', status: 'allowed' },
+    ]);
+    const err = await runClaude({ ...base, env: withMode('error', { FAKE_LIMITS: info }) }).catch((e) => e);
+    expect(err.limits?.windows[0]?.usedFraction).toBe(0.25);
+    // Without the event (API-key billing), there is none.
+    expect((await runClaude({ ...base, env: withMode('plain') })).limits).toBeUndefined();
   });
 
   it('validates structured output against the schema', async () => {
@@ -153,6 +182,16 @@ describe('runClaude', () => {
     expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'no_output' });
   });
 
+  it('reports a timeout or a crash after part of the transcript as such', async () => {
+    await expect(
+      runClaude({ ...base, env: withMode('stream-then-hang'), timeoutMs: 300 }),
+    ).rejects.toMatchObject({ subtype: 'timeout', message: 'Claude run timed out' });
+    await expect(runClaude({ ...base, env: withMode('stream-then-crash') })).rejects.toMatchObject({
+      subtype: 'no_output',
+      message: expect.stringMatching(/exit 2.*auth expired/),
+    });
+  });
+
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
     await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({
       subtype: 'no_output',
@@ -172,5 +211,40 @@ describe('checkClaudeCli', () => {
     await expect(checkClaudeCli(fake)).rejects.toThrow(/too old/);
     delete process.env.FAKE_VERSION;
     await expect(checkClaudeCli(join(dir, 'nope'))).rejects.toThrow(/not found/);
+  });
+});
+
+describe('ClaudeStreamReader', () => {
+  const envelope = JSON.stringify({ duration_ms: 1, type: 'result', subtype: 'success', result: 'ok' });
+  const usage = JSON.stringify({
+    type: 'rate_limit_event',
+    rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5 } } },
+  });
+
+  it('keeps the envelope and the usage however the stream is chunked, dropping the transcript', () => {
+    const big = JSON.stringify({ type: 'assistant', message: { text: 'x'.repeat(100_000) } });
+    const stream =
+      [JSON.stringify({ type: 'system', subtype: 'init' }), big, usage, envelope].join('\n') + '\n';
+    for (const size of [1, 7, 47, 48, 49, 4096, stream.length]) {
+      const r = new ClaudeStreamReader();
+      for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
+      r.end();
+      expect(r.resultLine).toBe(envelope);
+      expect(r.limits?.windows[0]?.usedFraction).toBe(0.5);
+      expect(r.tooLarge).toBe(false);
+    }
+  });
+
+  it('reads a last line with no newline, and says when a line it needs is too large', () => {
+    const r = new ClaudeStreamReader();
+    r.push(envelope);
+    r.end();
+    expect(r.resultLine).toBe(envelope);
+    const huge = new ClaudeStreamReader();
+    huge.push('{"duration_ms":1,"result":"');
+    for (let i = 0; i < 65; i++) huge.push('x'.repeat(1024 * 1024));
+    huge.push('","type":"result"}\n');
+    huge.end();
+    expect(huge).toMatchObject({ resultLine: null, tooLarge: true });
   });
 });

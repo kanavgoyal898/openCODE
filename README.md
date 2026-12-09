@@ -128,7 +128,7 @@ flowchart LR
 ```
 
 - **The daemon owns all state** ([ADR 0002](docs/adr/0002-daemon-owns-state.md)). The dashboard and the CLI are thin clients that never open the database themselves. This guarantees exactly one poller, and the dashboard can stay open while CLI commands change things underneath it. The daemon starts on demand the first time either one needs it.
-- **Claude runs through the Claude Code CLI** (`claude -p --output-format json`), using your existing Claude login ([ADR 0003](docs/adr/0003-claude-cli-headless-draft-only.md)). openCODE never sees an API key. Analysis runs get read-only tools only.
+- **Claude runs through the Claude Code CLI** (`claude -p --output-format stream-json`), using your existing Claude login ([ADR 0003](docs/adr/0003-claude-cli-headless-draft-only.md)). openCODE never sees an API key. Analysis runs get read-only tools only.
 - **GitHub access** uses the token from `gh auth token` (or `GITHUB_TOKEN`) at runtime. It is never stored or logged.
 
 ### The life of one item
@@ -242,6 +242,16 @@ When the daily cap is reached, automatic analyses (with `analysis.auto` on) are 
 
 To see what you've spent: `opencode cost` (today), `opencode history <ref>` (every run for one item, with model and cost), or press **c** in the dashboard.
 
+**How much of your Claude plan is left.** On a subscription plan, every Claude run reports how much of the plan's usage windows is used. openCODE keeps the latest reading and shows what is left as a bar per window, in `opencode status`, `opencode cost`, the dashboard header and its **c** view:
+
+```
+5-hour        ███████████████░░░░░  75% left · resets in 2h 50m
+Weekly        ██████████░░░░░░░░░░  50% left · resets in 5d 9h
+Claude plan usage as of 4m ago (updated by every Claude run).
+```
+
+The reading is only as fresh as the last run: a window that has reset since shows as full, and nothing is shown until the first run. API-key billing reports no plan windows.
+
 ## Privacy and safety
 
 - **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action. Every post is recorded in the local audit log. (For scripts, the CLI's `--yes` flag skips the question; the text is still printed, and nothing ever runs without a command you started.)
@@ -324,13 +334,14 @@ rm -rf ~/.opencode                             # deletes all openCODE data (or y
 
 Everything openCODE stores is in `~/.opencode` (set `OPENCODE_HOME` to use another directory):
 
-| Path            | What                                                                  |
-| --------------- | --------------------------------------------------------------------- |
-| `opencode.db`   | The SQLite database: repos, items, analyses, drafts, notes, audit log |
-| `config.json`   | Your settings                                                         |
-| `repos/`        | Local mirrors of watched repos, and implementation worktrees          |
-| `logs/`         | The daemon log                                                        |
-| `opencode.sock` | The socket the dashboard and the CLI use to talk to the daemon        |
+| Path                | What                                                                  |
+| ------------------- | --------------------------------------------------------------------- |
+| `opencode.db`       | The SQLite database: repos, items, analyses, drafts, notes, audit log |
+| `config.json`       | Your settings                                                         |
+| `claude-usage.json` | The latest reading of how much of your Claude plan is left            |
+| `repos/`            | Local mirrors of watched repos, and implementation worktrees          |
+| `logs/`             | The daemon log                                                        |
+| `opencode.sock`     | The socket the dashboard and the CLI use to talk to the daemon        |
 
 ## Using the dashboard
 
@@ -397,7 +408,7 @@ opencode plan facebook/react#123       # plan + draft comment (cached: a repeat 
 opencode plan facebook/react#123 --deep  # use the deep model (Opus)
 opencode refine facebook/react#123 "smaller change, no new deps"
 opencode draft edit facebook/react#123  # edit its reply in $EDITOR; your text is what gets posted
-opencode cost                          # today's Claude spend vs. the daily budget
+opencode cost                          # today's Claude spend, the daily budget and how much of your Claude plan is left
 ```
 
 Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub URL. The `draft` commands take either an item, meaning its open reply (add `--pr` for its pull request description), or a draft number such as `7` from `opencode drafts`; if an item has more than one open reply, openCODE lists them and asks for the number. Add `--json` to most commands for machine-readable output, and `--help` to any command for its options.

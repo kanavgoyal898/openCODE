@@ -149,6 +149,25 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it("shows the Claude plan's remaining usage in the header and the spend view (c)", async () => {
+    daemon.svc.keepLimits({
+      windows: [
+        { name: 'five_hour', usedFraction: 0.25, resetsAt: null, status: 'allowed' },
+        { name: 'seven_day', usedFraction: 0.5, resetsAt: null, status: 'allowed' },
+      ],
+      status: 'allowed',
+      usingOverage: false,
+      observedAt: new Date().toISOString(),
+    });
+    const ui = mount();
+    await ui.waitFor('● connected');
+    await ui.waitFor(/Claude 5-hour █+░+ 75% left · Weekly █+░+ 50% left/);
+    await ui.press('c');
+    await ui.waitFor(/5-hour\s+█+░+\s+75% left/);
+    await ui.waitFor(/Weekly\s+█+░+\s+50% left/);
+    ui.app.unmount();
+  });
+
   it('browses tabs and groups, shows details, and marks the item seen', async () => {
     await addRepo();
     const ui = mount();

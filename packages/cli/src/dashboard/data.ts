@@ -2,6 +2,7 @@
  * What the dashboard reads from the daemon. Every call is one the `opencode` commands already
  * make; the dashboard adds no RPC methods.
  */
+import type { WireClaudeLimits } from '../format.js';
 import { RpcError, RpcErrorCode } from '@opencode/core/rpc';
 import {
   ACTIVE_STATUSES,
@@ -27,6 +28,8 @@ export interface DaemonStatus {
   version: string;
   queue: { running: number; pending: number };
   budget: { spentUsd: number; limitUsd: number | null };
+  /** Absent from daemons older than the usage bars. */
+  claudeLimits?: WireClaudeLimits | null;
 }
 
 export interface Overview {

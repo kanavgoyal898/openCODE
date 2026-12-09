@@ -48,6 +48,8 @@ import {
   usd,
   revertMessage,
   spendOf,
+  limitLines,
+  type WireClaudeLimits,
   type Styles,
 } from './format.js';
 import type { Io } from './io.js';
@@ -631,6 +633,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         startedAt: string;
         queue: { running: number; pending: number; active: string[] };
         budget: { spentUsd: number; limitUsd: number | null };
+        claudeLimits?: WireClaudeLimits | null;
         repos: number;
       }>('status');
       if (o.json) return json(st);
@@ -640,6 +643,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         `Queue: ${st.queue.running} running, ${st.queue.pending} pending${st.queue.active.length ? ` (${st.queue.active.join(', ')})` : ''}`,
       );
       out(`Claude spend today: ${spendOf(st.budget.spentUsd, st.budget.limitUsd)}`);
+      limitLines(st.claudeLimits).forEach((l) => out(l));
     });
 
   const daemon = program.command('daemon').description('manage the background daemon');
@@ -1723,6 +1727,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         today: number;
         last7Days: number;
         budget: { limitUsd: number | null; remainingUsd: number | null };
+        claudeLimits?: WireClaudeLimits | null;
       }>('cost.summary');
       out(
         c.budget.remainingUsd === null
@@ -1730,6 +1735,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           : `Today: ${spendOf(c.today, c.budget.limitUsd)} (${usd(c.budget.remainingUsd)} left)`,
       );
       out(`Last 7 days: ${usd(c.last7Days)}`);
+      limitLines(c.claudeLimits).forEach((l) => out(l));
     });
   const config = program.command('config').description('global settings (~/.opencode/config.json)');
   config.command('get [key]').action(async (key?: string) => {

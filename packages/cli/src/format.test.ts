@@ -9,6 +9,10 @@ import {
   truncate,
   usd,
   revertMessage,
+  limitLines,
+  limitsCompact,
+  meter,
+  untilText,
 } from './format.js';
 
 describe('format', () => {
@@ -88,5 +92,67 @@ describe('revertMessage', () => {
     );
     // An edit from before versions were kept: only Claude's stored output is left, if it renders.
     expect(revertMessage({ userEdited: true }, 'Y')).toContain("Y to get Claude's original back, if");
+  });
+});
+
+describe('Claude plan usage', () => {
+  const now = Date.parse('2026-12-09T07:00:00Z');
+  const reading = {
+    windows: [
+      { name: 'five_hour', usedFraction: 0.12, resetsAt: '2026-12-09T09:50:00Z', status: 'allowed' },
+      { name: 'seven_day', usedFraction: 0.49, resetsAt: '2026-12-14T16:20:00Z', status: 'allowed' },
+    ],
+    status: 'allowed',
+    usingOverage: false,
+    observedAt: '2026-12-09T06:58:00Z',
+  };
+
+  it('draws a bar of the share left', () => {
+    expect(meter(0.5, 10)).toBe('█████░░░░░');
+    expect(meter(0, 4)).toBe('░░░░');
+    expect(meter(2, 4)).toBe('████');
+    expect(meter(NaN, 4)).toBe('░░░░');
+  });
+
+  it('says how long until a reset', () => {
+    expect(untilText('2026-12-09T09:50:00Z', now)).toBe('2h 50m');
+    expect(untilText('2026-12-14T16:20:00Z', now)).toBe('5d 9h');
+    expect(untilText('2026-12-09T07:20:00Z', now)).toBe('20m');
+    expect(untilText('2026-12-09T06:00:00Z', now)).toBeNull();
+    expect(untilText(null, now)).toBeNull();
+  });
+
+  it('shows a bar per window with what is left', () => {
+    expect(limitLines(reading, now)).toEqual([
+      `5-hour        ${meter(0.88)}  88% left · resets in 2h 50m`,
+      `Weekly        ${meter(0.51)}  51% left · resets in 5d 9h`,
+      'Claude plan usage as of 2m ago (updated by every Claude run).',
+    ]);
+    expect(limitsCompact(reading, now)).toBe(
+      `Claude 5-hour ${meter(0.88, 6)} 88% left · Weekly ${meter(0.51, 6)} 51% left`,
+    );
+  });
+
+  it('shows a window that reset since the reading as full, and a reached limit', () => {
+    const later = Date.parse('2026-12-09T10:00:00Z');
+    expect(limitLines(reading, later)[0]).toBe(
+      `5-hour        ${meter(1)} 100% left · reset since the last reading`,
+    );
+    const reached = {
+      ...reading,
+      windows: [{ ...reading.windows[0]!, usedFraction: 1, status: 'rejected' }],
+      usingOverage: true,
+    };
+    expect(limitLines(reached, now).slice(0, 2)).toEqual([
+      `5-hour        ${meter(0)}   0% left · limit reached, resets in 2h 50m`,
+      'Using extra usage beyond the plan.',
+    ]);
+    // Regression: no stray "left" after a reached limit.
+    expect(limitsCompact(reached, now)).toBe(`Claude 5-hour ${meter(0, 6)} limit reached`);
+  });
+
+  it('says when nothing is known yet', () => {
+    expect(limitLines(null)[0]).toMatch(/not known yet/);
+    expect(limitsCompact(undefined)).toBeNull();
   });
 });

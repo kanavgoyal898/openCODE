@@ -164,3 +164,94 @@ export function ago(date: Date | string | null | undefined, now = Date.now()): s
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
 }
+
+/** The Claude plan's usage as `status` and `cost.summary` report it (`claudeLimits`). */
+export interface WireClaudeLimits {
+  windows: { name: string; usedFraction: number; resetsAt: string | null; status: string }[];
+  status: string;
+  usingOverage: boolean;
+  observedAt: string;
+}
+
+const WINDOW_LABELS: Record<string, string> = {
+  five_hour: '5-hour',
+  seven_day: 'Weekly',
+  seven_day_opus: 'Weekly Opus',
+  seven_day_sonnet: 'Weekly Sonnet',
+};
+/** Names are plain identifiers (validated by the daemon); unknown ones are shown as words. */
+export const windowLabel = (name: string) => WINDOW_LABELS[name] ?? name.replace(/_/g, ' ');
+
+/** A text progress bar: `fraction` (0..1) of `width` cells filled. */
+export function meter(fraction: number, width = 20): string {
+  const f = Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0;
+  const full = Math.round(f * width);
+  return '█'.repeat(full) + '░'.repeat(width - full);
+}
+
+/** "2h 15m", "3d 4h", "40m": time until `iso`, or null if it has passed. */
+export function untilText(iso: string | null, now = Date.now()): string | null {
+  if (!iso) return null;
+  const m = Math.ceil((new Date(iso).getTime() - now) / 60_000);
+  if (!Number.isFinite(m) || m <= 0) return null;
+  if (m < 60) return `${m}m`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
+interface LimitRow {
+  label: string;
+  /** Share left, 0..1. */
+  left: number;
+  /** The window reset after the reading: it is full again (as far as openCODE knows). */
+  reset: boolean;
+  resetsIn: string | null;
+  reached: boolean;
+}
+
+/** One row per window of the last reading, as of `now`. */
+export function limitRows(l: WireClaudeLimits, now = Date.now()): LimitRow[] {
+  return l.windows.map((w) => {
+    const reset = !!w.resetsAt && new Date(w.resetsAt).getTime() <= now;
+    return {
+      label: windowLabel(w.name),
+      left: reset ? 1 : 1 - w.usedFraction,
+      reset,
+      resetsIn: reset ? null : untilText(w.resetsAt, now),
+      reached: !reset && w.status === 'rejected',
+    };
+  });
+}
+
+const pct = (f: number) => `${Math.round(f * 100)}%`;
+
+/** Lines for `status`, `cost` and the dashboard's spend view: a bar per window of the plan. */
+export function limitLines(l: WireClaudeLimits | null | undefined, now = Date.now()): string[] {
+  if (!l)
+    return [
+      'Claude plan: not known yet. It is shown after the next Claude run (API-key billing reports none).',
+    ];
+  const rows = limitRows(l, now);
+  const lines = rows.map((r) => {
+    const what = r.reset
+      ? 'reset since the last reading'
+      : r.reached
+        ? `limit reached${r.resetsIn ? `, resets in ${r.resetsIn}` : ''}`
+        : r.resetsIn
+          ? `resets in ${r.resetsIn}`
+          : '';
+    return `${r.label.padEnd(13)} ${meter(r.left)} ${pct(r.left).padStart(4)} left${what ? ` · ${what}` : ''}`;
+  });
+  if (!rows.length && l.status === 'rejected') lines.push('Claude plan limit reached.');
+  if (l.usingOverage) lines.push('Using extra usage beyond the plan.');
+  lines.push(`Claude plan usage as of ${ago(l.observedAt, now)} (updated by every Claude run).`);
+  return lines;
+}
+
+/** Short form for the dashboard header: "Claude 5-hour █████░ 88% left · Weekly ███░░░ 51% left". */
+export function limitsCompact(l: WireClaudeLimits | null | undefined, now = Date.now()): string | null {
+  if (!l) return null;
+  const rows = limitRows(l, now);
+  if (!rows.length) return l.status === 'rejected' ? 'Claude plan limit reached' : null;
+  return `Claude ${rows.map((r) => `${r.label} ${meter(r.left, 6)} ${r.reached ? 'limit reached' : `${pct(r.left)} left`}`).join(' · ')}`;
+}

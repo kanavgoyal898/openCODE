@@ -198,7 +198,7 @@ Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, 
 
 ## Claude runner (`packages/core/src/claude/runner.ts`)
 
-Every analysis run is `claude -p --output-format json --model <m> --restricted --strict-mcp-config` with:
+Every analysis run is `claude -p --output-format stream-json --verbose --model <m> --restricted --strict-mcp-config` with:
 
 - `--tools Read,Grep,Glob,Bash` and `--allowedTools Read,Grep,Glob,Bash(git log|diff|show|blame:*)`
 - `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`
@@ -207,6 +207,7 @@ Every analysis run is `claude -p --output-format json --model <m> --restricted -
 
 - `--json-schema` is generated from the zod schema (with the `$schema` key stripped, because the CLI rejects it), and `structured_output` is re-validated with zod. On a mismatch, the runner resumes the session once and asks for a correction.
 - `--max-budget-usd` caps each run. `total_cost_usd` is summed across attempts and is carried on `ClaudeRunError` too, so failed runs are still billed in the spend log.
+- **Output.** `stream-json` ends with the same result envelope as `json`; `ClaudeStreamReader` drops transcript lines as they stream (recognised by their start) and keeps the result envelope (found by `type`) and the latest `rate_limit_event`, parsed by `claude/limits.ts` into `ClaudeLimits` (per window: used share, reset time, status; names and statuses must be plain identifiers, so nothing odd reaches the terminal). It is returned on the result and on `ClaudeRunError`. The daemon wraps the runner and keeps the latest reading in `~/.opencode/claude-usage.json` (`saveClaudeLimits`, atomic, mode 0600, validated again on read; not in `events` or backups), which `status` and `cost.summary` return as `claudeLimits`. The CLI draws it with `limitLines`/`limitsCompact` (`format.ts`) ([ADR 0011](adr/0011-claude-plan-usage-from-the-stream.md)).
 - `GITHUB_TOKEN` and `GH_TOKEN` are removed from the child's environment. Runs have a timeout. `checkClaudeCli()` requires CLI version 2.1.0 or later.
 - **Verified live** (Claude Code 2.1.336): when prompted to write a file and to read a file outside the worktree, both attempts were denied (2 permission denials). Cost: about $0.003 with Haiku.
 
