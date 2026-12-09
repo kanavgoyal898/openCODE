@@ -118,6 +118,7 @@ beforeEach(() => {
     reviewDraft: null,
     reproduction: null,
     suggestedNotes: [],
+    proposedIssues: [],
   };
   runner = vi.fn<typeof runClaude>().mockImplementation(async (opts: ClaudeRunOptions<unknown>) => {
     const data =
@@ -224,6 +225,45 @@ describe('planItem', () => {
     expect(again).toMatchObject({ cached: true, drafts: [] });
     expect(callsFor(PlanOutputSchema)).toHaveLength(1);
     expect(callsFor(ProfileOutputSchema)).toHaveLength(1); // profile reused
+  });
+
+  it('keeps proposed issues as issue drafts: capped, trimmed, never repeated, never a duplicate of an open issue', async () => {
+    addIssue({ number: 9, title: 'Login button crashes on Safari' });
+    const item = addIssue({ number: 1, title: 'Crash' });
+    planOut.proposedIssues = [
+      { title: '  Broken   link in README ', body: 'The docs link 404s.', evidence: 'README.md:3' },
+      { title: 'Safari: login button crashes', body: 'Same as #9.', evidence: 'read it' },
+      { title: 'Missing test for parse()', body: 'x'.repeat(9000), evidence: 'src/parse.ts' },
+      { title: 'A fourth proposal', body: 'Dropped: at most 2 per run.', evidence: '-' },
+    ];
+    const res = await planItem(deps, item.id);
+    // The 2nd is like open issue #9, the 3rd is past the per-run cap.
+    const issues = res.drafts.filter((d) => d.type === 'issue');
+    expect(issues.map((d) => [d.title, d.body, d.analysisId])).toEqual([
+      ['Broken link in README', 'The docs link 404s.', res.analysis.id],
+    ]);
+    // Issue drafts are not replies: the comment draft is still created next to them.
+    expect(res.drafts.map((d) => d.type)).toEqual(['comment', 'issue']);
+
+    // Discarded or not, a proposal already made is not offered again, even on another item.
+    const other = addIssue({ number: 2, title: 'Other' });
+    planOut.proposedIssues = [
+      { title: 'broken link in the README', body: 'again', evidence: '-' },
+      { title: 'Missing test for parse()', body: 'x'.repeat(9000), evidence: 'src/parse.ts' },
+    ];
+    const res2 = await planItem(deps, other.id);
+    const next = res2.drafts.filter((d) => d.type === 'issue');
+    expect(next.map((d) => d.title)).toEqual(['Missing test for parse()']);
+    expect(next[0]!.body).toHaveLength(8000);
+
+    // A re-plan of the first item keeps its open issue draft as it is (never superseded).
+    planOut.proposedIssues = [];
+    planOut.summary = 'Changed';
+    updateItem(h.db, item.id, { status: 'new' });
+    await refineItem(deps, item.id, 'shorter please');
+    expect(listDrafts(h.db, { itemId: item.id, type: 'issue', status: 'draft' }).map((d) => d.id)).toEqual(
+      issues.map((d) => d.id),
+    );
   });
 
   it("keeps Claude's suggested notes for review, records the memory used, and uses only accepted ones", async () => {

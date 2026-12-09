@@ -230,6 +230,8 @@ Each analysis is stored with a fingerprint of everything that went into it: the 
 
 A **draft** is text waiting for your approval: a reply comment on an issue, a review on a pull request, or the description of a pull request openCODE will open. Drafts only exist on your machine. You can edit them (your text is what gets posted), discard them, or post them. Each has a number, shown by `opencode drafts`.
 
+A plan can also include up to two **proposed issues**: other problems Claude found in the code while working on the item, such as a broken link or an unrelated bug. Each one is a draft of its own, with a title, and is never the item's reply. openCODE doesn't propose the same thing twice, even after you discard it, and skips anything like an issue already open in the repo. Like every draft, nothing is filed unless you approve it. For now you can read, edit (`opencode draft edit <id>`) and discard proposed issues; filing them from the CLI and the dashboard is coming next.
+
 ### The repo profile
 
 The first analysis you start in a repo builds a **profile**: a summary of how the project is laid out, built and tested, plus the test and lint commands openCODE will run after implementing. Later analyses start from it instead of exploring the code again. You can read it (`opencode profile show`), edit it (`opencode profile edit`; your version is kept), rebuild it, or delete it.

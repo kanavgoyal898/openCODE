@@ -231,3 +231,43 @@ export function countItems(
   }
   return { ...total, byKind };
 }
+
+/** The words of a title that matter for comparing it with another one. */
+function titleWords(title: string): Set<string> {
+  return new Set(
+    title
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => w.length > 2),
+  );
+}
+
+/**
+ * How alike two issue titles are, from 0 to 1: the share of words they have in common (Jaccard).
+ * Cheap and local, so a proposed issue can be checked against the repo's open issues for free.
+ */
+export function titleSimilarity(a: string, b: string): number {
+  const x = titleWords(a);
+  const y = titleWords(b);
+  if (x.size === 0 || y.size === 0) return 0;
+  let common = 0;
+  for (const w of x) if (y.has(w)) common++;
+  return common / (x.size + y.size - common);
+}
+
+/** Titles this alike are shown as possible duplicates before an issue is filed (ADR 0013). */
+export const SIMILAR_TITLE = 0.5;
+
+/** Open issues in the repo whose title is like `title`, most alike first. */
+export function similarOpenIssues(db: Db, repoId: number, title: string, limit = 5): Item[] {
+  return db
+    .select()
+    .from(items)
+    .where(and(eq(items.repoId, repoId), eq(items.kind, 'issue'), eq(items.state, 'open')))
+    .all()
+    .map((item) => ({ item, score: titleSimilarity(title, item.title) }))
+    .filter((s) => s.score >= SIMILAR_TITLE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => s.item);
+}

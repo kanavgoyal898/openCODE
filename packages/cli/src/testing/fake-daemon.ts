@@ -150,6 +150,7 @@ export const outputs = {
     commentDraft: 'I can take this.',
     reviewDraft: null,
     suggestedNotes: [] as { scope: 'repo' | 'item'; body: string; why: string }[],
+    proposedIssues: [] as { title: string; body: string; evidence: string }[],
   },
 };
 
@@ -189,6 +190,7 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
   const paths = opencodePaths(join(base, 'home'));
   const h = openDb(':memory:');
   outputs.plan.suggestedNotes = [];
+  outputs.plan.proposedIssues = [];
   const runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
     if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), '# r\n\nFixed.\n');
     if (o.schema === ReproduceOutputSchema)

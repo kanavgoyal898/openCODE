@@ -200,7 +200,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const found = await itemByRef(arg);
     const ref = formatRef(found.ref);
     const open = await rpc<WDraft[]>('drafts.list', { itemId: found.item.id, status: 'draft' });
-    const replies = open.filter((d) => d.type !== 'pr');
+    // Proposed issues (`issue` drafts) are about other code, never this item's reply.
+    const replies = open.filter((d) => d.type === 'comment' || d.type === 'review');
     const prs = open.filter((d) => d.type === 'pr');
     // A bare item always means its reply, never the PR description (that takes --pr), so a
     // command can't quietly act on the other kind of draft.
@@ -573,10 +574,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (!res.drafts?.length) return;
     // Same rule as `draftByArg`: the item ref works when it has exactly one open reply.
     const replies = (await rpc<WDraft[]>('drafts.list', { itemId: item.id, status: 'draft' })).filter(
-      (d) => d.type !== 'pr',
+      (d) => d.type === 'comment' || d.type === 'review',
     );
     for (const d of res.drafts) {
-      const target = d.type !== 'pr' && replies.length === 1 ? item.ref : `${d.id}`;
+      const target =
+        (d.type === 'comment' || d.type === 'review') && replies.length === 1 ? item.ref : `${d.id}`;
       out(s.dim(`Draft #${d.id} (${d.type}) created; edit with \`opencode draft edit ${target}\``));
     }
   };
@@ -1555,6 +1557,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (d.status !== 'draft') throw new UsageError(`Draft #${d.id} is already ${d.status}.`);
       if (d.type === 'pr') {
         throw new UsageError(`Draft #${d.id} is a pull request description; it is used when opening a PR.`);
+      }
+      if (d.type === 'issue') {
+        throw new UsageError(
+          `Draft #${d.id} is a proposed issue; filing issues from the CLI is not available yet.`,
+        );
       }
       const { item, repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
       const ref = `${repo.owner}/${repo.name}#${item.number}`;

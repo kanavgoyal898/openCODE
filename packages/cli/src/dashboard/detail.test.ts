@@ -342,6 +342,20 @@ describe('detail pane', () => {
     expect(detailLines(d, NOW).map((l) => l.text)).toContain('commit abcdef1  ·  no checks run');
   });
 
+  it('shows a proposed issue with its title, made safe, and never posts it as the reply', () => {
+    const d: Detail = {
+      ...base,
+      analyses: [plan],
+      drafts: [
+        { id: 5, itemId: 1, type: 'issue', title: 'Broken\x1b[2Jlink', body: 'It 404s.', status: 'draft' },
+      ],
+    };
+    expect(postableDraft(d)).toBeUndefined();
+    const text = detailLines(d, NOW).map((l) => l.text);
+    expect(text).toContain('Title: Broken\\u{1b}[2Jlink');
+    expect(text).toContain('It 404s.');
+  });
+
   it("shows the checks openCODE ran, with a failure's last output lines made safe", () => {
     const impl = { branch: 'opencode/issue-12', worktree: '/w', commitSha: 'abcdef1234', summary: 'Done' };
     const check = (kind: string, exitCode: number | null, outputTail = '') => ({

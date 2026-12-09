@@ -22,7 +22,8 @@ export const ITEM_STATUSES = [
   'ignored',
 ] as const;
 export const ANALYSIS_STAGES = ['triage', 'plan', 'refine', 'implement', 'self-review', 'reproduce'] as const;
-export const DRAFT_TYPES = ['comment', 'review', 'pr'] as const;
+/** `issue`: a new issue Claude proposed for the watched repo; filed only when the user approves (ADR 0013). */
+export const DRAFT_TYPES = ['comment', 'review', 'pr', 'issue'] as const;
 export const DRAFT_STATUSES = ['draft', 'posted', 'discarded'] as const;
 
 /** Shell commands for a repo's checks, as the profile found them (null = unknown). */
@@ -164,6 +165,8 @@ export const drafts = sqliteTable(
       .references(() => items.id, { onDelete: 'cascade' }),
     analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
     type: text('type', { enum: DRAFT_TYPES }).notNull(),
+    /** Issue drafts only: the new issue's title. */
+    title: text('title'),
     body: text('body').notNull(),
     /** Set when the user edited the body; re-plans never replace such a draft. */
     userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),

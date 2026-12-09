@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/client.js';
-import { draftBodyHash } from '../rpc/drafts.js';
+import { draftBodyHash, draftText } from '../rpc/drafts.js';
 import { createDraft, discardDraft, getDraft, updateDraftBody } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
 import { lastPostEvent } from '../store/events.js';
@@ -170,5 +170,83 @@ describe('postDraft', () => {
         /control or text-direction/,
       );
     }
+  });
+});
+
+describe('postDraft: proposed issues (ADR 0013)', () => {
+  const ISSUE_URL = 'https://github.com/octo/repo/issues/99';
+  function setupIssues() {
+    const { item } = setup();
+    const mk = (title: string) => {
+      const d = createDraft(h.db, { itemId: item.id, type: 'issue', title, body: 'The docs link 404s.' });
+      return { draft: d, hash: draftBodyHash(draftText(d)) };
+    };
+    return { item, a: mk('Broken link in README'), b: mk('Missing test for parse()') };
+  }
+
+  it('files a new issue in the repo with the approved title and body, and records it', async () => {
+    const { a } = setupIssues();
+    const request = ok(ISSUE_URL);
+    const r = await postDraft(h.db, request, { draftId: a.draft.id, bodyHash: a.hash });
+    expect(request).toHaveBeenCalledExactlyOnceWith('POST /repos/{owner}/{repo}/issues', {
+      owner: 'octo',
+      repo: 'repo',
+      title: 'Broken link in README',
+      body: 'The docs link 404s.',
+      request: { retries: 0 },
+    });
+    expect(r).toMatchObject({ url: ISSUE_URL, draft: { status: 'posted', githubUrl: ISSUE_URL } });
+    expect(lastPostEvent(h.db, a.draft.itemId, 'issue')).toMatchObject({
+      type: 'draft.posted',
+      detail: { draftId: a.draft.id, kind: 'issue', title: 'Broken link in README', url: ISSUE_URL },
+    });
+  });
+
+  it('pins the title too: a hash of the body alone, or a title edited after review, is refused', async () => {
+    const { a } = setupIssues();
+    const request = ok(ISSUE_URL);
+    await expect(
+      postDraft(h.db, request, { draftId: a.draft.id, bodyHash: draftBodyHash(a.draft.body) }),
+    ).rejects.toThrow(/changed since you reviewed/);
+    updateDraftBody(h.db, a.draft.id, a.draft.body, 'Broken link in README (and CONTRIBUTING)');
+    await expect(postDraft(h.db, request, { draftId: a.draft.id, bodyHash: a.hash })).rejects.toThrow(
+      /changed since you reviewed/,
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('refuses a title with control characters', async () => {
+    const { a } = setupIssues();
+    updateDraftBody(h.db, a.draft.id, a.draft.body, 'Broken\u001b[2Jlink');
+    const d = getDraft(h.db, a.draft.id);
+    await expect(
+      postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash(draftText(d)) }),
+    ).rejects.toThrow(/control or text-direction/);
+  });
+
+  it('says so when the repo has issues turned off (410), and allows a retry', async () => {
+    const { a } = setupIssues();
+    await expect(
+      postDraft(h.db, httpError(410), { draftId: a.draft.id, bodyHash: a.hash }),
+    ).rejects.toMatchObject({
+      ambiguous: false,
+      message: "octo/repo has issues turned off, so the issue can't be filed there",
+    });
+    expect(getDraft(h.db, a.draft.id).status).toBe('draft');
+  });
+
+  it('an unfinished attempt blocks only that proposal, not the other one', async () => {
+    const { a, b } = setupIssues();
+    await expect(
+      postDraft(h.db, httpError(502), { draftId: a.draft.id, bodyHash: a.hash }),
+    ).rejects.toMatchObject({
+      ambiguous: true,
+    });
+    const request = ok(ISSUE_URL);
+    await expect(postDraft(h.db, request, { draftId: a.draft.id, bodyHash: a.hash })).rejects.toThrow(
+      /may already be filed/,
+    );
+    await postDraft(h.db, request, { draftId: b.draft.id, bodyHash: b.hash });
+    expect(request).toHaveBeenCalledOnce();
   });
 });

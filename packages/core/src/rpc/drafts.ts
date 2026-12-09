@@ -9,6 +9,14 @@ export function draftBodyHash(body: string): string {
 }
 
 /**
+ * The whole text the user approves for a draft, which `draftBodyHash` pins: the body, and for an
+ * issue draft its title first (ADR 0013), so editing either one needs a new review.
+ */
+export function draftText(draft: { type: string; title?: string | null; body: string }): string {
+  return draft.type === 'issue' ? `${draft.title ?? ''}\n\n${draft.body}` : draft.body;
+}
+
+/**
  * Characters that can make displayed text differ from the actual text: C0/C1 controls (terminal
  * escapes) other than tab and newlines, DEL, and bidirectional overrides. Draft bodies come from
  * Claude reading untrusted issues, so these are never shown for approval or posted.
