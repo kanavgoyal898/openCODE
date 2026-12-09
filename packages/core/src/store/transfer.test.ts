@@ -42,6 +42,13 @@ function seed(db: DbHandle['db'], owner = 'o', name = 'r') {
   updateAnalysisByUser(db, a.id, '# my plan');
   const d = createDraft(db, { itemId: item.id, analysisId: a.id, type: 'comment', body: 'hello' });
   updateDraftBody(db, d.id, 'hello, edited');
+  createDraft(db, {
+    itemId: item.id,
+    analysisId: a.id,
+    type: 'issue',
+    title: 'Broken link',
+    body: 'It 404s.',
+  });
   addNote(db, { repoId: repo.id, body: 'repo note' });
   addNote(db, { repoId: repo.id, itemId: item.id, body: 'item note' });
   addSuggestedNotes(db, {
@@ -92,14 +99,21 @@ describe('export/import', () => {
       profiles: 1,
       items: 1,
       analyses: 1,
-      drafts: 1,
+      drafts: 2,
       notes: 3,
       events: 2,
     });
     expect(snapshot(dst.db)).toEqual(snapshot(src.db));
     const repo = findRepo(dst.db, 'o', 'r')!;
     expect(getProfile(dst.db, repo.id)?.profileMd).toBe('# profile');
-    expect(listDrafts(dst.db)[0]).toMatchObject({ body: 'hello, edited', userEdited: true });
+    expect(listDrafts(dst.db, { type: 'comment' })[0]).toMatchObject({
+      body: 'hello, edited',
+      userEdited: true,
+    });
+    expect(listDrafts(dst.db, { type: 'issue' })[0]).toMatchObject({
+      title: 'Broken link',
+      body: 'It 404s.',
+    });
   });
 
   it('imports a version 1 backup (from before profiles kept their check commands)', () => {
@@ -250,6 +264,17 @@ describe('export/import', () => {
     importDb(dst.db, v4);
     const [item] = listItems(dst.db);
     expect(listAnalyses(dst.db, item!.id).map((a) => a.versions)).toEqual([[]]);
+  });
+
+  it('imports a version-5 file from before issue drafts', () => {
+    seed(src.db);
+    const file = viaJson(exportDb(src.db)) as { drafts: Record<string, unknown>[] };
+    // Version 5 had no issue drafts, and no titles.
+    const drafts = file.drafts.filter((d) => d.type !== 'issue').map(({ title: _t, ...d }) => d);
+    const v5 = { ...file, version: 5, drafts };
+    importDb(dst.db, v5);
+    const [item] = listItems(dst.db);
+    expect(listDrafts(dst.db, { itemId: item!.id }).map((d) => d.title)).toEqual([null]);
   });
 
   it('imports a version-2 file from before reproductions', () => {

@@ -98,11 +98,12 @@ const DRAFT_LABEL: Record<string, string> = {
   comment: 'Comment',
   review: 'Review',
   pr: 'Pull request description',
+  issue: 'Proposed issue',
 };
 
 /** The comment or review the `a` key would post (PR descriptions are used by `o` instead). */
 export const postableDraft = (d: Detail): WireDraft | undefined =>
-  d.drafts.find((x) => x.status === 'draft' && x.type !== 'pr');
+  d.drafts.find((x) => x.status === 'draft' && (x.type === 'comment' || x.type === 'review'));
 export const prDraft = (d: Detail): WireDraft | undefined =>
   d.drafts.find((x) => x.status === 'draft' && x.type === 'pr');
 
@@ -321,6 +322,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
       `${DRAFT_LABEL[x.type] ?? x.type} draft #${x.id}`,
       ['only on your machine', x.userEdited ? 'edited by you' : ''].filter(Boolean).join('  ·  '),
     );
+    if (x.type === 'issue' && x.title) L.push({ text: `Title: ${line1(x.title)}`, tone: 'accent' });
     for (const raw of clean(x.body.trim()).split('\n')) L.push({ text: raw });
   }
   const closed = d.drafts.filter((x) => x.status !== 'draft');

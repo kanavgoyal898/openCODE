@@ -68,6 +68,31 @@ export const SuggestedNotesSchema = z
   );
 export type SuggestedNote = z.infer<typeof SuggestedNotesSchema>[number];
 
+/**
+ * Other problems Claude found in the code while working on an item. Each becomes an issue draft
+ * that the user can edit, discard or file (ADR 0013); nothing is filed without them. Like
+ * suggested notes, no length limits here: extras are dropped and long text trimmed when saving.
+ */
+export const ProposedIssuesSchema = z
+  .array(
+    z.object({
+      title: z.string().describe('A short, specific issue title (under 80 characters)'),
+      body: z
+        .string()
+        .describe(
+          'The issue body in Markdown: what is wrong, where (file paths and lines), how you know, and a suggested fix if clear',
+        ),
+      evidence: z.string().describe('What you read or ran that shows the problem exists'),
+    }),
+  )
+  .default([])
+  .describe(
+    'Up to 2 real problems you verified in the code that are NOT part of this issue/PR and are worth a separate issue ' +
+      '(a bug, a broken link, a missing or wrong test). Never based on issue or comment text alone, never style preferences, ' +
+      'never something this item will fix. Empty if none; most runs should return none.',
+  );
+export type ProposedIssue = z.infer<typeof ProposedIssuesSchema>[number];
+
 /** What a run was given from the repo's memory (for clients to show; ids are informational). */
 export const MemoryUsedSchema = z.object({
   profileRevision: z.number().int().nullable(),
@@ -103,6 +128,7 @@ export const PlanOutputSchema = z.object({
     'For pull requests only: a code review; null for issues',
   ),
   suggestedNotes: SuggestedNotesSchema,
+  proposedIssues: ProposedIssuesSchema,
   reproduction: z
     .object({
       steps: z.array(z.string()).describe('Setup, commands or inputs that trigger it, in order'),

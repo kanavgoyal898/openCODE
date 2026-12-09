@@ -505,6 +505,28 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     // Piped output can't host a full-screen UI.
     expect((await cli('dashboard', {}, { dashboard })).err).toMatch(/needs an interactive terminal/);
   });
+
+  it('keeps a proposed issue apart from the reply: item refs pick the comment, and it is not posted yet', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+    ];
+    await cli('add octo/repo');
+    await settle();
+    const plan = await cli('plan octo/repo#1');
+    expect(plan.out).toMatch(/Draft #\d+ \(issue\) created; edit with `opencode draft edit \d+`/);
+    expect(plan.out).toMatch(/Draft #\d+ \(comment\) created; edit with `opencode draft edit octo\/repo#1`/);
+    expect((await cli('draft show octo/repo#1')).out).toContain('I can take this.');
+    const id = /Draft #(\d+) \(issue\)/.exec(plan.out)![1];
+    const before = posted.length;
+    // Listed and shown by their title; `show` still counts one reply, so it suggests the item ref.
+    expect((await cli('drafts')).out).toMatch(new RegExp(`#${id}\\s+issue\\s+Broken link in README`));
+    expect((await cli(`draft show ${id}`)).out).toContain('Title: Broken link in README\nIt 404s.');
+    const show = (await cli('show octo/repo#1')).out;
+    expect(show).toContain(`#${id} issue: Broken link in README`);
+    expect(show).toContain('opencode draft post octo/repo#1');
+    expect((await cli(`draft post ${id} --yes`)).err).toMatch(/proposed issue/);
+    expect(posted).toHaveLength(before);
+  });
 });
 
 describe('daemon control (real process)', () => {

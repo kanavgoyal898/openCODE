@@ -12,6 +12,7 @@ export type EventType =
   | 'draft.posting'
   | 'draft.posted'
   | 'draft.post_failed'
+  | 'issue.proposed'
   | 'note.accepted'
   | 'note.dismissed'
   | 'analysis.reverted'
@@ -52,8 +53,11 @@ export function spendSince(db: Db, since: Date): number {
   return Number(row?.total ?? 0);
 }
 
-/** The most recent `draft.*` posting event of this kind (comment/review) on an item. */
-export function lastPostEvent(db: Db, itemId: number, kind: string) {
+/**
+ * The most recent `draft.*` posting event of this kind (comment/review/issue) on an item, or of
+ * one draft when `draftId` is given (each proposed issue is a separate post).
+ */
+export function lastPostEvent(db: Db, itemId: number, kind: string, draftId?: number) {
   return db
     .select()
     .from(events)
@@ -62,6 +66,7 @@ export function lastPostEvent(db: Db, itemId: number, kind: string) {
         like(events.type, 'draft.%'),
         eq(events.itemId, itemId),
         sql`json_extract(${events.detail}, '$.kind') = ${kind}`,
+        draftId === undefined ? undefined : sql`json_extract(${events.detail}, '$.draftId') = ${draftId}`,
       ),
     )
     .orderBy(desc(events.id))

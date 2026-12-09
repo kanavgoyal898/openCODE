@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { draftBodyHash, hasDeceptiveChars, showDeceptiveChars } from './drafts.js';
+import { draftBodyHash, draftText, hasDeceptiveChars, showDeceptiveChars } from './drafts.js';
 
 describe('draft text helpers', () => {
   it('hashes the exact text', () => {
     expect(draftBodyHash('a')).toMatch(/^[0-9a-f]{64}$/);
     expect(draftBodyHash('a')).not.toBe(draftBodyHash('a\n'));
+  });
+
+  it('approves an issue draft by its title and body together, other drafts by their body', () => {
+    expect(draftText({ type: 'comment', title: null, body: 'b' })).toBe('b');
+    expect(draftText({ type: 'issue', title: 'T', body: 'b' })).toBe('T\n\nb');
+    expect(draftText({ type: 'issue', title: 'T2', body: 'b' })).not.toBe(
+      draftText({ type: 'issue', title: 'T', body: 'b' }),
+    );
   });
 
   it('flags controls and bidi overrides but not normal text', () => {

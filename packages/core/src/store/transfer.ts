@@ -32,7 +32,7 @@ import { findRepo, RepoSettingsSchema } from './repos.js';
  * fresh ids and remaps every reference.
  */
 export const EXPORT_FORMAT = 'opencode-db';
-export const EXPORT_VERSION = 5;
+export const EXPORT_VERSION = 6;
 
 /** Rows reject unknown keys, so a misspelled column in a hand-edited backup is an error, not data loss. */
 const row = z.strictObject;
@@ -113,6 +113,7 @@ const DraftRow = row({
   itemId: id,
   analysisId: id.nullable(),
   type: z.enum(DRAFT_TYPES),
+  title: z.string().nullable(),
   body: z.string(),
   userEdited: z.boolean(),
   status: z.enum(DRAFT_STATUSES),
@@ -225,6 +226,7 @@ export interface ImportSummary {
  * - 3 → 4: notes gained `status`, `source` and `analysisId` (Claude's suggestions); older notes
  *   are the user's own, active ones.
  * - 4 → 5: analyses gained `versions` (earlier texts, for reverting an edit); older files have none.
+ * - 5 → 6: drafts gained `title` (proposed issues, ADR 0013); older drafts have none.
  */
 function upgrade(data: unknown): unknown {
   const file = data as { version: number; profiles?: unknown };
@@ -250,6 +252,13 @@ function upgrade(data: unknown): unknown {
       ? a.map((x: unknown) => (x && typeof x === 'object' ? { versions: [], ...x } : x))
       : a;
     return upgrade({ ...file, version: 5, analyses });
+  }
+  if (file.version === 5) {
+    const d = (file as { drafts?: unknown }).drafts;
+    const drafts = Array.isArray(d)
+      ? d.map((x: unknown) => (x && typeof x === 'object' ? { title: null, ...x } : x))
+      : d;
+    return upgrade({ ...file, version: 6, drafts });
   }
   return data;
 }

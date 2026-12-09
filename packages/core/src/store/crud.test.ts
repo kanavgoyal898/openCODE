@@ -22,13 +22,25 @@ import {
 import {
   createDraft,
   deleteDraft,
+  createProposedIssue,
   discardDraft,
+  issueDraftTitles,
   listDrafts,
   markDraftPosted,
   updateDraftBody,
 } from './drafts.js';
 import { ConflictError, NotFoundError } from './errors.js';
-import { countItems, deleteItem, findItem, getItem, listItems, updateItem, upsertItem } from './items.js';
+import {
+  countItems,
+  deleteItem,
+  findItem,
+  getItem,
+  listItems,
+  similarOpenIssues,
+  titleSimilarity,
+  updateItem,
+  upsertItem,
+} from './items.js';
 import { itemEvents } from './events.js';
 import {
   acceptNote,
@@ -342,6 +354,71 @@ describe('drafts', () => {
     expect(listDrafts(h.db, { status: 'discarded' }).map((x) => x.id)).toEqual([d2.id]);
     deleteDraft(h.db, d2.id);
     expect(listDrafts(h.db, { itemId: it1.id })).toHaveLength(1);
+  });
+
+  it('gives issue drafts a title, and only them (ADR 0013)', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    expect(() => createDraft(h.db, { itemId: it1.id, type: 'issue', body: 'b' })).toThrow(/needs a title/);
+    expect(() => createDraft(h.db, { itemId: it1.id, type: 'comment', title: 't', body: 'b' })).toThrow(
+      /only issue drafts/,
+    );
+    const d = createDraft(h.db, { itemId: it1.id, type: 'issue', title: ' Broken link ', body: 'b' });
+    expect(d.title).toBe('Broken link');
+    const c = createDraft(h.db, { itemId: it1.id, type: 'comment', body: 'c' });
+    expect(() => updateDraftBody(h.db, c.id, 'c2', 'a title')).toThrow(/no title/);
+    expect(updateDraftBody(h.db, d.id, 'b2', 'Broken link in README')).toMatchObject({
+      title: 'Broken link in README',
+      body: 'b2',
+      userEdited: true,
+    });
+    discardDraft(h.db, d.id);
+    expect(issueDraftTitles(h.db, repo.id)).toEqual(['Broken link in README']);
+
+    // Recorded as posted only with the exact title that was filed.
+    const e = createDraft(h.db, { itemId: it1.id, type: 'issue', title: 'T', body: 'b' });
+    expect(() => markDraftPosted(h.db, e.id, 'https://github.com/o/r/issues/2', 'b', 'Other')).toThrow(
+      ConflictError,
+    );
+    expect(markDraftPosted(h.db, e.id, 'https://github.com/o/r/issues/2', 'b', 'T').status).toBe('posted');
+  });
+
+  it('remembers a proposed issue after its draft and its item are deleted', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const it2 = upsertItem(h.db, repo.id, item({ number: 2 })).item;
+    const a = createProposedIssue(h.db, {
+      itemId: it1.id,
+      analysisId: null,
+      title: 'Broken link',
+      body: 'b',
+    });
+    createProposedIssue(h.db, { itemId: it2.id, analysisId: null, title: 'Missing test', body: 'b' });
+    expect(itemEvents(h.db, it1.id, 'issue.proposed')[0]!.detail).toMatchObject({
+      draftId: a.id,
+      title: 'Broken link',
+    });
+    discardDraft(h.db, a.id);
+    deleteDraft(h.db, a.id);
+    deleteItem(h.db, it2.id);
+    expect(listDrafts(h.db, { type: 'issue' })).toEqual([]);
+    expect(issueDraftTitles(h.db, repo.id).sort()).toEqual(['Broken link', 'Missing test']);
+    // Another repo's proposals are its own.
+    expect(issueDraftTitles(h.db, createRepo(h.db, { owner: 'o', name: 'other' }).id)).toEqual([]);
+  });
+
+  it('finds open issues with a similar title', () => {
+    expect(titleSimilarity('Login button crashes on Safari', 'Safari: login button crashes')).toBe(1);
+    expect(titleSimilarity('Broken link in README', 'Missing test for parse()')).toBe(0);
+    expect(titleSimilarity('a', 'a')).toBe(0); // no words long enough to compare
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    upsertItem(h.db, repo.id, item({ number: 1, title: 'Login button crashes on Safari' }));
+    upsertItem(h.db, repo.id, item({ number: 2, title: 'Login button crashes', state: 'closed' }));
+    upsertItem(h.db, repo.id, item({ number: 3, title: 'Login button crashes', pull_request: {} }));
+    expect(
+      similarOpenIssues(h.db, repo.id, 'login button crashes in Safari 17').map((i) => i.number),
+    ).toEqual([1]);
+    expect(similarOpenIssues(h.db, repo.id, 'Dark mode')).toEqual([]);
   });
 });
 

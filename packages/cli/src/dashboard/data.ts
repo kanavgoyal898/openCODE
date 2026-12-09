@@ -54,6 +54,8 @@ export interface WireDraft {
   id: number;
   itemId: number;
   type: string;
+  /** Issue drafts only. */
+  title?: string | null;
   body: string;
   status: string;
   userEdited?: boolean;

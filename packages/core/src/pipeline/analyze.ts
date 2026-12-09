@@ -14,6 +14,7 @@ import {
   memoryUsed,
   type MemoryUsed,
   type PlanOutput,
+  type ProposedIssue,
   type TriageOutput,
 } from '../claude/analysis-prompts.js';
 import {
@@ -37,10 +38,25 @@ import {
   type Analysis,
   type AnalysisStage,
 } from '../store/analyses.js';
-import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
+import {
+  createDraft,
+  createProposedIssue,
+  discardDraft,
+  issueDraftTitles,
+  listDrafts,
+  type Draft,
+} from '../store/drafts.js';
 import { recordEvent } from '../store/events.js';
 import { ConflictError } from '../store/errors.js';
-import { advanceItemStatus, getItem, updateItem, type Item } from '../store/items.js';
+import {
+  advanceItemStatus,
+  getItem,
+  SIMILAR_TITLE,
+  similarOpenIssues,
+  titleSimilarity,
+  updateItem,
+  type Item,
+} from '../store/items.js';
 import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
@@ -298,6 +314,39 @@ function syncDrafts(deps: AnalysisDeps, itemId: number, analysisId: number, plan
     if (open.some((d) => d.userEdited)) continue;
     for (const d of open) discardDraft(deps.db, d.id);
     if (w.body?.trim()) out.push(createDraft(deps.db, { itemId, analysisId, type: w.type, body: w.body }));
+  }
+  out.push(...keepProposedIssues(deps, itemId, analysisId, plan.proposedIssues ?? []));
+  return out;
+}
+
+/** Most issue drafts one run adds, and the longest title and body kept (ADR 0013). */
+export const PROPOSED_ISSUES_PER_RUN = 2;
+const PROPOSED_TITLE_MAX = 120;
+const PROPOSED_BODY_MAX = 8000;
+
+/**
+ * Store the plan's proposed issues as issue drafts for the user to file or discard. Unlike
+ * comment drafts they are never superseded: each is about other code, so it stays until the user
+ * decides. A proposal is skipped when its title is like any issue proposed in the repo before (so
+ * a discarded one never comes back, even once deleted) or any open issue on GitHub.
+ */
+function keepProposedIssues(
+  deps: AnalysisDeps,
+  itemId: number,
+  analysisId: number,
+  proposals: readonly ProposedIssue[],
+): Draft[] {
+  const repoId = getItem(deps.db, itemId).repoId;
+  const known = issueDraftTitles(deps.db, repoId);
+  const out: Draft[] = [];
+  for (const p of proposals.slice(0, PROPOSED_ISSUES_PER_RUN)) {
+    const title = p.title.replace(/\s+/g, ' ').trim().slice(0, PROPOSED_TITLE_MAX);
+    const body = p.body.trim().slice(0, PROPOSED_BODY_MAX);
+    if (!title || !body) continue;
+    if (known.some((t) => titleSimilarity(t, title) >= SIMILAR_TITLE)) continue;
+    if (similarOpenIssues(deps.db, repoId, title, 1).length) continue;
+    known.push(title);
+    out.push(createProposedIssue(deps.db, { itemId, analysisId, title, body }));
   }
   return out;
 }

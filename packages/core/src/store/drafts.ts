@@ -1,20 +1,30 @@
-import { and, desc, eq, ne, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import type { DRAFT_STATUSES } from '../db/schema.js';
-import { DRAFT_TYPES, drafts } from '../db/schema.js';
+import { DRAFT_TYPES, drafts, events, items } from '../db/schema.js';
 import { ConflictError, must } from './errors.js';
+import { recordEvent } from './events.js';
 import { getAnalysis } from './analyses.js';
 import { getItem } from './items.js';
 
 export type Draft = typeof drafts.$inferSelect;
 
-export const CreateDraftSchema = z.object({
-  itemId: z.number().int().positive(),
-  type: z.enum(DRAFT_TYPES),
-  body: z.string().trim().min(1),
-  analysisId: z.number().int().positive().nullable().default(null),
-});
+const Title = z.string().trim().min(1).max(256);
+
+export const CreateDraftSchema = z
+  .object({
+    itemId: z.number().int().positive(),
+    type: z.enum(DRAFT_TYPES),
+    /** Issue drafts only (required for them). */
+    title: Title.nullable().default(null),
+    body: z.string().trim().min(1),
+    analysisId: z.number().int().positive().nullable().default(null),
+  })
+  .refine((d) => (d.type === 'issue') === (d.title !== null), {
+    message: 'An issue draft needs a title, and only issue drafts have one',
+    path: ['title'],
+  });
 
 export function createDraft(db: Db, input: z.input<typeof CreateDraftSchema>): Draft {
   const v = CreateDraftSchema.parse(input);
@@ -65,9 +75,18 @@ function updateOpen(db: Db, id: number, set: Partial<typeof drafts.$inferInsert>
   throw new ConflictError(`Draft ${id} was edited while being posted; nothing was recorded`);
 }
 
-/** Edit an unposted draft (e.g. saved from the editor). */
-export function updateDraftBody(db: Db, id: number, body: string): Draft {
-  return updateOpen(db, id, { body: z.string().trim().min(1).parse(body), userEdited: true });
+/** Edit an unposted draft (e.g. saved from the editor). `title` applies to issue drafts only. */
+export function updateDraftBody(db: Db, id: number, body: string, title?: string): Draft {
+  const set: Partial<typeof drafts.$inferInsert> = {
+    body: z.string().trim().min(1).parse(body),
+    userEdited: true,
+  };
+  if (title !== undefined) {
+    if (getDraft(db, id).type !== 'issue')
+      throw new ConflictError(`Draft ${id} is not an issue draft; it has no title`);
+    set.title = Title.parse(title);
+  }
+  return updateOpen(db, id, set);
 }
 
 export function discardDraft(db: Db, id: number): Draft {
@@ -79,11 +98,19 @@ export function discardDraft(db: Db, id: number): Draft {
  * must equal the stored body, so the record always matches what GitHub actually received. A
  * draft discarded or superseded while its post was in flight is still recorded as posted.
  */
-export function markDraftPosted(db: Db, id: number, githubUrl: string, postedBody: string): Draft {
+export function markDraftPosted(
+  db: Db,
+  id: number,
+  githubUrl: string,
+  postedBody: string,
+  /** The title an issue draft was filed with; null for other drafts. */
+  postedTitle: string | null = null,
+): Draft {
+  const sameTitle = postedTitle === null ? isNull(drafts.title) : eq(drafts.title, postedTitle);
   const row = db
     .update(drafts)
     .set({ status: 'posted', githubUrl, postedAt: new Date() })
-    .where(and(eq(drafts.id, id), ne(drafts.status, 'posted'), eq(drafts.body, postedBody)))
+    .where(and(eq(drafts.id, id), ne(drafts.status, 'posted'), eq(drafts.body, postedBody), sameTitle))
     .returning()
     .get();
   if (row) return row;
@@ -107,4 +134,49 @@ export function deleteDraft(db: Db, id: number): Draft {
   if (row) return row;
   getDraft(db, id); // NotFoundError if missing
   throw new ConflictError(`Draft ${id} was posted to GitHub; it is kept as a record`);
+}
+
+/**
+ * Store a proposed issue as an issue draft and record `issue.proposed` (ADR 0013). The event
+ * outlives the draft and its item, so a proposal the user discarded and then deleted is still
+ * known and never offered again.
+ */
+export function createProposedIssue(
+  db: Db,
+  input: { itemId: number; analysisId: number | null; title: string; body: string },
+): Draft {
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const draft = createDraft(t, { ...input, type: 'issue' });
+    recordEvent(t, {
+      type: 'issue.proposed',
+      repoId: getItem(t, input.itemId).repoId,
+      itemId: input.itemId,
+      detail: { draftId: draft.id, title: draft.title, analysisId: input.analysisId },
+    });
+    return draft;
+  });
+}
+
+/**
+ * Titles of every issue proposed in a repo: its issue drafts in any status, and the
+ * `issue.proposed` events, which survive deleting the draft or its item (ADR 0013).
+ */
+export function issueDraftTitles(db: Db, repoId: number): string[] {
+  const fromDrafts = db
+    .select({ title: drafts.title })
+    .from(drafts)
+    .innerJoin(items, eq(items.id, drafts.itemId))
+    .where(and(eq(items.repoId, repoId), eq(drafts.type, 'issue')))
+    .all()
+    .map((r) => r.title);
+  const fromEvents = db
+    .select({ detail: events.detail })
+    .from(events)
+    .where(and(eq(events.repoId, repoId), eq(events.type, 'issue.proposed')))
+    .all()
+    .map((r) => r.detail.title);
+  const titles = new Set<string>();
+  for (const t of [...fromDrafts, ...fromEvents]) if (typeof t === 'string' && t) titles.add(t);
+  return [...titles];
 }
