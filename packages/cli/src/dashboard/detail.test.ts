@@ -105,7 +105,8 @@ describe('detail pane', () => {
     expect(text).not.toContain('Description'); // no body
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
-      'a  post the reply (asks first)    e  edit    d  discard',
+      'a  post the reply (asks first)',
+      'e  edit the reply    d  discard it',
       'b  reproduce the bug first (Claude writes a failing test)',
       'i  implement the plan locally',
       'r  refine the plan',
@@ -254,6 +255,18 @@ describe('detail pane', () => {
     const text = detailLines({ ...base, analyses: [{ ...plan, outputMd: md }] }, NOW).map((l) => l.text);
     expect(text).toContain('Plan  ·  effort S  ·  sonnet  ·  $0.08  ·  1h ago');
     expect(text.some((t) => t.includes('Plan: octo/repo#12'))).toBe(false);
+  });
+
+  it('wraps without stray separators, and key hints under their text', () => {
+    expect(wrap('#1  ·  issue  ·  open  ·  by alice', 18)).toEqual(['#1  ·  issue', 'open  ·  by alice']);
+    // Fields are never split: "* starred" and "by a" stay whole.
+    expect(wrap('#1  ·  issue  ·  * starred  ·  by a', 20)).toEqual(['#1  ·  issue', '* starred  ·  by a']);
+    // The separator itself is what doesn't fit.
+    expect(wrap('#1  ·  issue  ·  by a  ·  updated 2h ago', 22)).toEqual([
+      '#1  ·  issue  ·  by a',
+      'updated 2h ago',
+    ]);
+    expect(wrap('b  reproduce the bug first', 16)).toEqual(['b  reproduce the', '   bug first']);
   });
 
   it("prefers the daemon's spend total, which includes failed runs", () => {

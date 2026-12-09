@@ -49,7 +49,8 @@ import {
   matchesFilter,
   parseFilter,
   repoMeta,
-  rowRight,
+  progressOf,
+  rowText,
   type GroupKey,
   type Row,
   type TriageSummary,
@@ -91,15 +92,6 @@ const TONE: Record<LineTone, { color?: string; bold?: boolean; dimColor?: boolea
   danger: { color: 'red' },
   code: { color: 'cyan' },
   label: { color: 'magenta' },
-};
-
-const STATUS_COLOR: Partial<Record<string, string>> = {
-  new: 'yellow',
-  triaged: 'yellow',
-  analyzed: 'blue',
-  approved: 'magenta',
-  implementing: 'magenta',
-  done: 'green',
 };
 
 const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
@@ -465,8 +457,8 @@ export function Dashboard(props: DashboardProps) {
   );
   const layout = paneLayout(columns, ui.pane, repoLabel);
   const bodyHeight = Math.max(6, termRows - 3);
-  /** Content rows inside a pane: the border takes 2 and the title 1. */
-  const innerHeight = bodyHeight - 3;
+  /** Content rows inside a pane: the border takes 2, the title 1 and the space under it 1. */
+  const innerHeight = bodyHeight - 4;
   const itemsWidth = layout.items;
   const detailWidth = layout.detail;
   const detailCols = detailWidth - 4;
@@ -1596,6 +1588,7 @@ export function Dashboard(props: DashboardProps) {
         {ui.filter ? <Text color="yellow"> filter: {ui.filter}</Text> : null}
       </Text>
     );
+    const numWidth = Math.max(1, ...rows.map((r) => (r.type === 'item' ? String(r.item.number).length : 0)));
     const itemPane = (
       <Pane
         title={
@@ -1616,6 +1609,7 @@ export function Dashboard(props: DashboardProps) {
             focused={ui.pane === 'items'}
             triage={r.type === 'item' ? triage[r.item.id] : undefined}
             width={itemsWidth - 4}
+            numWidth={numWidth}
           />
         ))}
       </Pane>
@@ -1705,9 +1699,11 @@ function Pane(props: {
       paddingX={1}
       overflow="hidden"
     >
-      <Text bold color={props.focused ? 'cyan' : undefined} wrap="truncate-end">
-        {props.title}
-      </Text>
+      <Box marginBottom={1} flexShrink={0}>
+        <Text bold color={props.focused ? 'cyan' : undefined} wrap="truncate-end">
+          {props.title}
+        </Text>
+      </Box>
       {props.children}
     </Box>
   );
@@ -1719,6 +1715,7 @@ function RowView(props: {
   focused: boolean;
   triage?: TriageSummary;
   width: number;
+  numWidth: number;
 }) {
   const { row, selected, focused } = props;
   if (row.type === 'empty') return <Text dimColor> {row.text}</Text>;
@@ -1733,28 +1730,32 @@ function RowView(props: {
   const i = row.item;
   const irrelevant = props.triage?.relevant === false;
   const unseen = isUnseen(i);
-  const right = rowRight(i, props.triage, i.labels.map(line1), props.width);
+  const progress = progressOf(i);
+  const t = rowText(i, line1(i.title), props.width, props.numWidth);
+  const hi = selected && focused;
+  // Fixed columns: unseen, star, progress, number, title (padded so the highlight fills the row), age.
   return (
-    <Box width={props.width}>
+    <Text wrap="truncate-end">
       <Text color="yellow">{unseen ? '●' : ' '}</Text>
       <Text color="yellow">{i.starred ? '*' : ' '}</Text>
-      <Box flexGrow={1} flexShrink={1} marginLeft={1}>
-        <Text
-          wrap="truncate-end"
-          inverse={selected && focused}
-          bold={selected || unseen}
-          dimColor={irrelevant && !selected}
-          color={selected ? undefined : STATUS_COLOR[i.status]}
-        >
-          #{i.number} {line1(i.title)}
-        </Text>
-      </Box>
-      {right ? (
-        <Box flexShrink={0} marginLeft={1}>
-          <Text dimColor>{right}</Text>
-        </Box>
-      ) : null}
-    </Box>
+      <Text> </Text>
+      <Text color={progress.color} dimColor={!progress.color}>
+        {progress.mark}
+      </Text>
+      <Text inverse={hi} dimColor={!hi}>
+        {` ${t.num} `}
+      </Text>
+      <Text
+        inverse={hi}
+        bold={selected || unseen}
+        dimColor={(irrelevant || (i.kind === 'pr' && i.isDraft === true)) && !selected}
+      >
+        {` ${t.title} `}
+      </Text>
+      <Text inverse={hi} dimColor={!hi}>
+        {t.age}
+      </Text>
+    </Text>
   );
 }
 

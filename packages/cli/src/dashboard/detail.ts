@@ -27,17 +27,35 @@ export const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Word-wrap one line of plain text to `cols` terminal columns (long words are split). */
+const FIELD_SEP = '  ·  ';
+
 export function wrap(text: string, cols: number): string[] {
   if (cols < 4 || width(text) <= cols) return [text];
-  const indent = /^\s*/.exec(text)![0];
+  // A line of "  ·  "-separated fields breaks between fields, never inside one.
+  const fields = text.split(FIELD_SEP);
+  if (fields.length > 1 && fields.every((f) => f.trim() && width(f) <= cols)) {
+    const out: string[] = [];
+    for (const f of fields) {
+      const last = out.length ? out[out.length - 1]! : null;
+      if (last !== null && width(last + FIELD_SEP + f) <= cols) out[out.length - 1] = last + FIELD_SEP + f;
+      else out.push(f);
+    }
+    return out;
+  }
+  const first = /^\s*/.exec(text)![0];
+  // A key hint ("a  post the reply") continues under its text, not under the key.
+  const indent = /^\S {2}(?=\S)/.test(text) ? '   ' : first;
   const out: string[] = [];
-  let cur = indent;
+  let cur = first;
   const push = () => {
-    out.push(cur.trimEnd());
+    // A break at a "  ·  " separator leaves no stray dot at either end.
+    out.push(cur.trimEnd().replace(/\s+·$/, ''));
     cur = indent;
   };
-  for (const word of text.slice(indent.length).split(/(\s+)/)) {
+  for (const word of text.slice(first.length).split(/(\s+)/)) {
     if (!word) continue;
+    if (word === '·' && !cur.trim()) continue;
+    if (/^\s+$/.test(word) && !cur.trim() && out.length) continue;
     if (width(cur + word) <= cols) {
       cur += word;
       continue;
@@ -47,6 +65,7 @@ export function wrap(text: string, cols: number): string[] {
       continue;
     }
     if (cur.trim()) push();
+    if (word === '·') continue;
     for (const { segment } of segmenter.segment(word)) {
       if (width(cur + segment) > cols && cur.trim()) push();
       cur += segment;
@@ -574,7 +593,7 @@ export function nextSteps(d: Detail): string[] {
       ...(triaged ? [] : ['t  quick triage with the cheap model']),
     ];
   }
-  if (postableDraft(d)) next.push('a  post the reply (asks first)    e  edit    d  discard');
+  if (postableDraft(d)) next.push('a  post the reply (asks first)', 'e  edit the reply    d  discard it');
   if (!d.impl && workable(d) && plan.outputMd?.trim()) {
     const repro = reproductionOf(d);
     if (!repro) next.push('b  reproduce the bug first (Claude writes a failing test)');

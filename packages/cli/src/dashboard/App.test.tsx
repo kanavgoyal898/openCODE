@@ -241,8 +241,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       expect(s).toContain('Comments  ·  7');
       expect(s).toContain('I can take this');
       expect(s).toContain('bob (contributor)');
-      // A bot is one (wrapped) line: header and the start of its text, no indented body.
-      expect(s).toMatch(/netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*Deploy\s/);
+      // A bot is one (wrapped) line: header and its text, no indented body.
+      expect(s).toMatch(
+        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*(?:\n[^\n]*│ )?Deploy preview ready/,
+      );
       expect(s).toContain('evil \\u{1b}[2J'); // shown, not interpreted
       expect(s).not.toContain('The oldest comment');
       await ui.press(KEY.right, 'C');
@@ -593,7 +595,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       .from(items)
       .all()
       .find((i) => i.number === 1 && i.kind === 'issue')!;
-    await ui.waitFor(/#1 Crash on start\s+analyzed/); // the list has reloaded with it selected
+    await ui.waitFor(/◐ +#1 +Crash on start/); // the list has reloaded: planned, with it selected
     await ui.waitFor('Spent $0.05 on this item');
     // Regression: the item stays unseen while it is still selected (no automatic mark-seen).
     await ui.press('U');

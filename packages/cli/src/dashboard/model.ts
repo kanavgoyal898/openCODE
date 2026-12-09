@@ -3,6 +3,8 @@
  * item list (active items, then the Backlog and Done & ignored groups, as on GitHub's tabs).
  */
 
+import { width } from '../format.js';
+
 export interface WireRepo {
   id: number;
   owner: string;
@@ -126,7 +128,10 @@ export function buildRows(o: {
   if (!rows.length) rows.push({ type: 'empty', text: 'Nothing needs a look right now.' });
   for (const g of ['backlog', 'closed'] as const) {
     const isOpen = o.open.has(g);
-    rows.push({ type: 'group', group: g, count: groupCount(o.counts, g), open: isOpen });
+    const count = groupCount(o.counts, g);
+    // An empty group is noise; one whose size isn't known yet still shows.
+    if (count === 0 && !isOpen) continue;
+    rows.push({ type: 'group', group: g, count, open: isOpen });
     if (isOpen) {
       const items = o.groups[g];
       if (!items) rows.push({ type: 'empty', text: 'Loading…' });
@@ -244,40 +249,52 @@ export function matchesFilter(item: WireItem, triage: TriageSummary | undefined,
 // ---------------------------------------------------------------- row and pane context
 
 /** Statuses that say nothing beyond the item's place in the list, so rows don't repeat them. */
-const QUIET_STATUSES = new Set(['new', 'backlog']);
+/** How far openCODE has got with an item, as one glyph in the row (the help screen has the legend). */
+export const PROGRESS: Record<string, { mark: string; label: string; color?: string }> = {
+  backlog: { mark: '·', label: 'nothing done yet' },
+  new: { mark: '·', label: 'nothing done yet' },
+  triaged: { mark: '○', label: 'triaged', color: 'yellow' },
+  analyzed: { mark: '◐', label: 'planned', color: 'blue' },
+  approved: { mark: '◐', label: 'planned', color: 'blue' },
+  implementing: { mark: '◆', label: 'implemented in a local worktree', color: 'magenta' },
+  done: { mark: '✓', label: 'done', color: 'green' },
+  ignored: { mark: '–', label: 'ignored' },
+};
+export const QUEUED = { mark: '⋯', label: 'waiting in the analysis queue', color: 'cyan' };
+
+/** The progress glyph for a row: queued wins, since it is about to change. */
+export const progressOf = (item: WireItem) =>
+  item.queuedAt ? QUEUED : (PROGRESS[item.status] ?? { mark: ' ', label: '' });
 
 /**
- * Short tags for an item row, so its state is readable without relying on color: the status
- * (past `new`), the triaged difficulty, and the comment count. Untrusted text is the caller's
- * to clean; these come from fixed enums, the triage schema and a number.
+ * An item row's text, cut into fixed columns so rows line up: the number right-aligned to
+ * `numWidth`, the title cut or padded to fill the row, the age right-aligned. `width` is the whole
+ * row; the first 4 columns hold the unseen, star and progress marks. The title must be clean.
  */
-export function rowMeta(item: WireItem, triage: TriageSummary | undefined): string[] {
-  const tags: string[] = [];
-  if (!QUIET_STATUSES.has(item.status)) tags.push(item.status);
-  if (triage?.difficulty) tags.push(triage.difficulty.toLowerCase());
-  if (item.commentsCount) tags.push(`${item.commentsCount}c`);
-  return tags;
+export function rowText(
+  item: WireItem,
+  title: string,
+  cols: number,
+  numWidth: number,
+  now = Date.now(),
+): { num: string; title: string; age: string } {
+  const num = `#${item.number}`.padStart(numWidth + 1);
+  const age = shortAge(item.ghUpdatedAt, now).padStart(4);
+  // Marks (4), ' num ' and ' title ' (2 spaces each), then the age.
+  const room = Math.max(1, cols - 4 - (num.length + 2) - 2 - age.length);
+  return { num, title: fitTo(title, room), age };
 }
 
-/**
- * The right-hand side of an item row: tags, then labels, then age. Tags and labels share at most
- * a third of the row (`width`), so the title stays readable even in a narrow pane. `labels` must
- * already be cleaned for the terminal.
- */
-export function rowRight(
-  item: WireItem,
-  triage: TriageSummary | undefined,
-  labels: string[],
-  width: number,
-  now = Date.now(),
-): string {
-  const room = Math.max(8, Math.floor(width / 3));
-  const fit = (text: string, n: number) =>
-    text.length > n ? (n > 1 ? `${text.slice(0, n - 1)}…` : '') : text;
-  const tags = fit(rowMeta(item, triage).join(' '), room);
-  return [tags, fit(labels.join(', '), room - tags.length - (tags ? 2 : 0)), shortAge(item.ghUpdatedAt, now)]
-    .filter(Boolean)
-    .join('  ');
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** `text` cut (with …) or padded with spaces to exactly `cols` terminal columns. */
+export function fitTo(text: string, cols: number): string {
+  if (width(text) <= cols) return text + ' '.repeat(cols - width(text));
+  let out = '';
+  for (const { segment } of graphemes.segment(text)) {
+    if (width(out + segment) > cols - 1) break;
+    out += segment;
+  }
+  return out + '…' + ' '.repeat(Math.max(0, cols - 1 - width(out)));
 }
 
 /** The item pane's title context for a repo: when it was last polled, and lazy/paused. */

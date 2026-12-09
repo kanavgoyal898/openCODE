@@ -1,4 +1,5 @@
 import type { Detail } from './data.js';
+import { PROGRESS, QUEUED } from './model.js';
 import { postableDraft, prDraft, proposedIssues, reproductionOf, workable } from './detail.js';
 
 /** A key and what it does, as the footer and the help screen show it. */
@@ -54,6 +55,15 @@ export const HELP_GROUPS: readonly { title: string; keys: readonly Hint[] }[] = 
       ['s  x  D', 'star · ignore · mark done'],
       ['U', 'mark unseen (or seen again)'],
     ],
+  },
+  {
+    title: 'Marks in the list',
+    keys: [
+      ['●', 'not looked at yet'],
+      ['*', 'starred'],
+      ...[...new Map(Object.values(PROGRESS).map((p) => [p.mark, p.label])).entries()],
+      [QUEUED.mark, QUEUED.label],
+    ] as Hint[],
   },
   {
     title: 'Repos and views',
