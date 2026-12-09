@@ -523,7 +523,7 @@ opencode note dismiss 13                 # never suggested again
 
 `opencode show <ref>` has a **Memory** section saying which profile revision and notes the latest plan used, and how many suggestions are waiting. Accepted notes behave like your own (`note edit`, `note rm`); duplicates of existing or dismissed notes are skipped, and at most 20 suggestions wait per repo.
 
-In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2 suggested` in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
+In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2 notes` (in magenta) in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
 
 | Key     | Action                                                                       |
 | ------- | ---------------------------------------------------------------------------- |

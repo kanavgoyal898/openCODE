@@ -1472,8 +1472,16 @@ export function Dashboard(props: DashboardProps) {
                   {r.settings.paused ? '‖ ' : '  '}
                   {r.owner}/{r.name}
                 </Text>
-                {c?.unseen ? <Text color="yellow"> {c.unseen} new</Text> : null}
-                {c?.suggestedNotes ? <Text color="magenta"> {c.suggestedNotes} suggested</Text> : null}
+                {c?.unseen ? (
+                  <Box flexShrink={0}>
+                    <Text color="yellow">{` ${c.unseen} new`}</Text>
+                  </Box>
+                ) : null}
+                {c?.suggestedNotes ? (
+                  <Box flexShrink={0}>
+                    <Text color="magenta">{` ${c.suggestedNotes} notes`}</Text>
+                  </Box>
+                ) : null}
               </Box>
             );
           })

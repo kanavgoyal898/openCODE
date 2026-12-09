@@ -268,7 +268,7 @@ Plan ready. A draft reply is waiting for your review.
 ```
 
 - **Top line:** the connection to the daemon, the job queue, today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
-- **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2 suggested` means two suggested notes are waiting; `‖` means paused.
+- **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2 notes` (in magenta) means two suggested notes are waiting for your review; `‖` means paused.
 - **Items pane:** the selected repo's **Issues** and **Pull requests**, as on GitHub's tabs. Active items come first; **▸ Backlog** and **▸ Done and ignored** are collapsed groups underneath (**enter** expands one). Each row shows the status, difficulty, comment count (`3c`), labels and time since the last activity. Items triaged as not relevant are dimmed.
 - **Detail pane:** the item's header, the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), the triage, the plan, the reproduction, the implementation, open drafts, a history of what was posted, and your notes.
 - **Bottom:** the latest message, then the keys that fit what is selected.
@@ -538,7 +538,7 @@ Notes go into every prompt for that repo or item. Adding or editing one changes 
 
 ### Review Claude's suggested notes
 
-After a run that suggested notes, openCODE tells you, and the repo shows `2 suggested`. Review them with **m** in the dashboard, or:
+After a run that suggested notes, openCODE tells you, and the repo shows `2 notes` in magenta. Review them with **m** in the dashboard, or:
 
 ```bash
 opencode memory owner/name          # profile, notes in use, suggestions waiting
