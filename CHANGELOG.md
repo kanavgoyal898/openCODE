@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.2.0](https://github.com/kanavgoyal898/openCODE/compare/v3.1.0...v3.2.0) (2026-12-09)
+
+
+### Features
+
+* **repo:** install from a package attached to each GitHub Release ([#68](https://github.com/kanavgoyal898/openCODE/issues/68)) ([daf0ec7](https://github.com/kanavgoyal898/openCODE/commit/daf0ec7b7e1da4a1fa2bcd9c84565a32874fd6df))
+
+
+### Bug Fixes
+
+* **cli:** use no emoji in the dashboard, CLI output or docs ([#69](https://github.com/kanavgoyal898/openCODE/issues/69)) ([cdfb13a](https://github.com/kanavgoyal898/openCODE/commit/cdfb13acb21580036a47dfa5c4d14f6488e341ef))
+
+
+### Documentation
+
+* add a complete user guide ([#66](https://github.com/kanavgoyal898/openCODE/issues/66)) ([b0fe52c](https://github.com/kanavgoyal898/openCODE/commit/b0fe52ce5a65a2dacafad8b5540be27011fd8126))
+
 ## [3.1.0](https://github.com/kanavgoyal898/openCODE/compare/v3.0.0...v3.1.0) (2026-12-09)
 
 
