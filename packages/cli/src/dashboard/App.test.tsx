@@ -395,6 +395,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('e');
     s = await ui.waitFor('Title: Crash on start');
     expect(s).toContain('The app crashes on start, and the link 404s.');
+    // The new title is like open issue #1, so the dialog now lists it.
+    expect(s).toMatch(/Possible duplicates[^\n]*\n[^\n]*#1 Crash on start/);
     await ui.press('y');
     await ui.waitFor('Filed in octo/repo: https://github.com/octo/repo/issues/42');
     expect(posted).toEqual([

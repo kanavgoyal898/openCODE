@@ -959,8 +959,13 @@ export function Dashboard(props: DashboardProps) {
       return toast('A proposed issue needs a title (the first line) and a body; nothing saved.', 'error');
     await act('Saving the proposed issue', async (conn) => {
       await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
+      // Look-alikes again: they depend on the title, which may have changed.
+      const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
+        id: c.draftId,
+      });
+      const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
       // Back to the dialog with the saved text: that is what y files.
-      dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next } } });
+      dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
       return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
     });
   };
