@@ -228,15 +228,15 @@ The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the reas
 
 openCODE uses **your** Claude account through the Claude Code CLI, so analyses count against your Claude plan or usage. It works hard to keep that low:
 
-| Mechanism              | What it does                                                                                                                                                   |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Analysis on request    | Claude runs only when you ask (`analysis.auto` is `off` by default); polling and the free filters cost nothing.                                                |
-| Backlog on first add   | Items already open when you add a repo aren't analysed until you ask, even with `analysis.auto` on.                                                            |
-| Free filters first     | Bots, draft PRs, excluded labels and keywords are dropped before Claude sees anything.                                                                         |
-| Cheap triage           | Haiku decides relevance first; only relevant items get a Sonnet plan.                                                                                          |
-| Content-hash cache     | Asking again about an unchanged item reuses the stored result for $0.                                                                                          |
-| Repo profile           | A summary of the project is built once and reused, so each plan doesn't start by exploring the codebase.                                                       |
-| Per-run and daily caps | Each run is capped (`budget.perRunUsd`, default $1; implementations `budget.implementRunUsd`, default $3), and so is each day (`budget.dailyUsd`, default $5). |
+| Mechanism              | What it does                                                                                                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Analysis on request    | Claude runs only when you ask (`analysis.auto` is `off` by default); polling and the free filters cost nothing.                                                                           |
+| Backlog on first add   | Items already open when you add a repo aren't analysed until you ask, even with `analysis.auto` on.                                                                                       |
+| Free filters first     | Bots, draft PRs, excluded labels and keywords are dropped before Claude sees anything.                                                                                                    |
+| Cheap triage           | Haiku decides relevance first; only relevant items get a Sonnet plan.                                                                                                                     |
+| Content-hash cache     | Asking again about an unchanged item reuses the stored result for $0.                                                                                                                     |
+| Repo profile           | A summary of the project is built once and reused, so each plan doesn't start by exploring the codebase.                                                                                  |
+| Per-run and daily caps | Each run is capped (`budget.perRunUsd`, default $1; implementations `budget.implementRunUsd`, default $3), and so is each day (`budget.dailyUsd`, default $5, or `off` for no daily cap). |
 
 When the daily cap is reached, automatic analyses (with `analysis.auto` on) are held and resume on their own after midnight (local time), or within a minute of raising the cap. A run you start yourself while the cap is used up is refused, with a message saying so.
 
@@ -550,7 +550,7 @@ Settings live in `~/.opencode/config.json`. The file is validated on load, and m
 | ----------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pollIntervalSec`                               | `300`                       | How often each repo is polled (minimum 60)                                                                                                                                                                                       |
 | `models.triage` / `models.plan` / `models.deep` | `haiku` / `sonnet` / `opus` | Model for each tier, passed to `claude --model`                                                                                                                                                                                  |
-| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day. When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap                                                         |
+| `budget.dailyUsd`                               | `5`                         | Hard cap on Claude spend per day, or `off` for no daily cap (each run is still capped). When reached, automatic analyses are held. They resume on their own after midnight (local time), or within a minute of raising the cap   |
 | `budget.perRunUsd`                              | `1`                         | Cap for one analysis run (`claude --max-budget-usd`)                                                                                                                                                                             |
 | `budget.implementRunUsd`                        | `3`                         | Cap for one approved implementation run, fix rounds included                                                                                                                                                                     |
 | `implement.fixRounds`                           | `2`                         | When openCODE's checks fail after an implementation, how many times Claude gets the failures to fix them (0 turns it off)                                                                                                        |
@@ -565,6 +565,7 @@ Some examples:
 
 ```bash
 opencode config set budget.dailyUsd 2          # spend at most $2 a day
+opencode config set budget.dailyUsd off        # no daily cap (each run is still capped)
 opencode config set analysis.auto triage       # triage new items automatically (default: off)
 opencode config set pollIntervalSec 900        # poll every 15 minutes
 opencode config set notifications.os false     # no OS notifications
@@ -783,7 +784,7 @@ These are product guarantees (AGENTS.md §6). Reviews and tests check them:
 
 1. **Draft-only by default.** Nothing is posted to GitHub and no code is written without an explicit approval action by the user. Every post is recorded in the `events` table.
 2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation and reproduction runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
-3. **Credit discipline.** Check the cache before calling Claude, respect the daily budget, and use the cheapest adequate model.
+3. **Credit discipline.** Check the cache before calling Claude, cap every run, respect the daily budget unless you turned it off, and use the cheapest adequate model.
 4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
 5. **Never log or persist GitHub tokens.**
 

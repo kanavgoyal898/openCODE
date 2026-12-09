@@ -381,7 +381,10 @@ export async function implementItem(
         });
       } catch (err) {
         if (!(err instanceof BudgetExceededError)) throw err;
-        fixStopped = 'Not enough budget left for a fix round (budget.implementRunUsd or the daily budget).';
+        fixStopped =
+          deps.config.budget.dailyUsd === 'off'
+            ? 'Not enough budget left for a fix round (budget.implementRunUsd).'
+            : 'Not enough budget left for a fix round (budget.implementRunUsd or the daily budget).';
         return false;
       }
       /** Undo a round that went wrong: the worktree is exactly the last good commit again. */

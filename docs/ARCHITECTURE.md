@@ -79,7 +79,7 @@ How credits are saved:
 2. **Cached repo profile in every prompt.** Claude doesn't re-explore the repo. It keeps read-only `Read/Grep/Glob` access for targeted lookups.
 3. **Session resume.** Follow-ups (new comments, `refine`) use `claude -p --resume <session_id>` instead of starting cold.
 4. **Tiered models.** The free rule filter runs first, then a short **Haiku** triage (`{relevant, difficulty, category, needs_comment}`). A **Sonnet** deep plan runs only for relevant or starred items. **Opus** runs only when requested (`--model opus` or a command option).
-5. **Daily USD budget guard**, based on `total_cost_usd` from the CLI output. When the cap is reached, jobs queue and a warning shows in the status bar and CLI.
+5. **Daily USD budget guard**, based on `total_cost_usd` from the CLI output. When the cap is reached, jobs queue and a warning shows in the status bar and CLI. `budget.dailyUsd off` removes the daily cap: `budgetStatus` then reports `limitUsd`/`remainingUsd` as `null` (protocol 7) and each run gets its per-run cap, which always applies (ADR 0010).
 6. **Analysis on request ([ADR 0008](adr/0008-analysis-on-request-by-default.md)).** `analysis.auto` (`off` by default, per repo `settings.auto`) decides what runs on new or updated items without the user asking: nothing, triage, or triage then plan. The deprecated `lazy` caps `plan` at `triage`.
 
 ## User CRUD access to the repository database

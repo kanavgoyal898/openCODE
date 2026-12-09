@@ -5,16 +5,28 @@ export class BudgetExceededError extends Error {
   override name = 'BudgetExceededError';
   constructor(
     readonly spentUsd: number,
-    readonly limitUsd: number,
+    /** `null`: there is no daily cap; the run's own cap (passed in) was too small. */
+    readonly limitUsd: number | null,
   ) {
-    super(`Daily Claude budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent today.`);
+    super(
+      limitUsd === null
+        ? 'Not enough of the per-run cap is left for another Claude run (there is no daily limit).'
+        : `Daily Claude budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent today.`,
+    );
   }
+}
+
+/** `budget.dailyUsd`: dollars per local day, or `'off'` for no daily cap. */
+export interface BudgetLimits {
+  dailyUsd: number | 'off';
+  perRunUsd: number;
 }
 
 export interface BudgetStatus {
   spentUsd: number;
-  limitUsd: number;
-  remainingUsd: number;
+  /** `null`: no daily cap (`budget.dailyUsd off`); only the per-run cap applies. */
+  limitUsd: number | null;
+  remainingUsd: number | null;
   /** Cap to pass to `--max-budget-usd` for the next run. */
   nextRunCapUsd: number;
 }
@@ -53,11 +65,13 @@ export const MIN_RUN_BUDGET_USD = 0.01;
 
 export function budgetStatus(
   db: Db,
-  limits: { dailyUsd: number; perRunUsd: number },
+  limits: BudgetLimits,
   now: Date = new Date(),
   ledger?: BudgetLedger,
 ): BudgetStatus {
   const spentUsd = spendSince(db, startOfLocalDay(now));
+  if (limits.dailyUsd === 'off')
+    return { spentUsd, limitUsd: null, remainingUsd: null, nextRunCapUsd: limits.perRunUsd };
   const remainingUsd = Math.max(0, limits.dailyUsd - spentUsd - (ledger?.reservedUsd ?? 0));
   return {
     spentUsd,
@@ -75,10 +89,12 @@ export function budgetStatus(
 export function reserveBudget(
   db: Db,
   ledger: BudgetLedger,
-  limits: { dailyUsd: number; perRunUsd: number },
+  limits: BudgetLimits,
   now: Date = new Date(),
 ): BudgetReservation {
   const s = budgetStatus(db, limits, now, ledger);
+  // With no daily cap only the per-run cap can be too small: callers may pass what is left of a
+  // larger cap (an implementation's fix rounds share `implementRunUsd`).
   if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd);
   ledger.add(s.nextRunCapUsd);
   let released = false;

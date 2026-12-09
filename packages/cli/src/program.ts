@@ -47,6 +47,7 @@ import {
   truncate,
   usd,
   revertMessage,
+  spendOf,
   type Styles,
 } from './format.js';
 import type { Io } from './io.js';
@@ -629,7 +630,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         pid: number;
         startedAt: string;
         queue: { running: number; pending: number; active: string[] };
-        budget: { spentUsd: number; limitUsd: number };
+        budget: { spentUsd: number; limitUsd: number | null };
         repos: number;
       }>('status');
       if (o.json) return json(st);
@@ -638,7 +639,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       out(
         `Queue: ${st.queue.running} running, ${st.queue.pending} pending${st.queue.active.length ? ` (${st.queue.active.join(', ')})` : ''}`,
       );
-      out(`Claude spend today: ${usd(st.budget.spentUsd)} of ${usd(st.budget.limitUsd)}`);
+      out(`Claude spend today: ${spendOf(st.budget.spentUsd, st.budget.limitUsd)}`);
     });
 
   const daemon = program.command('daemon').description('manage the background daemon');
@@ -1721,9 +1722,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const c = await rpc<{
         today: number;
         last7Days: number;
-        budget: { limitUsd: number; remainingUsd: number };
+        budget: { limitUsd: number | null; remainingUsd: number | null };
       }>('cost.summary');
-      out(`Today: ${usd(c.today)} of ${usd(c.budget.limitUsd)} (${usd(c.budget.remainingUsd)} left)`);
+      out(
+        c.budget.remainingUsd === null
+          ? `Today: ${spendOf(c.today, null)}`
+          : `Today: ${spendOf(c.today, c.budget.limitUsd)} (${usd(c.budget.remainingUsd)} left)`,
+      );
       out(`Last 7 days: ${usd(c.last7Days)}`);
     });
   const config = program.command('config').description('global settings (~/.opencode/config.json)');
@@ -1735,7 +1740,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   });
   config
     .command('set <key> <value>')
-    .description('e.g. `budget.dailyUsd 10`, `analysis.auto triage`, `models.plan sonnet`')
+    .description('e.g. `budget.dailyUsd 10` (or `off`), `analysis.auto triage`, `models.plan sonnet`')
     .action(async (key: string, raw: string) => {
       let value: unknown = raw;
       try {
