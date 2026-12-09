@@ -33,7 +33,7 @@ export function describeError(err: unknown, debug = false): string {
           ? `${err.message}\nIf it is not on GitHub, re-run with --force.`
           : err.message;
       case RpcErrorCode.BudgetExceeded:
-        return `${err.message}\nRaise it with \`opencode config set budget.dailyUsd <usd>\` or wait until tomorrow.`;
+        return `${err.message}\nRaise it with \`opencode config set budget.dailyUsd <usd>\` (or \`off\` for no daily limit), or wait until tomorrow.`;
       case RpcErrorCode.Internal:
         return `${err.message}${debug ? '' : ' (`opencode daemon logs` shows details)'}`;
       default:

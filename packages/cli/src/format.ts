@@ -85,6 +85,9 @@ const seconds = (date: Date | string, now: number) => {
 };
 
 export const usd = (n: number) => `$${n.toFixed(n !== 0 && n < 0.01 ? 4 : 2)}`;
+/** "$1.20 of $5.00", or "$1.20 (no daily limit)" when `budget.dailyUsd` is off. */
+export const spendOf = (spent: number, limit: number | null) =>
+  limit === null ? `${usd(spent)} (no daily limit)` : `${usd(spent)} of ${usd(limit)}`;
 
 /**
  * After `analyses.revert`: what the plan is now, and what reverting again would do (`again` names

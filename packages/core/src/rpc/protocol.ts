@@ -7,7 +7,7 @@
  */
 
 /** Bump on any incompatible change to methods, params or results. Checked by `hello`. */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 /** Largest accepted message (one line). Protects both sides from unbounded buffering. */
 export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;

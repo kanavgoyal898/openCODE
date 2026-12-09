@@ -2,7 +2,7 @@ import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars }
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
-import { revertMessage, usd } from '../format.js';
+import { revertMessage, spendOf, usd } from '../format.js';
 import {
   loadActive,
   loadDetail,
@@ -972,7 +972,7 @@ export function Dashboard(props: DashboardProps) {
         const r = await c.call<{
           today: number;
           last7Days: number;
-          budget: { spentUsd: number; limitUsd: number };
+          budget: { spentUsd: number; limitUsd: number | null };
         }>('cost.summary');
         dispatch({
           type: 'mode',
@@ -980,11 +980,13 @@ export function Dashboard(props: DashboardProps) {
             type: 'view',
             title: 'Claude spend',
             lines: [
-              `Today         ${usd(r.today)} of ${usd(r.budget.limitUsd)} daily budget`,
+              r.budget.limitUsd === null
+                ? `Today         ${usd(r.today)} (no daily limit; each run is still capped)`
+                : `Today         ${usd(r.today)} of ${usd(r.budget.limitUsd)} daily budget`,
               `Last 7 days   ${usd(r.last7Days)}`,
               '',
               'Cached analyses cost $0: openCODE only calls Claude again when an item changes.',
-              'Change the budget with `opencode config set budget.dailyUsd <usd>`.',
+              'Change the budget with `opencode config set budget.dailyUsd <usd|off>`.',
             ],
           },
         });
@@ -1371,7 +1373,7 @@ export function Dashboard(props: DashboardProps) {
       {status && (
         <Text dimColor>
           queue {status.queue.running} running, {status.queue.pending} waiting · today{' '}
-          {usd(status.budget.spentUsd)} of {usd(status.budget.limitUsd)}
+          {spendOf(status.budget.spentUsd, status.budget.limitUsd)}
         </Text>
       )}
     </Box>

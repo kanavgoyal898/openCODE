@@ -51,4 +51,20 @@ describe('budget', () => {
     expect(ledger.reservedUsd).toBe(0);
     expect(reserveBudget(h.db, ledger, limits).nextRunCapUsd).toBeCloseTo(0.15);
   });
+
+  it('with the daily cap off, only the per-run cap applies', () => {
+    h = openDb(':memory:');
+    recordEvent(h.db, { type: 'claude.run', costUsd: 50 });
+    const off = { dailyUsd: 'off' as const, perRunUsd: 0.4 };
+    const ledger = new BudgetLedger();
+    expect(budgetStatus(h.db, off)).toEqual({
+      spentUsd: 50,
+      limitUsd: null,
+      remainingUsd: null,
+      nextRunCapUsd: 0.4,
+    });
+    // Concurrent runs each get the per-run cap: nothing to share out.
+    expect(reserveBudget(h.db, ledger, off).nextRunCapUsd).toBe(0.4);
+    expect(reserveBudget(h.db, ledger, off).nextRunCapUsd).toBe(0.4);
+  });
 });

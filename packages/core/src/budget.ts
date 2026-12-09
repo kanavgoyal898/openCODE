@@ -11,10 +11,17 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/** `budget.dailyUsd`: dollars per local day, or `'off'` for no daily cap. */
+export interface BudgetLimits {
+  dailyUsd: number | 'off';
+  perRunUsd: number;
+}
+
 export interface BudgetStatus {
   spentUsd: number;
-  limitUsd: number;
-  remainingUsd: number;
+  /** `null`: no daily cap (`budget.dailyUsd off`); only the per-run cap applies. */
+  limitUsd: number | null;
+  remainingUsd: number | null;
   /** Cap to pass to `--max-budget-usd` for the next run. */
   nextRunCapUsd: number;
 }
@@ -53,11 +60,13 @@ export const MIN_RUN_BUDGET_USD = 0.01;
 
 export function budgetStatus(
   db: Db,
-  limits: { dailyUsd: number; perRunUsd: number },
+  limits: BudgetLimits,
   now: Date = new Date(),
   ledger?: BudgetLedger,
 ): BudgetStatus {
   const spentUsd = spendSince(db, startOfLocalDay(now));
+  if (limits.dailyUsd === 'off')
+    return { spentUsd, limitUsd: null, remainingUsd: null, nextRunCapUsd: limits.perRunUsd };
   const remainingUsd = Math.max(0, limits.dailyUsd - spentUsd - (ledger?.reservedUsd ?? 0));
   return {
     spentUsd,
@@ -75,11 +84,12 @@ export function budgetStatus(
 export function reserveBudget(
   db: Db,
   ledger: BudgetLedger,
-  limits: { dailyUsd: number; perRunUsd: number },
+  limits: BudgetLimits,
   now: Date = new Date(),
 ): BudgetReservation {
   const s = budgetStatus(db, limits, now, ledger);
-  if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd);
+  // With no daily cap the per-run cap (at least MIN_RUN_BUDGET_USD by config) always funds a run.
+  if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd ?? 0);
   ledger.add(s.nextRunCapUsd);
   let released = false;
   return {

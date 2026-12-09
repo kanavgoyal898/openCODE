@@ -173,6 +173,11 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('config set budget.dailyUsd 2.5')).out).toBe('Set budget.dailyUsd = 2.5');
     expect((await cli('config get budget.dailyUsd')).out).toBe('2.5');
     expect(JSON.parse(readFileSync(control.paths.config, 'utf8')).budget.dailyUsd).toBe(2.5);
+    // No daily limit: only the per-run caps apply.
+    expect((await cli('config set budget.dailyUsd off')).out).toBe('Set budget.dailyUsd = "off"');
+    expect((await cli('cost')).out).toMatch(/Today: \$0\.\d+ \(no daily limit\)/);
+    expect((await cli('status')).out).toMatch(/Claude spend today: \$0\.\d+ \(no daily limit\)/);
+    expect((await cli('config set budget.dailyUsd 0')).code).toBe(1); // a cap must be positive
     expect((await cli('config set pollIntervalSec 5')).code).toBe(1); // validated by the daemon
     expect((await cli('repo set octo/repo --pause --labels bug,ui')).out).toContain('Updated');
     expect((await cli('repos')).out).toMatch(/octo\/repo\s+paused\s.*labels: bug,ui/);

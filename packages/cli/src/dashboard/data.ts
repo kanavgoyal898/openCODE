@@ -26,7 +26,7 @@ export type Call = Conn['call'];
 export interface DaemonStatus {
   version: string;
   queue: { running: number; pending: number };
-  budget: { spentUsd: number; limitUsd: number };
+  budget: { spentUsd: number; limitUsd: number | null };
 }
 
 export interface Overview {
