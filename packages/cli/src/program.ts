@@ -38,7 +38,17 @@ import {
   type ServiceHost,
 } from './service.js';
 import { describeError } from './errors.js';
-import { age, ago, styles, table, terminalMarkdown, truncate, usd, type Styles } from './format.js';
+import {
+  age,
+  ago,
+  styles,
+  table,
+  terminalMarkdown,
+  truncate,
+  usd,
+  revertMessage,
+  type Styles,
+} from './format.js';
 import type { Io } from './io.js';
 import {
   formatRef,
@@ -1085,9 +1095,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
             id: latest.id,
             currentHash: draftBodyHash(latest.outputMd ?? ''),
           });
-          return out(
-            `Reverted: the plan is now ${res.userEdited ? 'your previous edit' : "Claude's version"}. Run it again to undo further.`,
-          );
+          return out(`Reverted: ${revertMessage(res, 'Revert again')}`);
         }
         if (o.edit) {
           const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });

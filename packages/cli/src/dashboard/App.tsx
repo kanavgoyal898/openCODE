@@ -2,7 +2,7 @@ import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars }
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
-import { usd } from '../format.js';
+import { revertMessage, usd } from '../format.js';
 import {
   loadActive,
   loadDetail,
@@ -689,11 +689,11 @@ export function Dashboard(props: DashboardProps) {
         });
       case 'revertEdit':
         return act('Reverting the edit', async (conn) => {
-          const r = await conn.call<{ userEdited: boolean }>('analyses.revert', {
+          const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
             id: c.analysisId,
             currentHash: c.currentHash,
           });
-          return `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y undoes further.`;
+          return `Reverted: ${revertMessage(r, 'Y')}`;
         });
       case 'deleteNote':
         return act('Deleting the note', async (conn) => {

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { age, ago, stripAnsi, styles, table, terminalMarkdown, truncate, usd } from './format.js';
+import {
+  age,
+  ago,
+  stripAnsi,
+  styles,
+  table,
+  terminalMarkdown,
+  truncate,
+  usd,
+  revertMessage,
+} from './format.js';
 
 describe('format', () => {
   it('aligns columns ignoring ANSI codes', () => {
@@ -61,5 +71,22 @@ describe('format', () => {
     expect(out).toContain(c.cyan('**not bold**'));
     expect(out).toContain(c.cyan('a `b` c'));
     expect(stripAnsi(out)).toContain('wiki (https://en.wikipedia.org/wiki/Foo_(bar)) x');
+  });
+});
+
+describe('revertMessage', () => {
+  it('says what came back and whether reverting again does anything', () => {
+    expect(revertMessage({ userEdited: true, versions: [{}] }, 'Y')).toBe(
+      'the plan is now your previous edit. Y to go back further.',
+    );
+    expect(revertMessage({ userEdited: false, versions: [{}] }, 'Revert again')).toBe(
+      "the plan is now Claude's version. Revert again to go back further.",
+    );
+    // Regression: at Claude's original there is nothing further.
+    expect(revertMessage({ userEdited: false, versions: [] }, 'Y')).toBe(
+      "the plan is now Claude's original. There is nothing further to revert.",
+    );
+    // An edit from before versions were kept: only Claude's stored output is left, if it renders.
+    expect(revertMessage({ userEdited: true }, 'Y')).toContain("Y to get Claude's original back, if");
   });
 });

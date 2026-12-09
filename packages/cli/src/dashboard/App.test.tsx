@@ -537,7 +537,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor("Replace the current plan of octo/repo#1 with Claude's version?");
     expect(ui.screen()).toContain('Guard the null config'); // the text that comes back
     await ui.press('y');
-    await ui.waitFor("Reverted: the plan is Claude's version again");
+    await ui.waitFor("Reverted: the plan is now Claude's original. There is nothing further to revert.");
     await ui.waitFor(/Plan {2}· {2}sonnet {2}· {2}\$0\.05 {2}· {2}\d+s ago\s+│[\s\S]*Guard the null config/); // refreshed
     expect(ui.screen()).not.toContain('MY EDITED PLAN');
 
