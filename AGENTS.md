@@ -94,6 +94,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 - Errors: throw typed errors from `core`. The CLI and the dashboard present them to the user (`describeError`), never as raw stack traces.
 - Dependencies: keep `@types/node` on the major in `.nvmrc`. Upgrade TypeScript majors only once `typescript-eslint` supports them; Dependabot ignores both majors on purpose. The root `overrides` entry forces a patched `esbuild` under `drizzle-kit`'s deprecated `@esbuild-kit/core-utils` (it pins esbuild 0.18, GHSA-67mh-4wv8-2f99); delete it once `drizzle-kit` stops depending on `@esbuild-kit`.
 - Tests: colocated `*.test.ts` (vitest). New logic ships with tests, and bug fixes ship with a regression test. Never call the real GitHub or Claude in tests; inject or mock the client and the runner.
+- **No emoji anywhere** (owner's rule, 2026-12-09): not in code, dashboard or CLI text, docs, commit messages or PR text. Use plain words or simple symbols (`*` starred, `‖` paused, `●` unseen). Tests that need emoji as untrusted input write them as escapes (`'\u{1F680}'`). `packages/core/src/no-emoji.test.ts` checks every tracked text file (`CHANGELOG.md`, written by release-please, is exempt).
 - Formatting comes from Prettier, so don't argue with it. Lint must pass with zero errors.
 
 ## 6. Product safety rules (must not regress)

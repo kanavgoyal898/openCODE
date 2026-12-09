@@ -423,7 +423,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('[bug]');
     await ui.press('p');
     await ui.waitFor('Claude suggested 3 notes to remember (m to review)');
-    await ui.waitFor('3✎'); // the repo badge
+    await ui.waitFor('3 suggested'); // the repo badge
 
     await ui.press('m');
     let s = await ui.waitFor('Memory · octo/repo');
@@ -479,7 +479,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('p');
-    await ui.waitFor('2✎');
+    await ui.waitFor('2 suggested');
     await ui.press('m');
     await ui.waitFor('Suggested by Claude (2)');
     // Regression: dismissing the last entry moves the highlight to what y would act on.

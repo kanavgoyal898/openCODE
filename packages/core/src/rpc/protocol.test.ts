@@ -8,12 +8,12 @@ describe('LineDecoder', () => {
   it('reassembles lines split across chunks, including multi-byte characters', () => {
     const d = new LineDecoder();
     const bytes = new TextEncoder().encode(
-      encode({ jsonrpc: '2.0', method: 'x', params: { s: 'héllo 👩‍💻' } }),
+      encode({ jsonrpc: '2.0', method: 'x', params: { s: 'héllo \u{1F469}\u200D\u{1F4BB}' } }),
     );
     const out: string[] = [];
     for (let i = 0; i < bytes.length; i += 3) out.push(...d.push(bytes.slice(i, i + 3)));
     expect(out.map((l) => JSON.parse(l))).toEqual([
-      { jsonrpc: '2.0', method: 'x', params: { s: 'héllo 👩‍💻' } },
+      { jsonrpc: '2.0', method: 'x', params: { s: 'héllo \u{1F469}\u200D\u{1F4BB}' } },
     ]);
   });
   it('returns several messages from one chunk and skips blank lines', () => {

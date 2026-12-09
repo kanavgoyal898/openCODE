@@ -185,7 +185,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('repos')).out).toMatch(/octo\/repo\s+paused\s.*labels: bug,ui/);
     await cli('set octo/repo#2 --status ignored --star');
     expect((await cli('items --status ignored')).out).toMatch(
-      /Issues \(1\)[\s\S]*★\s+octo\/repo#2\s+ignored/,
+      /Issues \(1\)[\s\S]*\*\s+octo\/repo#2\s+ignored/,
     );
     const unknown = await cli('config set notifications.vscode false');
     expect(unknown.code).toBe(1);

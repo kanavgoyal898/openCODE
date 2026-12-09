@@ -141,7 +141,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
       item.state,
       item.status,
       item.isDraft ? 'draft' : '',
-      item.starred ? '★ starred' : '',
+      item.starred ? '* starred' : '',
       item.author ? `by ${line1(item.author)}` : '',
       item.commentsCount ? `${item.commentsCount} comment${item.commentsCount === 1 ? '' : 's'}` : '',
       item.kind === 'pr' && item.headSha ? `head ${line1(item.headSha).slice(0, 7)}` : '',

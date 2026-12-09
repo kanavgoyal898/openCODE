@@ -142,7 +142,7 @@ describe('detail pane', () => {
     expect(tpl).toEqual({ lines: [{ text: 'It crashes.' }], cut: false });
     expect(descriptionPreview('<!-- only a template -->').lines).toEqual([]);
     // Never cut inside a surrogate pair.
-    const emoji = descriptionPreview('😀'.repeat(900)).lines[0]!.text;
+    const emoji = descriptionPreview('\u{1F600}'.repeat(900)).lines[0]!.text;
     expect(emoji).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
 
     const long = detailLines(
