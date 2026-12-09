@@ -66,5 +66,10 @@ describe('budget', () => {
     // Concurrent runs each get the per-run cap: nothing to share out.
     expect(reserveBudget(h.db, ledger, off).nextRunCapUsd).toBe(0.4);
     expect(reserveBudget(h.db, ledger, off).nextRunCapUsd).toBe(0.4);
+    // Regression: a cap left over from a larger one can still be too small, and the error says so
+    // instead of blaming a daily budget that doesn't exist.
+    expect(() => reserveBudget(h.db, ledger, { dailyUsd: 'off', perRunUsd: 0.005 })).toThrow(
+      /per-run cap .*no daily limit/,
+    );
   });
 });

@@ -5,9 +5,14 @@ export class BudgetExceededError extends Error {
   override name = 'BudgetExceededError';
   constructor(
     readonly spentUsd: number,
-    readonly limitUsd: number,
+    /** `null`: there is no daily cap; the run's own cap (passed in) was too small. */
+    readonly limitUsd: number | null,
   ) {
-    super(`Daily Claude budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent today.`);
+    super(
+      limitUsd === null
+        ? 'Not enough of the per-run cap is left for another Claude run (there is no daily limit).'
+        : `Daily Claude budget reached: $${spentUsd.toFixed(2)} of $${limitUsd.toFixed(2)} spent today.`,
+    );
   }
 }
 
@@ -88,8 +93,9 @@ export function reserveBudget(
   now: Date = new Date(),
 ): BudgetReservation {
   const s = budgetStatus(db, limits, now, ledger);
-  // With no daily cap the per-run cap (at least MIN_RUN_BUDGET_USD by config) always funds a run.
-  if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd ?? 0);
+  // With no daily cap only the per-run cap can be too small: callers may pass what is left of a
+  // larger cap (an implementation's fix rounds share `implementRunUsd`).
+  if (s.nextRunCapUsd < MIN_RUN_BUDGET_USD) throw new BudgetExceededError(s.spentUsd, s.limitUsd);
   ledger.add(s.nextRunCapUsd);
   let released = false;
   return {
