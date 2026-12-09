@@ -7,6 +7,7 @@ import {
   nextSteps,
   postableDraft,
   prDraft,
+  proposedIssues,
   wrap,
   wrapLines,
   reproductionVerdictText,
@@ -351,6 +352,8 @@ describe('detail pane', () => {
       ],
     };
     expect(postableDraft(d)).toBeUndefined();
+    expect(proposedIssues(d).map((x) => x.id)).toEqual([5]);
+    expect(nextSteps(d)).toContain('I  review 1 proposed issue to file in the repo');
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text).toContain('Title: Broken\\u{1b}[2Jlink');
     expect(text).toContain('It 404s.');

@@ -361,6 +361,63 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('files a proposed issue with I only after showing it and getting y; e edits it, x discards it', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+      { title: 'Missing test for parse()', body: 'Nothing covers it.', evidence: 'src/parse.ts' },
+    ];
+    await addRepo();
+    const ui = mount({
+      edit: async () => '# Crash on start\n\nThe app crashes on start, and the link 404s.\n',
+    });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    await ui.waitFor('Proposed issue draft');
+
+    // The oldest proposal first, with exactly what would be filed; n files nothing.
+    posted.length = 0;
+    await ui.press('I');
+    let s = await ui.waitFor('File this as a new issue in octo/repo on GitHub?');
+    expect(s).toContain('Proposed issue 1 of 2');
+    expect(s).toContain('Title: Broken link in README');
+    expect(s).toContain('No open issue openCODE has fetched from octo/repo has a similar title');
+    expect(s).toContain('y  file it      e  edit      x  discard      n  cancel');
+    await ui.press('n');
+    await ui.waitFor('tab issues/PRs');
+    expect(posted).toHaveLength(0);
+
+    // e edits title and body together and comes back to the dialog with the saved text.
+    await ui.press('I');
+    await ui.waitFor('Title: Broken link in README');
+    await ui.press('e');
+    s = await ui.waitFor('Title: Crash on start');
+    expect(s).toContain('The app crashes on start, and the link 404s.');
+    await ui.press('y');
+    await ui.waitFor('Filed in octo/repo: https://github.com/octo/repo/issues/42');
+    expect(posted).toEqual([
+      expect.objectContaining({
+        title: 'Crash on start',
+        body: 'The app crashes on start, and the link 404s.',
+      }),
+    ]);
+
+    // The other one: x asks to discard it; nothing is filed.
+    await ui.press('I');
+    s = await ui.waitFor('Title: Missing test for parse()');
+    expect(s).toContain('Proposed issue 1 of 1');
+    await ui.press('x');
+    await ui.waitFor(/Discard draft #\d+ for octo\/repo#1\?/);
+    await ui.press('y');
+    await ui.waitFor(/Discarded draft #\d+/);
+    expect(posted).toHaveLength(1);
+    await ui.press('I');
+    await ui.waitFor(/No proposed issues (left )?for this item\./);
+    ui.app.unmount();
+  });
+
   it('names the checks before implementing, shows their real results, and reruns them with T', async () => {
     await addRepo();
     const c = await daemon.control.connect();

@@ -23,6 +23,20 @@ export interface MemoryMode {
 export type Confirm =
   | { type: 'post'; draftId: number; ref: string; what: string; body: string; force: boolean }
   | { type: 'discardDraft'; draftId: number; ref: string }
+  /** File a proposed issue (ADR 0013): `title` and `body` are pinned by the approval hash. */
+  | {
+      type: 'fileIssue';
+      draftId: number;
+      ref: string;
+      repo: string;
+      title: string;
+      body: string;
+      /** Open issues openCODE has fetched with a similar title, as `#n title`. */
+      duplicates: string[];
+      /** Which of the item's open proposals this is (1-based), and how many there are. */
+      index: number;
+      count: number;
+    }
   | {
       type: 'implement';
       itemId: number;

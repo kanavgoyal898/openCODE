@@ -104,6 +104,9 @@ const DRAFT_LABEL: Record<string, string> = {
 /** The comment or review the `a` key would post (PR descriptions are used by `o` instead). */
 export const postableDraft = (d: Detail): WireDraft | undefined =>
   d.drafts.find((x) => x.status === 'draft' && (x.type === 'comment' || x.type === 'review'));
+/** The item's open proposed issues (ADR 0013), oldest first: `I` files them one at a time. */
+export const proposedIssues = (d: Detail): WireDraft[] =>
+  d.drafts.filter((x) => x.status === 'draft' && x.type === 'issue').sort((a, b) => a.id - b.id);
 export const prDraft = (d: Detail): WireDraft | undefined =>
   d.drafts.find((x) => x.status === 'draft' && x.type === 'pr');
 
@@ -542,6 +545,9 @@ export function nextSteps(d: Detail): string[] {
   if (d.impl?.commitSha && workable(d)) next.push('o  push and open the pull request');
   if (d.impl) next.push('v  view the changes');
   next.push('r  refine the plan');
+  const proposals = proposedIssues(d).length;
+  if (proposals)
+    next.push(`I  review ${proposals} proposed issue${proposals === 1 ? '' : 's'} to file in the repo`);
   if (d.suggestedNotes)
     next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} from Claude`);
   return next;
