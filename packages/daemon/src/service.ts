@@ -37,6 +37,7 @@ import {
   findRepo,
   getAnalysis,
   getDraft,
+  DRAFT_TYPES,
   getItem,
   countItems,
   latestTriageByItem,
@@ -47,6 +48,7 @@ import {
   ListItemsSchema,
   listAnalyses,
   listDrafts,
+  similarOpenIssues,
   listItems,
   listNotes,
   listQueuedItems,
@@ -844,7 +846,7 @@ export class DaemonService {
         z
           .object({
             itemId: Id,
-            type: z.enum(['comment', 'review', 'pr']),
+            type: z.enum(DRAFT_TYPES),
             status: z.enum(['draft', 'posted', 'discarded']),
           })
           .partial()
@@ -852,9 +854,17 @@ export class DaemonService {
         (q) => listDrafts(db, q),
       ),
       'drafts.get': h(z.object({ id: Id }).strict(), ({ id }) => getDraft(db, id)),
-      'drafts.update': h(z.object({ id: Id, body: z.string() }).strict(), ({ id, body }) =>
-        touched(updateDraftBody(db, id, body)),
+      // `title` is for issue drafts only (ADR 0013).
+      'drafts.update': h(
+        z.object({ id: Id, body: z.string(), title: z.string().optional() }).strict(),
+        ({ id, body, title }) => touched(updateDraftBody(db, id, body, title)),
       ),
+      // Open issues that look like a proposed issue, shown before it is filed. Local and free.
+      'drafts.duplicates': h(z.object({ id: Id }).strict(), ({ id }) => {
+        const d = getDraft(db, id);
+        if (d.type !== 'issue' || !d.title) return [];
+        return similarOpenIssues(db, getItem(db, d.itemId).repoId, d.title);
+      }),
       'drafts.discard': h(z.object({ id: Id }).strict(), ({ id }) => touched(discardDraft(db, id))),
       // The approval action: posts the reviewed draft to GitHub (AGENTS.md §6.1). One post per
       // draft at a time, so a double-click can't post twice.

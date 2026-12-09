@@ -506,7 +506,53 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('dashboard', {}, { dashboard })).err).toMatch(/needs an interactive terminal/);
   });
 
-  it('keeps a proposed issue apart from the reply: item refs pick the comment, and it is not posted yet', async () => {
+  it('files a proposed issue only after confirmation, showing the exact title, body and look-alike open issues', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+    ];
+    await cli('add octo/repo');
+    await settle();
+    const id = /Draft #(\d+) \(issue\)/.exec((await cli('plan octo/repo#1')).out)![1];
+
+    // Title and body are edited together: the title on the first line.
+    const edited = await cli(`draft edit ${id}`, {
+      edit: async (t) => {
+        expect(t).toBe('Broken link in README\n\nIt 404s.');
+        return '# Crash on start\n\nThe docs link 404s, and the app crashes on start.\n';
+      },
+    });
+    expect(edited.out).toContain('Saved. Nothing is filed until you run `opencode draft post`.');
+    expect((await cli(`draft edit ${id}`, { edit: async () => '\n\n' })).err).toMatch(/needs a title/);
+    expect((await cli(`draft edit octo/repo#1 --title "T"`)).err).toMatch(
+      /only proposed issues have a title/,
+    );
+
+    // Not without confirmation; then filed with exactly what was shown.
+    const before = posted.length;
+    const refused = await cli(`draft post ${id}`);
+    expect(refused.err).toMatch(/Refusing to file an issue without confirmation/);
+    expect(refused.out).toContain('Draft #' + id + ' → a new issue in octo/repo');
+    expect(refused.out).toContain('Title: Crash on start');
+    expect(refused.out).toContain('The docs link 404s, and the app crashes on start.');
+    // The edited title is like open issue #1, so it is shown before filing.
+    expect(refused.out).toMatch(/Possible duplicates[^\n]*\n\s+#1 Crash on start/);
+    expect(posted).toHaveLength(before);
+
+    let asked = '';
+    const r = await cli(`draft post ${id}`, {
+      isTTY: true,
+      confirm: async (q) => ((asked = q), true),
+    });
+    expect(asked).toBe('File this issue publicly in octo/repo on GitHub?');
+    expect(r.out).toContain('Filed: https://github.com/octo/repo/issues/42');
+    expect(posted.at(-1)).toMatchObject({
+      title: 'Crash on start',
+      body: 'The docs link 404s, and the app crashes on start.',
+    });
+    expect((await cli('drafts --status posted')).out).toMatch(new RegExp(`#${id}\\s+issue`));
+  });
+
+  it('keeps a proposed issue apart from the reply: item refs pick the comment', async () => {
     outputs.plan.proposedIssues = [
       { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
     ];
@@ -524,7 +570,6 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const show = (await cli('show octo/repo#1')).out;
     expect(show).toContain(`#${id} issue: Broken link in README`);
     expect(show).toContain('opencode draft post octo/repo#1');
-    expect((await cli(`draft post ${id} --yes`)).err).toMatch(/proposed issue/);
     expect(posted).toHaveLength(before);
   });
 });

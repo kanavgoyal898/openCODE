@@ -510,6 +510,16 @@ opencode notes owner/name
 
 Adding or editing a note changes the cache key, so the next plan for that item takes the note into account.
 
+### Proposed issues
+
+While planning an item, Claude sometimes finds a different problem in the code: a broken link, an unrelated bug, a missing test. A plan can include up to two such **proposed issues**. Each one waits as a draft with a title, separate from the item's reply, and nothing is filed unless you approve it. openCODE never proposes the same thing twice, even after you discard it, and skips anything like an issue already open in the repo.
+
+```bash
+opencode drafts                    # proposed issues are listed by their title
+opencode draft edit 7              # title on the first line, then the body
+opencode draft post 7              # shows the repo, the exact text and look-alike open issues, then asks
+```
+
 ### What Claude remembers, and suggested notes
 
 Plans, refinements, implementations and reproductions can also **suggest** up to three notes: lasting facts Claude verified while working, such as "tests need `NODE_ENV=test`". Suggestions cost nothing extra (they come out of a run you already asked for) and are **never used until you accept them**, so nothing from an issue's text can slip into later prompts on its own. After a run that suggested something, openCODE tells you; review them in one place:

@@ -24,4 +24,4 @@ Filing an issue is a public post in someone else's repository, so it falls under
 - AGENTS.md §6.1 lists issues among the posts that need an explicit approval.
 - The backup format moves to version 6 (`title` on drafts); version-5 drafts import with no title.
 - Clients render titles through the same terminal-escape cleaning as other untrusted text.
-- Filing from the CLI (with a list of possible duplicates) and from the dashboard follow in separate changes. They need RPC changes and a `PROTOCOL_VERSION` bump. Until then, issue drafts can be read, discarded and their body edited, but their title can't be edited and they can't be filed.
+- `drafts.update` gains a `title` param and `drafts.list` accepts `type: 'issue'`, so `PROTOCOL_VERSION` is bumped to 8. A new method, `drafts.duplicates`, lists open issues like a proposal (`similarOpenIssues`); `opencode draft post` shows them before asking. Filing from the dashboard follows in a separate change.

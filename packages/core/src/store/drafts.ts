@@ -8,6 +8,8 @@ import { recordEvent } from './events.js';
 import { getAnalysis } from './analyses.js';
 import { getItem } from './items.js';
 
+export { DRAFT_TYPES };
+
 export type Draft = typeof drafts.$inferSelect;
 
 const Title = z.string().trim().min(1).max(256);

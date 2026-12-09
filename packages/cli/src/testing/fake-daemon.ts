@@ -52,6 +52,14 @@ const request: RequestFn = async (route, params) => {
     posted.push(params);
     return { status: 201, headers: {}, data: { number: 5, html_url: 'https://github.com/octo/repo/pull/5' } };
   }
+  if (route === 'POST /repos/{owner}/{repo}/issues') {
+    posted.push(params);
+    return {
+      status: 201,
+      headers: {},
+      data: { number: 42, html_url: 'https://github.com/octo/repo/issues/42' },
+    };
+  }
   if (route.startsWith('POST ')) {
     posted.push(params);
     return {
