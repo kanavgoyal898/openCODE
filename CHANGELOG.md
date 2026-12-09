@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.3.0](https://github.com/kanavgoyal898/openCODE/compare/v3.2.0...v3.3.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** file proposed issues from the CLI ([#75](https://github.com/kanavgoyal898/openCODE/issues/75)) ([3483906](https://github.com/kanavgoyal898/openCODE/commit/348390645a2860313033bdb9b9a210ee668bbad3))
+* **cli:** file proposed issues from the dashboard ([#76](https://github.com/kanavgoyal898/openCODE/issues/76)) ([4f1c5e3](https://github.com/kanavgoyal898/openCODE/commit/4f1c5e3c9fa01d33a8b1543743518b906bc298dd))
+* **core:** let plans propose new issues as drafts ([#73](https://github.com/kanavgoyal898/openCODE/issues/73)) ([0da7f7d](https://github.com/kanavgoyal898/openCODE/commit/0da7f7da189aff5f5057902c62dc33b271be92ee))
+
 ## [3.2.0](https://github.com/kanavgoyal898/openCODE/compare/v3.1.0...v3.2.0) (2026-12-09)
 
 
