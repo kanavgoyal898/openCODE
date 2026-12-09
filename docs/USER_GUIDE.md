@@ -72,7 +72,7 @@ New items are announced in the dashboard (a message, and the terminal bell) when
 | Reviewing an implementation             | Automatic after implementing; **w** to repeat  | Yes, read-only                    |
 | Running the repo's tests and lint again | **T**, `opencode check <item>`                 | No (free)                         |
 | Posting a comment or review             | **a** then **y**, `opencode draft post <item>` | No, but it goes to GitHub         |
-| Filing a proposed issue                 | `opencode draft post <id>`                     | No, but it goes to GitHub         |
+| Filing a proposed issue                 | **I** then **y**, `opencode draft post <id>`   | No, but it goes to GitHub         |
 | Pushing a branch and opening a PR       | **o** then **y**, `opencode pr <item>`         | No, but it goes to GitHub         |
 
 **Want more done automatically?** One setting controls it, `analysis.auto`:
@@ -231,7 +231,7 @@ Each analysis is stored with a fingerprint of everything that went into it: the 
 
 A **draft** is text waiting for your approval: a reply comment on an issue, a review on a pull request, or the description of a pull request openCODE will open. Drafts only exist on your machine. You can edit them (your text is what gets posted), discard them, or post them. Each has a number, shown by `opencode drafts`.
 
-A plan can also include up to two **proposed issues**: other problems Claude found in the code while working on the item, such as a broken link or an unrelated bug. Each one is a draft of its own, with a title, and is never the item's reply. openCODE doesn't propose the same thing twice, even after you discard it, and skips anything like an issue already open in the repo. Like every draft, nothing is filed unless you approve it. You can read one (`opencode draft show <id>`), edit its title and text together (`opencode draft edit <id>`: the title is the first line), discard it, or file it (`opencode draft post <id>`). Before filing, openCODE shows the repo, the exact title and body, and any open issue openCODE has fetched with a similar title, so you can check it isn't a duplicate. It doesn't search GitHub, so in a repo with many open issues, search there too. Filing from the dashboard is coming next.
+A plan can also include up to two **proposed issues**: other problems Claude found in the code while working on the item, such as a broken link or an unrelated bug. Each one is a draft of its own, with a title, and is never the item's reply. openCODE doesn't propose the same thing twice, even after you discard it, and skips anything like an issue already open in the repo. Like every draft, nothing is filed unless you approve it. You can read one (`opencode draft show <id>`), edit its title and text together (`opencode draft edit <id>`: the title is the first line), discard it, or file it (`opencode draft post <id>`). Before filing, openCODE shows the repo, the exact title and body, and any open issue openCODE has fetched with a similar title, so you can check it isn't a duplicate. It doesn't search GitHub, so in a repo with many open issues, search there too. In the dashboard, press **I** on the item: it shows the oldest proposal with the same details, and **y** files it, **e** edits it, **x** discards it.
 
 ### The repo profile
 
@@ -282,39 +282,40 @@ At 120 columns or wider all three panes show; narrower terminals show one at a t
 
 Press **?** at any time for this list.
 
-| Keys          | Action                                                                                    |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `↑ ↓` `j k`   | Move; scroll the detail pane                                                              |
-| `← →` `h l`   | Switch pane (repos, items, detail)                                                        |
-| `tab` `1` `2` | Issues / Pull requests                                                                    |
-| `enter`       | Open an item; expand Backlog or Done                                                      |
-| `esc`         | Back; clear the filter                                                                    |
-| `/`           | Filter the list (see below)                                                               |
-| `t`           | Triage with the cheap model                                                               |
-| `p` `P`       | Plan; plan with the deep model                                                            |
-| `r`           | Refine the plan with your instructions                                                    |
-| `e`           | Edit the draft in `$EDITOR`                                                               |
-| `a`           | Review and post the draft (shows the exact text, posts on **y**)                          |
-| `d`           | Discard the draft                                                                         |
-| `b`           | Reproduce the bug (asks first; **F** in the dialog runs it again even if nothing changed) |
-| `i`           | Implement the plan in a local worktree (asks first)                                       |
-| `v`           | View the implementation's diff                                                            |
-| `T`           | Run the repo's tests and lint again (free)                                                |
-| `w`           | Review the changes with a read-only run (free if already reviewed)                        |
-| `o`           | Push and open the pull request (asks first)                                               |
-| `C`           | Show all comments, or fewer                                                               |
-| `g`           | Open on GitHub                                                                            |
-| `s` `x` `D`   | Star; ignore; mark done                                                                   |
-| `U`           | Mark the item unseen (or seen again)                                                      |
-| `Z`           | Undo the latest refinement (asks first, showing what becomes current)                     |
-| `Y`           | Revert your latest edit of the plan (asks first, showing the text that comes back)        |
-| `n`           | Watch a repo                                                                              |
-| `R`           | Remove the selected repo and its data (asks first)                                        |
-| `space`       | Pause or resume polling the repo                                                          |
-| `u`           | Poll the repo now                                                                         |
-| `m`           | Memory: the repo's profile, notes and suggested notes                                     |
-| `c`           | Spend, budget and Claude plan usage                                                       |
-| `q`           | Quit (the daemon keeps running)                                                           |
+| Keys          | Action                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `↑ ↓` `j k`   | Move; scroll the detail pane                                                                                                                     |
+| `← →` `h l`   | Switch pane (repos, items, detail)                                                                                                               |
+| `tab` `1` `2` | Issues / Pull requests                                                                                                                           |
+| `enter`       | Open an item; expand Backlog or Done                                                                                                             |
+| `esc`         | Back; clear the filter                                                                                                                           |
+| `/`           | Filter the list (see below)                                                                                                                      |
+| `t`           | Triage with the cheap model                                                                                                                      |
+| `p` `P`       | Plan; plan with the deep model                                                                                                                   |
+| `r`           | Refine the plan with your instructions                                                                                                           |
+| `e`           | Edit the draft in `$EDITOR`                                                                                                                      |
+| `a`           | Review and post the draft (shows the exact text, posts on **y**)                                                                                 |
+| `d`           | Discard the draft                                                                                                                                |
+| `I`           | File a proposed issue in the repo (shows the exact title and body and look-alike open issues; **y** files it, **e** edits it, **x** discards it) |
+| `b`           | Reproduce the bug (asks first; **F** in the dialog runs it again even if nothing changed)                                                        |
+| `i`           | Implement the plan in a local worktree (asks first)                                                                                              |
+| `v`           | View the implementation's diff                                                                                                                   |
+| `T`           | Run the repo's tests and lint again (free)                                                                                                       |
+| `w`           | Review the changes with a read-only run (free if already reviewed)                                                                               |
+| `o`           | Push and open the pull request (asks first)                                                                                                      |
+| `C`           | Show all comments, or fewer                                                                                                                      |
+| `g`           | Open on GitHub                                                                                                                                   |
+| `s` `x` `D`   | Star; ignore; mark done                                                                                                                          |
+| `U`           | Mark the item unseen (or seen again)                                                                                                             |
+| `Z`           | Undo the latest refinement (asks first, showing what becomes current)                                                                            |
+| `Y`           | Revert your latest edit of the plan (asks first, showing the text that comes back)                                                               |
+| `n`           | Watch a repo                                                                                                                                     |
+| `R`           | Remove the selected repo and its data (asks first)                                                                                               |
+| `space`       | Pause or resume polling the repo                                                                                                                 |
+| `u`           | Poll the repo now                                                                                                                                |
+| `m`           | Memory: the repo's profile, notes and suggested notes                                                                                            |
+| `c`           | Spend, budget and Claude plan usage                                                                                                              |
+| `q`           | Quit (the daemon keeps running)                                                                                                                  |
 
 ### Filtering the list
 

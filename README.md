@@ -388,6 +388,7 @@ flowchart TB
 | `p` `P`       | plan; plan with the deep model                                                                               |
 | `r`           | refine the plan with your instructions                                                                       |
 | `e` `a` `d`   | edit, review and post, or discard the draft                                                                  |
+| `I`           | file a proposed issue in the repo (asks first, showing the exact text; `e` edits it, `x` discards it)        |
 | `b`           | reproduce the bug before fixing it (asks first; `F` in the dialog runs Claude again even if nothing changed) |
 | `i` `v` `o`   | implement in a local worktree, view the diff, open the PR                                                    |
 | `T`           | run the repo's tests and lint again (no Claude, free)                                                        |
@@ -519,6 +520,8 @@ opencode drafts                    # proposed issues are listed by their title
 opencode draft edit 7              # title on the first line, then the body
 opencode draft post 7              # shows the repo, the exact text and look-alike open issues, then asks
 ```
+
+In the dashboard, press **I** on the item to review its proposals one at a time.
 
 ### What Claude remembers, and suggested notes
 

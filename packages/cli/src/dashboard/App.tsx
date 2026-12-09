@@ -1,7 +1,15 @@
-import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars } from '@opencode/core/rpc';
+import {
+  checksHash,
+  draftBodyHash,
+  draftText,
+  RpcError,
+  RpcErrorCode,
+  showDeceptiveChars,
+} from '@opencode/core/rpc';
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
+import { issueEditText, parseIssueEdit } from '../issue-draft.js';
 import { limitLines, limitsCompact, revertMessage, spendOf, usd, type WireClaudeLimits } from '../format.js';
 import {
   loadActive,
@@ -16,12 +24,14 @@ import {
   type Detail,
   type Overview,
   type ThreadView,
+  type WireDraft,
 } from './data.js';
 import {
   detailLines,
   line1,
   postableDraft,
   prDraft,
+  proposedIssues,
   reproductionOf,
   reproductionVerdictText,
   workable,
@@ -112,6 +122,7 @@ export const HELP: [string, string][] = [
   ['e', 'edit the draft in $EDITOR'],
   ['a', 'review and post the draft (asks first)'],
   ['d', 'discard the draft'],
+  ['I', 'file a proposed issue in the repo (asks first; e edits it, x discards it)'],
   ['b', 'reproduce the bug: Claude writes and runs a failing test (asks first)'],
   ['i', 'implement the plan in a local worktree (asks first)'],
   ['v', 'view the implementation diff'],
@@ -622,6 +633,36 @@ export function Dashboard(props: DashboardProps) {
             throw err;
           }
         });
+      case 'fileIssue':
+        return act(`Filing an issue in ${c.repo}`, async (conn) => {
+          try {
+            // The hash pins the title and body shown in the dialog: if either changed, nothing is filed.
+            const r = await conn.call<{ url: string }>('drafts.post', {
+              id: c.draftId,
+              bodyHash: draftBodyHash(draftText({ type: 'issue', title: c.title, body: c.body })),
+              force: false,
+            });
+            return `Filed in ${c.repo}: ${r.url}`;
+          } catch (err) {
+            if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
+              dispatch({
+                type: 'mode',
+                mode: {
+                  type: 'view',
+                  title: 'An earlier attempt to file this issue may have worked',
+                  lines: [
+                    err.message,
+                    '',
+                    `Check the issues of ${c.repo} on GitHub. If it is not there, run`,
+                    `  opencode draft post ${c.draftId} --force`,
+                  ],
+                },
+              });
+              return;
+            }
+            throw err;
+          }
+        });
       case 'discardDraft':
         return act('Discarding the draft', async (conn) => {
           await conn.call('drafts.discard', { id: c.draftId });
@@ -900,6 +941,35 @@ export function Dashboard(props: DashboardProps) {
     });
   };
 
+  /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
+  const editProposal = async (c: Extract<Confirm, { type: 'fileIssue' }>) => {
+    dispatch({ type: 'mode', mode: { type: 'normal' } });
+    const before = issueEditText(c.title, c.body);
+    let text = before;
+    try {
+      await suspendTerminal(async () => {
+        text = await props.edit(before, `issue-${c.draftId}.md`);
+      });
+    } catch (err) {
+      return toast(describeError(err), 'error');
+    }
+    if (text === before) return toast('No changes.');
+    const next = parseIssueEdit(text);
+    if (!next.title || !next.body)
+      return toast('A proposed issue needs a title (the first line) and a body; nothing saved.', 'error');
+    await act('Saving the proposed issue', async (conn) => {
+      await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
+      // Look-alikes again: they depend on the title, which may have changed.
+      const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
+        id: c.draftId,
+      });
+      const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
+      // Back to the dialog with the saved text: that is what y files.
+      dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
+      return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
+    });
+  };
+
   const editDraft = async () => {
     const d = needDetail();
     if (!d) return;
@@ -1091,6 +1161,39 @@ export function Dashboard(props: DashboardProps) {
             force: false,
           },
         },
+      });
+    }
+    if (input === 'I') {
+      const d = needDetail();
+      if (!d) return;
+      if (!proposedIssues(d).length) return toast('No proposed issues for this item.');
+      const repo = `${d.repo.owner}/${d.repo.name}`;
+      return void act('Checking for similar open issues', async (c) => {
+        // Ask the daemon, not the cached detail: one may have just been filed or discarded.
+        const open = (
+          await c.call<WireDraft[]>('drafts.list', { itemId: d.item.id, type: 'issue', status: 'draft' })
+        ).sort((a, b) => a.id - b.id);
+        const first = open[0];
+        if (!first) return 'No proposed issues left for this item.';
+        // Look-alike open issues (local, free), so the dialog can show them.
+        const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', { id: first.id });
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'fileIssue',
+              draftId: first.id,
+              ref: itemRef(d.item),
+              repo,
+              title: first.title ?? '',
+              body: first.body,
+              duplicates: dups.map((i) => `#${i.number} ${line1(i.title)}`),
+              index: 1,
+              count: open.length,
+            },
+          },
+        });
       });
     }
     if (input === 'd') {
@@ -1337,6 +1440,16 @@ export function Dashboard(props: DashboardProps) {
       if (input === 'D' && seenAll && m.confirm.type === 'openPr') return void runConfirm(m.confirm, 'draft');
       if (input === 'F' && seenAll && m.confirm.type === 'reproduce' && m.confirm.again)
         return void runConfirm(m.confirm, 'force');
+      if (m.confirm.type === 'fileIssue') {
+        if (input === 'e') return void editProposal(m.confirm);
+        if (input === 'x') {
+          const c = m.confirm;
+          return dispatch({
+            type: 'mode',
+            mode: { type: 'confirm', confirm: { type: 'discardDraft', draftId: c.draftId, ref: c.ref } },
+          });
+        }
+      }
       if (input === 'n' || key.escape || input === 'q')
         return dispatch({ type: 'mode', mode: 'back' in m.confirm ? m.confirm.back : { type: 'normal' } });
       return;
@@ -1678,6 +1791,28 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         // The full text, with control characters made visible: approve exactly what is posted.
         lines: showDeceptiveChars(c.body).split('\n'),
         keys: 'y  post it      n  cancel',
+      };
+    case 'fileIssue':
+      return {
+        title: `File this as a new issue in ${c.repo} on GitHub?`,
+        // Exactly what is filed: the title on one line and the body, control characters visible.
+        lines: [
+          `Proposed issue ${c.index} of ${c.count}, found while working on ${c.ref}. Draft #${c.draftId}.`,
+          '',
+          `Title: ${showDeceptiveChars(c.title)}`,
+          '',
+          ...showDeceptiveChars(c.body).split('\n'),
+          '',
+          ...(c.duplicates.length
+            ? [
+                'Possible duplicates, open issues openCODE has fetched with a similar title:',
+                ...c.duplicates.map((x) => `  ${x}`),
+              ]
+            : [
+                `No open issue openCODE has fetched from ${c.repo} has a similar title (GitHub was not searched).`,
+              ]),
+        ],
+        keys: 'y  file it      e  edit      x  discard      n  cancel',
       };
     case 'discardDraft':
       return {
