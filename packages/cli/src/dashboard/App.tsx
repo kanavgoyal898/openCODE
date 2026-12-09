@@ -122,9 +122,15 @@ export function Dashboard(props: DashboardProps) {
   const dispatch = useCallback((a: Action) => {
     const next = reducer(latest.current, a);
     if (next === latest.current) return;
+    // A confirmation is answered only with keys pressed once it is on screen: anything typed
+    // ahead (a "y" right after "a", a paste) is dropped, never replayed into the dialog.
+    if (next.mode.type === 'confirm' && latest.current.mode.type !== 'confirm') typeAhead.current = [];
     latest.current = next;
     setUi(next);
   }, []);
+  /** False from handling a key until the render after it: keys can change more than `ui`. */
+  const rendered = useRef(true);
+  const [, forceRender] = useState(0);
   const [conn, setConn] = useState<Conn | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
   const [connError, setConnError] = useState<string | null>(null);
@@ -1409,17 +1415,25 @@ export function Dashboard(props: DashboardProps) {
 
   // A key that arrives before the screen shows the last action (typing or pasting fast, or a
   // slow machine) waits and is handled after the next render, against what is on screen.
+  // One key per render, so each sees the screen the one before it produced.
+  const handleKey = (input: string, key: Key) => {
+    rendered.current = false;
+    onKey(input, key);
+    forceRender((n) => n + 1);
+  };
   useInput((input, key) => {
-    if (ui !== latest.current || typeAhead.current.length) {
+    if (latest.current.mode.type === 'confirm' && ui.mode.type !== 'confirm') return; // not shown yet
+    if (!rendered.current || ui !== latest.current || typeAhead.current.length) {
       typeAhead.current.push([input, key]);
       return;
     }
-    onKey(input, key);
+    handleKey(input, key);
   });
   useEffect(() => {
-    while (typeAhead.current.length && ui === latest.current) {
+    rendered.current = true;
+    if (typeAhead.current.length && ui === latest.current) {
       const [input, key] = typeAhead.current.shift()!;
-      onKey(input, key);
+      handleKey(input, key);
     }
   });
 

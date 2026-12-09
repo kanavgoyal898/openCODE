@@ -699,6 +699,22 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     // Each letter also builds on the one before (backspace included), not on a stale value.
     ui.burst('/', ...'label:bugs', KEY.backspace, KEY.enter);
     await ui.waitFor(/filter: label:bug[\s\S]*Crash on/);
+    await ui.press(KEY.esc);
+
+    // Safety: a "y" typed ahead never answers a confirmation that wasn't on screen yet.
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    posted.length = 0;
+    ui.burst('a', 'y');
+    await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(posted).toHaveLength(0);
+    expect(ui.screen()).toContain('Post this comment publicly'); // still asking
+    await ui.press('y');
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
     ui.app.unmount();
   });
 
