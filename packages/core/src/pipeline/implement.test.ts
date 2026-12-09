@@ -64,6 +64,7 @@ const report: ImplementOutput = {
   followUps: [],
   prTitle: 'fix: guard null config',
   prBody: 'Fixes #7',
+  suggestedNotes: [{ scope: 'repo', body: 'config may be null in run()', why: 'read src.js' }],
 };
 
 beforeEach(() => {
@@ -149,6 +150,11 @@ describe('implementItem', () => {
     expect(getItem(h.db, item.id).status).toBe('implementing');
     expect(r.prDraft).toMatchObject({ type: 'pr', body: 'fix: guard null config\n\nFixes #7' });
     expect(r.analysis.outputMd).toContain('# Implementation: fix: guard null config');
+    // What the run was given, and its suggestion, waiting for the user (ADR 0009).
+    expect(r.output.memory).toEqual({ profileRevision: null, noteIds: [] });
+    expect(r.suggestions.map((n) => [n.body, n.status, n.analysisId])).toEqual([
+      ['config may be null in run()', 'suggested', r.analysis.id],
+    ]);
   });
 
   it('runs the repo checks itself in the worktree, without credentials, and records real exit codes', async () => {

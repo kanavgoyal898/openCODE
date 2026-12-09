@@ -17,7 +17,7 @@ import { ClaudeRunError, implementRunEnv, runClaude } from '../claude/runner.js'
 import { findCachedAnalysis, latestAnalysisOf, saveAnalysis, type Analysis } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { getItem, type Item } from '../store/items.js';
-import { listNotes } from '../store/notes.js';
+import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
@@ -38,6 +38,8 @@ export interface ReproduceResult {
   /** True when the same plan was already reproduced against the same code (no Claude call). */
   cached: boolean;
   costUsd: number;
+  /** Notes Claude suggested in this run, waiting for the user (none from the cache). */
+  suggestions?: Note[];
 }
 
 const worktreeLabel = (item: Pick<Item, 'kind' | 'number'>) => `repro-${item.kind}-${item.number}`;
@@ -81,7 +83,9 @@ export async function reproduceItem(
   const baseSha = await mirror.resolve(await mirror.freshen());
   const model = modelFor(repo, deps.config, opts.tier ?? 'plan');
   const profile = getProfile(db, repo.id);
-  const notes = listNotes(db, { repoId: repo.id, itemId: item.id }).map((n) => n.body);
+  const activeNotes = listNotes(db, { repoId: repo.id, itemId: item.id });
+  const notes = activeNotes.map((n) => n.body);
+  const memory = { profileRevision: profile?.revision ?? null, noteIds: activeNotes.map((n) => n.id) };
   const testCommand =
     resolveCheckCommands(repo.settings, profile?.commands).find((c) => c.kind === 'test')?.command ?? null;
   const inputHash = sha256(
@@ -189,7 +193,7 @@ export async function reproduceItem(
       verdict = reproductionVerdict(output, r);
     }
 
-    const record: ReproduceRecord = { ...output, verdict, baseSha, run, diff };
+    const record: ReproduceRecord = { ...output, verdict, baseSha, run, diff, memory };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
       stage: 'reproduce',
@@ -202,7 +206,12 @@ export async function reproduceItem(
       inputTokens: result.usage.inputTokens,
       outputTokens: result.usage.outputTokens,
     });
-    return { analysis, record, cached: false, costUsd: result.costUsd };
+    const suggestions = keepSuggestions(
+      db,
+      { repoId: repo.id, itemId: item.id, analysisId: analysis.id },
+      output,
+    );
+    return { analysis, record, cached: false, costUsd: result.costUsd, suggestions };
   } finally {
     reservation.release();
     rmSync(ghConfig, { recursive: true, force: true });

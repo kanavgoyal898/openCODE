@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import {
+  memoryUsed,
   planReproductionId,
   ReproduceRecordSchema,
   TriageOutputSchema,
@@ -12,6 +13,7 @@ import {
   type CheckResult,
   type Draft,
   type Item,
+  type MemoryNote,
   type Note,
   type Repo,
   type RepoProfile,
@@ -57,6 +59,7 @@ type WItem = Wire<Item>;
 type WAnalysis = Wire<Analysis>;
 type WDraft = Wire<Draft>;
 type WNote = Wire<Note>;
+type WMemoryNote = Wire<MemoryNote>;
 
 export interface CliOptions {
   version: string;
@@ -223,6 +226,55 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
    */
   const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
   const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+
+  /** `opencode memory`: the profile, then suggestions to review, then the notes in use. */
+  const memoryReport = (
+    repo: WRepo,
+    profile: Wire<RepoProfile> | null,
+    notes: readonly WMemoryNote[],
+    o: { all: boolean },
+  ): string[] => {
+    const where = (n: WMemoryNote) => (n.itemNumber === null ? '' : `#${n.itemNumber}`);
+    const lines = [s.bold(`Memory for ${repo.owner}/${repo.name}`), ''];
+    lines.push(
+      profile
+        ? `Profile   rev ${profile.revision} at ${profile.commitSha.slice(0, 12)}${profile.userEdited ? ' · edited by you' : ''} · ${Math.ceil(profile.profileMd.length / 1000)}k chars  ${s.dim(`opencode profile show|edit ${repo.owner}/${repo.name}`)}`
+        : `Profile   ${s.dim('none yet (built on the first plan, or `opencode profile rebuild`)')}`,
+    );
+    const suggested = notes.filter((n) => n.status === 'suggested');
+    const active = notes.filter((n) => n.status === 'active');
+    const dismissed = notes.filter((n) => n.status === 'dismissed');
+    lines.push(
+      '',
+      s.bold(`Suggested by Claude (${suggested.length})`) + s.dim('  not used until you accept them'),
+    );
+    if (!suggested.length) lines.push(s.dim('  none'));
+    for (const n of suggested) {
+      const from = n.fromStage
+        ? `from the ${n.fromStage} of ${n.itemNumber === null ? 'an item' : `#${n.itemNumber}`}`
+        : '';
+      lines.push(
+        `  #${n.id}  ${n.itemId ? `item ${where(n)}` : 'repo'}  ${line1(n.body)}`,
+        s.dim(`        ${from}`),
+      );
+    }
+    if (suggested.length)
+      lines.push(s.dim('  opencode note accept <id> [--edit] · opencode note dismiss <id>'));
+    lines.push(
+      '',
+      s.bold(`Notes in use (${active.length})`) + s.dim('  added to every prompt for their repo or item'),
+    );
+    if (!active.length) lines.push(s.dim('  none · opencode note add <repo|item> <text>'));
+    for (const n of active)
+      lines.push(
+        `  #${n.id}  ${n.itemId ? `item ${where(n)}` : 'repo'}  ${line1(n.body)}${n.source === 'claude' ? s.dim('  (suggested by Claude)') : ''}`,
+      );
+    if (dismissed.length) {
+      lines.push('', s.dim(`Dismissed: ${dismissed.length}${o.all ? '' : ' (--all lists them)'}`));
+      if (o.all) for (const n of dismissed) lines.push(s.dim(`  #${n.id}  ${line1(n.body)}`));
+    }
+    return lines;
+  };
   /** `lint passed · test failed`, coloured; from the checks openCODE ran itself. */
   const checksSummary = (checks: readonly CheckResult[]) =>
     checks
@@ -319,7 +371,14 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     );
   /** The `opencode show` card: header, triage, plan, implementation, drafts, notes, next steps. */
   const showCard = (
-    d: { item: WItem; repo: WRepo; analyses: WAnalysis[]; drafts: WDraft[]; notes: WNote[] },
+    d: {
+      item: WItem;
+      repo: WRepo;
+      analyses: WAnalysis[];
+      drafts: WDraft[];
+      notes: WNote[];
+      suggestedNotes?: number;
+    },
     impl: ImplementationView | null,
     ref: string,
   ): string => {
@@ -420,6 +479,20 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       section('Notes');
       for (const n of d.notes) lines.push(`  ${s.cyan(`#${n.id}`)} ${line1(n.body)}`);
     }
+    // What the latest plan was given from the repo's memory, and suggestions waiting for review.
+    const used = memoryUsed(plan?.output);
+    const repoRef = `${d.repo.owner}/${d.repo.name}`;
+    if (used || d.suggestedNotes) {
+      section('Memory');
+      if (used)
+        lines.push(
+          `  Plan used: ${used.profileRevision === null ? 'no profile' : `profile rev ${used.profileRevision}`}, ${used.noteIds.length ? `notes ${used.noteIds.map((i) => `#${i}`).join(' ')}` : 'no notes'}`,
+        );
+      if (d.suggestedNotes)
+        lines.push(
+          `  ${s.yellow(`${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'}`)} to review: opencode memory ${repoRef}`,
+        );
+    }
 
     const next: string[] = [];
     if (!plan) next.push(`opencode plan ${ref}`);
@@ -465,7 +538,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     if (!(await io.confirm(question))) throw new UsageError('Cancelled.');
   };
   const showPlanResult = async (
-    res: { analysis: WAnalysis; cached: boolean; costUsd: number; drafts?: WDraft[] },
+    res: {
+      analysis: WAnalysis;
+      cached: boolean;
+      costUsd: number;
+      drafts?: WDraft[];
+      suggestions?: unknown[];
+    },
     item: { id: number; ref: string },
   ) => {
     out(res.analysis.outputMd ?? JSON.stringify(res.analysis.output, null, 2));
@@ -477,6 +556,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           : `Claude cost: ${usd(res.costUsd)}`,
       ),
     );
+    suggestedHint(res, item.ref);
     if (!res.drafts?.length) return;
     // Same rule as `draftByArg`: the item ref works when it has exactly one open reply.
     const replies = (await rpc<WDraft[]>('drafts.list', { itemId: item.id, status: 'draft' })).filter(
@@ -488,6 +568,16 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     }
   };
   const running = (what: string) => io.err(s.dim(`${what}… (this can take a few minutes)`));
+  /** After a run: Claude's new suggested notes, which wait for the user (ADR 0009). */
+  const suggestedHint = (res: { suggestions?: unknown[] }, ref: string) => {
+    const n = res.suggestions?.length ?? 0;
+    if (n)
+      out(
+        s.yellow(
+          `Claude suggested ${n} note${n === 1 ? '' : 's'} to remember; review with \`opencode memory ${ref.split('#')[0]}\`.`,
+        ),
+      );
+  };
 
   // ------------------------------------------------------------ program
 
@@ -1102,10 +1192,13 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'reproduce',
       );
       running(o.deep ? 'Reproducing with the deep model' : 'Reproducing');
-      const res = await rpc<{ analysis: WAnalysis; record: unknown; cached: boolean; costUsd: number }>(
-        'reproduce.run',
-        { itemId: item.id, tier: o.deep ? 'deep' : 'plan', force: o.force ?? false },
-      );
+      const res = await rpc<{
+        analysis: WAnalysis;
+        record: unknown;
+        cached: boolean;
+        costUsd: number;
+        suggestions?: unknown[];
+      }>('reproduce.run', { itemId: item.id, tier: o.deep ? 'deep' : 'plan', force: o.force ?? false });
       const repro = reproOf(res.record);
       if (!repro) throw new UsageError('The daemon returned a reproduction this version cannot read.');
       out(verdictText(repro));
@@ -1118,6 +1211,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
             : `Claude cost: ${usd(res.costUsd)}`,
         ),
       );
+      suggestedHint(res, ref);
     });
   program
     .command('implement <item>')
@@ -1158,6 +1252,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         diffStat: string;
         costUsd: number;
         prDraft: WDraft | null;
+        suggestions?: unknown[];
       }>('implement.run', {
         itemId: item.id,
         tier: o.deep ? 'deep' : 'plan',
@@ -1173,6 +1268,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
               (res.prDraft ? ` PR description: draft #${res.prDraft.id}.` : '')
           : 'Claude made no changes.',
       );
+      suggestedHint(res, ref);
     });
   program
     .command('pr <item>')
@@ -1410,7 +1506,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         ...(item ? { itemId: item.id } : {}),
       });
       if (!list.length) return out(s.dim('No notes.'));
-      out(table(list.map((n) => [`#${n.id}`, n.itemId ? 'item' : 'repo', n.body])));
+      out(table(list.map((n) => [`#${n.id}`, n.itemId ? 'item' : 'repo', line1(n.body)])));
     });
   const note = program.command('note').description('add, edit or remove a note');
   note.command('add <ref> <text...>').action(async (ref: string, text: string[]) => {
@@ -1436,6 +1532,53 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .action(async (id: number) => {
       await rpc('notes.delete', { id });
       out('Deleted.');
+    });
+  note
+    .command('accept')
+    .description("accept Claude's suggested note: from now on it goes into prompts")
+    .argument('<id>', 'note id', int)
+    .option('--edit', 'edit the text in $EDITOR first')
+    .action(async (id: number, o: { edit?: boolean }) => {
+      let body: string | undefined;
+      if (o.edit) {
+        const n = await findNote(id);
+        body = (await io.edit(`${n.body}\n`, `note-${id}.md`)).trim();
+        if (!body) throw new UsageError('Empty note; nothing accepted.');
+      }
+      await rpc('notes.accept', { id, ...(body !== undefined ? { body } : {}) });
+      out(`Accepted note #${id}; it is used from the next run.`);
+    });
+  note
+    .command('dismiss')
+    .description("dismiss Claude's suggested note (it won't be suggested again)")
+    .argument('<id>', 'note id', int)
+    .action(async (id: number) => {
+      await rpc('notes.dismiss', { id });
+      out(`Dismissed note #${id}.`);
+    });
+
+  /** A note by id, in any repo and status (for `note accept --edit`). */
+  async function findNote(id: number): Promise<WMemoryNote> {
+    for (const r of await rpc<WRepo[]>('repos.list', {})) {
+      const m = await rpc<{ notes: WMemoryNote[] }>('memory.get', { repoId: r.id });
+      const n = m.notes.find((x) => x.id === id);
+      if (n) return n;
+    }
+    throw new UsageError(`No note #${id}.`);
+  }
+
+  program
+    .command('memory <repo>')
+    .description('what Claude remembers about a repo: profile, notes, and suggestions to review')
+    .option('--all', 'also list dismissed suggestions')
+    .option('--json')
+    .action(async (ref: string, o: { all?: boolean; json?: boolean }) => {
+      const repo = await repoByRef(ref);
+      const m = await rpc<{ profile: Wire<RepoProfile> | null; notes: WMemoryNote[] }>('memory.get', {
+        repoId: repo.id,
+      });
+      if (o.json) return json(m);
+      out(memoryReport(repo, m.profile, m.notes, { all: o.all ?? false }).join('\n'));
     });
 
   // profile

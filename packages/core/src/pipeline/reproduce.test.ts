@@ -18,6 +18,7 @@ import { RepoMirror } from '../repos/mirror.js';
 import { saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { spendForItem } from '../store/events.js';
 import { updateItem, upsertItem, type Item } from '../store/items.js';
+import { addNote, addSuggestedNotes } from '../store/notes.js';
 import { createRepo, type Repo } from '../store/repos.js';
 import type { AnalysisDeps } from './analyze.js';
 import type { CommandExecutor } from './checks.js';
@@ -62,6 +63,7 @@ beforeEach(() => {
     testFiles: [{ path: 'repro.test.js', what: 'calls run(null)' }],
     observed: 'TypeError on a null config, as the plan says',
     notes: '',
+    suggestedNotes: [],
   };
   worktrees = [];
   runner = vi.fn<typeof runClaude>().mockImplementation(async (opts: ClaudeRunOptions<unknown>) => {
@@ -131,6 +133,26 @@ describe('reproduceItem', () => {
     expect(r.analysis.outputMd).toContain('# Reproduction: confirmed');
     expect(latestReproduction(deps, item.id)?.record.verdict).toBe('confirmed');
     expect(spendForItem(h.db, item.id)).toBeCloseTo(0.3);
+  });
+
+  it('records the memory it was given and keeps suggested notes for review', async () => {
+    plan();
+    const mine = addNote(h.db, { repoId: repo.id, body: 'Use node 24' });
+    const waiting = addSuggestedNotes(h.db, {
+      repoId: repo.id,
+      itemId: item.id,
+      analysisId: null,
+      suggestions: [{ scope: 'repo', body: 'NOT-YET-ACCEPTED' }],
+    })[0]!;
+    report.suggestedNotes = [{ scope: 'repo', body: 'Tests run with node --test', why: 'ran it' }];
+    const r = await reproduceItem(deps, item.id);
+    expect(runner.mock.calls[0]![0].prompt).toContain('Use node 24');
+    expect(runner.mock.calls[0]![0].prompt).not.toContain('NOT-YET-ACCEPTED');
+    expect(r.record.memory).toEqual({ profileRevision: null, noteIds: [mine.id] });
+    expect(r.suggestions?.map((n) => [n.body, n.status, n.analysisId])).toEqual([
+      ['Tests run with node --test', 'suggested', r.analysis.id],
+    ]);
+    expect(waiting.status).toBe('suggested');
   });
 
   it('confirms only a run that fails with the reported failure, not any failure', async () => {

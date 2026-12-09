@@ -13,7 +13,11 @@ import {
   deleteAnalysis,
   deleteDraft,
   deleteItem,
+  acceptNote,
   deleteNote,
+  dismissNote,
+  repoMemory,
+  NOTE_STATUSES,
   deleteProfile,
   deleteRepo,
   discardDraft,
@@ -465,6 +469,12 @@ export class DaemonService {
       }
       return row;
     };
+    // A note change refreshes its item, or its repo for a repo-wide note.
+    const noted = <T extends { itemId: number | null; repoId: number }>(row: T): T => {
+      if (row.itemId) return touched(row);
+      changed(row.repoId);
+      return row;
+    };
     const findItemById = (id: number) => {
       try {
         return getItem(db, id);
@@ -566,6 +576,8 @@ export class DaemonService {
           analyses: listAnalyses(db, id),
           drafts: listDrafts(db, { itemId: id }),
           notes: listNotes(db, { repoId: item.repoId, itemId: id }),
+          /** Claude's suggested notes for this repo still waiting for the user. */
+          suggestedNotes: listNotes(db, { repoId: item.repoId, status: 'suggested' }).length,
           /** Every Claude run for this item, failed and since-deleted ones included. */
           spentUsd: spendForItem(db, id),
         };
@@ -830,7 +842,20 @@ export class DaemonService {
       'drafts.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteDraft(db, id))),
 
       // ------------------------------------------------------------ notes
-      'notes.list': h(z.object({ repoId: Id, itemId: Id.optional() }).strict(), (q) => listNotes(db, q)),
+      'notes.list': h(
+        z
+          .object({ repoId: Id, itemId: Id.optional(), status: z.enum([...NOTE_STATUSES, 'all']).optional() })
+          .strict(),
+        (q) => listNotes(db, q),
+      ),
+      'notes.accept': h(z.object({ id: Id, body: z.string().optional() }).strict(), ({ id, body }) =>
+        noted(acceptNote(db, id, body)),
+      ),
+      'notes.dismiss': h(z.object({ id: Id }).strict(), ({ id }) => noted(dismissNote(db, id))),
+      'memory.get': h(z.object({ repoId: Id }).strict(), ({ repoId }) => ({
+        profile: getProfile(db, repoId) ?? null,
+        notes: repoMemory(db, repoId),
+      })),
       'notes.add': h(
         z.object({ repoId: Id, itemId: Id.nullable().optional(), body: z.string() }).strict(),
         (n) => touched(addNote(db, n)),

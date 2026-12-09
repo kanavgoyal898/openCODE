@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  addSuggestedNotes,
   createDraft,
   getDraft,
   normalizeIssue,
@@ -565,6 +566,48 @@ describe('handlers', () => {
       repos: 1,
       queue: { running: 0, pending: 0 },
     });
+  });
+
+  it("reviews Claude's suggested notes: accept (edited), dismiss, list by status, memory.get", async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const item = listItems(h.db).find((i) => i.repoId === repo.id)!;
+    const [a, b] = addSuggestedNotes(h.db, {
+      repoId: repo.id,
+      itemId: item.id,
+      analysisId: null,
+      suggestions: [
+        { scope: 'repo', body: 'Tests need NODE_ENV=test' },
+        { scope: 'item', body: 'Only v2 is affected' },
+      ],
+    });
+    expect(await call('notes.list', { repoId: repo.id })).toEqual([]); // nothing in use yet
+    expect(await call('notes.list', { repoId: repo.id, status: 'suggested' })).toHaveLength(2);
+    expect(((await call('items.get', { id: item.id })) as { suggestedNotes: number }).suggestedNotes).toBe(2);
+    events.length = 0;
+    expect(
+      await call('notes.accept', { id: a!.id, body: 'Tests need NODE_ENV=test (CI too)' }),
+    ).toMatchObject({
+      status: 'active',
+      body: 'Tests need NODE_ENV=test (CI too)',
+    });
+    expect(events).toContainEqual(['repo.changed', { repoId: repo.id }]); // a repo-wide note
+    await call('notes.dismiss', { id: b!.id });
+    expect(events).toContainEqual(['item.changed', { itemId: item.id, repoId: repo.id }]);
+    await expect(async () => call('notes.dismiss', { id: b!.id })).rejects.toMatchObject({
+      name: 'ConflictError',
+    });
+    await expect(async () => call('notes.list', { repoId: repo.id, status: 'nope' })).rejects.toMatchObject({
+      name: 'ZodError',
+    });
+    const memory = (await call('memory.get', { repoId: repo.id })) as {
+      profile: unknown;
+      notes: { status: string; itemNumber: number | null }[];
+    };
+    expect(memory.notes.map((n) => [n.status, n.itemNumber])).toEqual([
+      ['active', null],
+      ['dismissed', item.number],
+    ]);
   });
 
   it('validates and persists config updates (ignoring prototype keys)', async () => {

@@ -7,7 +7,7 @@ import { createDraft, listDrafts, updateDraftBody } from './drafts.js';
 import { ConflictError } from './errors.js';
 import { lastPostEvent, recordEvent, spendSince } from './events.js';
 import { listItems, upsertItem } from './items.js';
-import { addNote, listNotes } from './notes.js';
+import { addNote, addSuggestedNotes, listNotes } from './notes.js';
 import { getProfile, saveGeneratedProfile } from './profiles.js';
 import { createRepo, deleteRepo, findRepo, listRepos, updateRepo } from './repos.js';
 import { getTableColumns, getTableName, is } from 'drizzle-orm';
@@ -44,6 +44,12 @@ function seed(db: DbHandle['db'], owner = 'o', name = 'r') {
   updateDraftBody(db, d.id, 'hello, edited');
   addNote(db, { repoId: repo.id, body: 'repo note' });
   addNote(db, { repoId: repo.id, itemId: item.id, body: 'item note' });
+  addSuggestedNotes(db, {
+    repoId: repo.id,
+    itemId: item.id,
+    analysisId: a.id,
+    suggestions: [{ scope: 'repo', body: 'suggested by the plan' }],
+  });
   recordEvent(db, { type: 'claude.run', repoId: repo.id, itemId: item.id, costUsd: 0.2 });
   recordEvent(db, { type: 'claude.run', costUsd: 0.05 }); // global
   return { repo, item };
@@ -60,7 +66,9 @@ function snapshot(db: DbHandle['db']) {
     items: strip(e.items, 'repoId'),
     analyses: strip(e.analyses, 'itemId'),
     drafts: strip(e.drafts, 'itemId', 'analysisId'),
-    notes: strip(e.notes, 'repoId', 'itemId').concat(e.notes.map((n) => ({ hasItem: n.itemId !== null }))),
+    notes: strip(e.notes, 'repoId', 'itemId', 'analysisId').concat(
+      e.notes.map((n) => ({ hasItem: n.itemId !== null, hasAnalysis: n.analysisId !== null })),
+    ),
     events: strip(e.events, 'repoId', 'itemId'),
   };
 }
@@ -85,7 +93,7 @@ describe('export/import', () => {
       items: 1,
       analyses: 1,
       drafts: 1,
-      notes: 2,
+      notes: 3,
       events: 2,
     });
     expect(snapshot(dst.db)).toEqual(snapshot(src.db));
@@ -191,6 +199,48 @@ describe('export/import', () => {
     broken.items[0]!.repoId = 999;
     expect(() => importDb(dst.db, broken)).toThrow(/missing repo 999/);
     expect(listRepos(dst.db)).toEqual([]);
+  });
+
+  it('imports a version-3 file from before suggested notes: its notes are the user’s own', () => {
+    seed(src.db);
+    const file = viaJson(exportDb(src.db)) as { notes: Record<string, unknown>[] };
+    const v3 = {
+      ...file,
+      version: 3,
+      notes: file.notes
+        .filter((n) => n.status === 'active')
+        .map(({ status: _s, source: _o, analysisId: _a, ...n }) => n),
+    };
+    importDb(dst.db, v3);
+    const notes = listNotes(dst.db, { repoId: listRepos(dst.db)[0]!.id, status: 'all' });
+    expect(notes.map((n) => [n.body, n.status, n.source, n.analysisId])).toEqual([
+      ['repo note', 'active', 'user', null],
+      ['item note', 'active', 'user', null],
+    ]);
+  });
+
+  it('keeps a suggestion linked to the run that made it, and rejects a link to another repo', () => {
+    seed(src.db);
+    seed(src.db, 'x', 'y');
+    type F = ReturnType<typeof exportDb>;
+    const file = viaJson(exportDb(src.db)) as F;
+    importDb(dst.db, file);
+    const [r1] = listRepos(dst.db);
+    const s = listNotes(dst.db, { repoId: r1!.id, status: 'suggested' });
+    expect(s).toHaveLength(1);
+    expect(s[0]!.analysisId).not.toBeNull();
+    const bad = structuredClone(file);
+    const linked = bad.notes.find((n) => n.analysisId !== null)!;
+    const other = bad.analyses.find(
+      (a) => bad.items.find((i) => i.id === a.itemId)!.repoId !== linked.repoId,
+    )!;
+    linked.analysisId = other.id;
+    const fresh = openDb(':memory:');
+    try {
+      expect(() => importDb(fresh.db, bad)).toThrow(/not in its repo/);
+    } finally {
+      fresh.close();
+    }
   });
 
   it('imports a version-2 file from before reproductions', () => {

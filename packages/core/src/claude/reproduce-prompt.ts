@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { fence } from './analysis-prompts.js';
+import { fence, MemoryUsedSchema, SuggestedNotesSchema } from './analysis-prompts.js';
 import { codeSpan } from './profile-prompt.js';
 
 /** Bump when the prompt or schema below changes, so cached reproductions are not reused. */
-export const REPRODUCE_PROMPT_VERSION = 2;
+export const REPRODUCE_PROMPT_VERSION = 3;
 
 export const ReproduceOutputSchema = z.object({
   reproduced: z
@@ -28,6 +28,7 @@ export const ReproduceOutputSchema = z.object({
     .string()
     .describe('What failed and why it matches the problem in the plan, or why it could not be reproduced'),
   notes: z.string().describe('Setup you needed, assumptions, or anything a contributor should know'),
+  suggestedNotes: SuggestedNotesSchema,
 });
 export type ReproduceOutput = z.infer<typeof ReproduceOutputSchema>;
 
@@ -127,6 +128,8 @@ export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
     .nullable(),
   /** The test or script Claude wrote, as a diff against `baseSha` (cut at 30 KB). */
   diff: z.string(),
+  /** What the run was given from the repo's memory. */
+  memory: MemoryUsedSchema.nullable().default(null),
 });
 export type ReproduceRecord = z.infer<typeof ReproduceRecordSchema>;
 

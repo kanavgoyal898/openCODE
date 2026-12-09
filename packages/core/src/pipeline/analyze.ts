@@ -11,6 +11,7 @@ import {
   renderReviewMd,
   TriageOutputSchema,
   type ItemContext,
+  type MemoryUsed,
   type PlanOutput,
   type TriageOutput,
 } from '../claude/analysis-prompts.js';
@@ -36,7 +37,7 @@ import {
 import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
 import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, updateItem, type Item } from '../store/items.js';
-import { listNotes } from '../store/notes.js';
+import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
 import { applyFilters, resolveFilters } from '../github/filters.js';
@@ -90,14 +91,18 @@ interface Prepared {
   keyBase: Omit<CacheKeyInput, 'stage' | 'model' | 'extra'>;
   /** Issues only: the latest readable reproduction, for plan and refine prompts (not triage). */
   reproduction: { id: number; md: string } | null;
+  /** The profile revision and active notes the prompt includes. */
+  memory: MemoryUsed;
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
-const PLAN_PROMPT_VERSION = 2;
+const PLAN_PROMPT_VERSION = 3;
 
 /** What a plan or refinement saves besides Claude's output: the reproduction it was given. */
 export interface PlanProvenance {
   reproductionId?: number;
+  /** What the run was given from the repo's memory. */
+  memory?: MemoryUsed;
 }
 
 function latestReproductionFor(db: Db, item: Item): Prepared['reproduction'] {
@@ -143,7 +148,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   }
 
   const comments = await fetchThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
-  const notes = listNotes(deps.db, { repoId: repo.id, itemId: item.id }).map((n) => n.body);
+  const activeNotes = listNotes(deps.db, { repoId: repo.id, itemId: item.id });
+  const notes = activeNotes.map((n) => n.body);
 
   let rev = await mirror.resolve(defaultBranch);
   let label = 'analysis';
@@ -189,6 +195,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
       profile: profile ? { commitSha: profile.commitSha, revision: profile.revision } : null,
       notes,
     },
+    memory: { profileRevision: profile?.revision ?? null, noteIds: activeNotes.map((n) => n.id) },
   };
   return prepared;
 }
@@ -327,7 +334,11 @@ export async function triageItem(deps: AnalysisDeps, itemId: number): Promise<An
 
 export interface PlanResult extends AnalysisResult<PlanOutput> {
   drafts: Draft[];
+  /** Notes Claude suggested in this run, waiting for the user (none from the cache). */
+  suggestions?: Note[];
 }
+
+const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId: p.item.id, analysisId });
 
 /** Full plan of action (Sonnet by default; `tier: 'deep'` for Opus). Cached by input hash. */
 export async function planItem(
@@ -360,13 +371,15 @@ export async function planItem(
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),
-    extraOutput: p.reproduction
-      ? ({ reproductionId: p.reproduction.id } satisfies PlanProvenance)
-      : undefined,
+    extraOutput: {
+      ...(p.reproduction ? { reproductionId: p.reproduction.id } : {}),
+      memory: p.memory,
+    } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
+  const suggestions = keepSuggestions(deps.db, planAt(p, res.analysis.id), res.output);
   advanceStatus(deps, p.item, 'analyzed');
-  return { ...res, drafts: created };
+  return { ...res, drafts: created, suggestions };
 }
 
 /**
@@ -432,12 +445,16 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     resumeSessionId: base.claudeSessionId,
     render: (out) => renderPlanMd(out, meta),
     // The refined plan carries forward the reproduction it (or the plan it refines) was given.
-    extraOutput:
-      (newRepro?.id ?? baseReproId) !== undefined
-        ? ({ reproductionId: newRepro?.id ?? baseReproId } satisfies PlanProvenance)
-        : undefined,
+    extraOutput: {
+      ...((newRepro?.id ?? baseReproId) !== undefined ? { reproductionId: newRepro?.id ?? baseReproId } : {}),
+      memory: p.memory,
+    } satisfies PlanProvenance,
   });
-  return { ...res, drafts: syncDrafts(deps, p.item.id, res.analysis.id, res.output) };
+  return {
+    ...res,
+    drafts: syncDrafts(deps, p.item.id, res.analysis.id, res.output),
+    suggestions: keepSuggestions(deps.db, planAt(p, res.analysis.id), res.output),
+  };
 }
 
 export type ProcessOutcome =

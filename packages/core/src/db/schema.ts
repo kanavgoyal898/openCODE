@@ -166,7 +166,11 @@ export const drafts = sqliteTable(
   (t) => [index('drafts_item_idx').on(t.itemId)],
 );
 
-/** Free-form user notes on a repo or a specific item; injected into prompts. */
+/** `active` notes go into prompts; Claude's `suggested` ones wait for the user (ADR 0009). */
+export const NOTE_STATUSES = ['active', 'suggested', 'dismissed'] as const;
+export const NOTE_SOURCES = ['user', 'claude'] as const;
+
+/** Notes on a repo or a specific item; the active ones are injected into prompts. */
 export const notes = sqliteTable(
   'notes',
   {
@@ -176,6 +180,10 @@ export const notes = sqliteTable(
       .references(() => repos.id, { onDelete: 'cascade' }),
     itemId: integer('item_id').references(() => items.id, { onDelete: 'cascade' }),
     body: text('body').notNull(),
+    status: text('status', { enum: NOTE_STATUSES }).notNull().default('active'),
+    source: text('source', { enum: NOTE_SOURCES }).notNull().default('user'),
+    /** The run that suggested it (Claude's notes only). */
+    analysisId: integer('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
     ...timestamps,
   },
   (t) => [index('notes_repo_idx').on(t.repoId)],

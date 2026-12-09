@@ -17,6 +17,8 @@ import {
   notes,
   repoProfiles,
   repos,
+  NOTE_SOURCES,
+  NOTE_STATUSES,
 } from '../db/schema.js';
 import { ConflictError } from './errors.js';
 import { findRepo, RepoSettingsSchema } from './repos.js';
@@ -30,7 +32,7 @@ import { findRepo, RepoSettingsSchema } from './repos.js';
  * fresh ids and remaps every reference.
  */
 export const EXPORT_FORMAT = 'opencode-db';
-export const EXPORT_VERSION = 3;
+export const EXPORT_VERSION = 4;
 
 /** Rows reject unknown keys, so a misspelled column in a hand-edited backup is an error, not data loss. */
 const row = z.strictObject;
@@ -121,6 +123,9 @@ const NoteRow = row({
   repoId: id,
   itemId: id.nullable(),
   body: z.string(),
+  status: z.enum(NOTE_STATUSES),
+  source: z.enum(NOTE_SOURCES),
+  analysisId: id.nullable(),
   createdAt: date,
   updatedAt: date,
 });
@@ -214,6 +219,8 @@ export interface ImportSummary {
  * - 1 → 2: profiles gained `commands` (the check commands the profile found); older ones have none.
  * - 2 → 3: analyses may have the stage `reproduce`; older files have none, so nothing changes. The
  *   bump makes an older openCODE refuse a newer file with a clear message instead of a schema error.
+ * - 3 → 4: notes gained `status`, `source` and `analysisId` (Claude's suggestions); older notes
+ *   are the user's own, active ones.
  */
 function upgrade(data: unknown): unknown {
   const file = data as { version: number; profiles?: unknown };
@@ -224,6 +231,15 @@ function upgrade(data: unknown): unknown {
     return upgrade({ ...file, version: 2, profiles });
   }
   if (file.version === 2) return upgrade({ ...file, version: 3 });
+  if (file.version === 3) {
+    const n = (file as { notes?: unknown }).notes;
+    const notes = Array.isArray(n)
+      ? n.map((x: unknown) =>
+          x && typeof x === 'object' ? { status: 'active', source: 'user', analysisId: null, ...x } : x,
+        )
+      : n;
+    return upgrade({ ...file, version: 4, notes });
+  }
   return data;
 }
 
@@ -331,13 +347,14 @@ export function importDb(
       draftMap.set(oldId, newId);
       summary.inserted.drafts++;
     }
-    for (const { id: _id, repoId, itemId, ...row } of file.notes) {
+    for (const { id: _id, repoId, itemId, analysisId, ...row } of file.notes) {
       const newRepo = repoMap.get(repoId);
       if (newRepo === undefined) continue;
       const newItem = itemId === null ? null : (itemMap.get(itemId) ?? null);
       if (itemId !== null && newItem === null) continue;
+      const newAnalysis = analysisId === null ? null : (analysisMap.get(analysisId) ?? null);
       tx.insert(notes)
-        .values({ ...row, repoId: newRepo, itemId: newItem })
+        .values({ ...row, repoId: newRepo, itemId: newItem, analysisId: newAnalysis })
         .run();
       summary.inserted.notes++;
     }
@@ -432,6 +449,10 @@ function checkReferences(f: ExportFile): void {
   for (const n of f.notes) {
     need(repoIds.has(n.repoId), `note ${n.id} → missing repo ${n.repoId}`);
     need(n.itemId === null || itemRepo.get(n.itemId) === n.repoId, `note ${n.id} → item not in its repo`);
+    need(
+      n.analysisId === null || itemRepo.get(analysisItem.get(n.analysisId) ?? -1) === n.repoId,
+      `note ${n.id} → analysis ${n.analysisId} not in its repo`,
+    );
   }
   for (const e of f.events) {
     need(e.repoId === null || repoIds.has(e.repoId), `event ${e.id} → missing repo ${e.repoId}`);
