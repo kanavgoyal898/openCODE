@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.4.0](https://github.com/kanavgoyal898/openCODE/compare/v3.3.0...v3.4.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** give the dashboard's detail pane more room ([#80](https://github.com/kanavgoyal898/openCODE/issues/80)) ([f91e54d](https://github.com/kanavgoyal898/openCODE/commit/f91e54d46651a19d8518fe517805359edfe9a434))
+* **cli:** put what to do first in the dashboard's detail pane ([#77](https://github.com/kanavgoyal898/openCODE/issues/77)) ([0f7b0b7](https://github.com/kanavgoyal898/openCODE/commit/0f7b0b7da70925886f9b8f6ad0e99a46ea36c4f9))
+* **cli:** show only the keys that work now in the dashboard footer ([#79](https://github.com/kanavgoyal898/openCODE/issues/79)) ([34175e8](https://github.com/kanavgoyal898/openCODE/commit/34175e84c6db1061b405076ca02163c170c3661a))
+
 ## [3.3.0](https://github.com/kanavgoyal898/openCODE/compare/v3.2.0...v3.3.0) (2026-12-09)
 
 
