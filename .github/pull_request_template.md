@@ -22,6 +22,6 @@ Closes #
 
 - [ ] `npm run check` passes locally
 - [ ] Tests were added or updated for new behavior or bug fixes
-- [ ] Docs updated (README / docs/ARCHITECTURE.md / AGENTS.md / ADR) if behavior or conventions changed
+- [ ] Docs updated (README / docs/USER_GUIDE.md / docs/ARCHITECTURE.md / AGENTS.md / ADR) if behavior or conventions changed
 - [ ] No secrets, tokens, `.env` or `~/.opencode` data are included
 - [ ] Safety rules in AGENTS.md §6 still hold (draft-only, read-only analysis, budget guard)

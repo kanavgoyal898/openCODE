@@ -49,13 +49,13 @@ With the default settings, this is the complete list.
 
 **Happens on its own (free):**
 
-| What                                                                                                  | When                                         | Cost                                                                                        |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Polling GitHub for new and updated issues and PRs                                                     | Every 5 minutes per repo (`pollIntervalSec`) | Free (uses ETags, so an unchanged repo costs nothing against your GitHub rate limit either) |
-| Putting items that were already open when you added a repo into the **Backlog**                       | The first poll of a repo                     | Free                                                                                        |
-| Running the rule filters (bots, draft PRs, excluded labels, keywords) and marking matches **ignored** | Every poll                                   | Free                                                                                        |
-| Announcing **new** items                                                                              | When a poll finds them                       | Free                                                                                        |
-| Refreshing items that changed on GitHub (new comments, pushes, reopened)                              | Every poll (they are not announced)          | Free                                                                                        |
+| What                                                                                                                | When                                                                                      | Cost                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Polling GitHub for new and updated issues and PRs                                                                   | Every 5 minutes per repo (`pollIntervalSec`)                                              | Free (uses ETags, so an unchanged repo costs nothing against your GitHub rate limit either) |
+| Putting items that were already open when you added a repo into the **Backlog**                                     | The first poll of a repo                                                                  | Free                                                                                        |
+| Running the rule filters (bots, draft PRs, excluded labels, keywords) on new items, and marking matches **ignored** | Each poll that finds new items (with `analysis.auto` on, before every automatic analysis) | Free                                                                                        |
+| Announcing **new** items                                                                                            | When a poll finds them                                                                    | Free                                                                                        |
+| Refreshing items that changed on GitHub (new comments, pushes, reopened)                                            | Every poll (they are not announced)                                                       | Free                                                                                        |
 
 New items are announced in the dashboard (a message, and the terminal bell) when it is open, or by an OS notification, `openCODE · 3 new in owner/name`, when it isn't.
 
@@ -88,7 +88,7 @@ opencode repo set owner/name --auto plan                 # for one repo only
 opencode repo set owner/name --auto default              # back to the global setting
 ```
 
-Even with `analysis.auto` on, items in the Backlog are never analysed automatically, and nothing is ever posted or pushed without you.
+With `analysis.auto` on, Backlog items aren't analysed when you add the repo, but one that later **changes on GitHub** (a new comment, a push) is treated like any updated item and analysed. Nothing is ever posted or pushed without you.
 
 ## 3. Install, upgrade and uninstall
 
@@ -182,16 +182,16 @@ https://github.com/owner/name/pull/123
 
 Every item has one status. The dashboard and the CLI show them in the same colours.
 
-| Status         | Meaning                                                                 |
-| -------------- | ----------------------------------------------------------------------- |
-| `backlog`      | It was already open when you added the repo. Never analysed on its own. |
-| `new`          | Opened or updated since you added the repo.                             |
-| `triaged`      | Claude triaged it.                                                      |
-| `analyzed`     | Claude wrote a plan for it.                                             |
-| `approved`     | You approved its plan for implementation.                               |
-| `implementing` | An implementation exists in a local worktree.                           |
-| `done`         | You marked it done, or its pull request was opened.                     |
-| `ignored`      | A filter dropped it, or you ignored it.                                 |
+| Status         | Meaning                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `backlog`      | It was already open when you added the repo. Never analysed on its own.                                                                  |
+| `new`          | Opened since you added the repo. (A Backlog item that is updated stays `backlog`.)                                                       |
+| `triaged`      | Claude triaged it.                                                                                                                       |
+| `analyzed`     | Claude wrote a plan for it.                                                                                                              |
+| `approved`     | A mark you can set yourself (`opencode set <item> --status approved`) for a plan you mean to implement. Implementing doesn't require it. |
+| `implementing` | An implementation exists in a local worktree.                                                                                            |
+| `done`         | You marked it done, or its pull request was opened.                                                                                      |
+| `ignored`      | A filter dropped it, or you ignored it.                                                                                                  |
 
 Statuses move forward as work happens: `new → triaged → analyzed → implementing → done`. Discarding an implementation puts the item back to `analyzed`. You can set any status yourself: `opencode set <item> --status <status>`, **x** (ignore) or **D** (done).
 
@@ -343,7 +343,7 @@ Everything you type must match. For example, `/ is:unseen difficulty:easy` shows
 
 ### Confirmations
 
-Anything that leaves your machine, deletes something or runs code asks first, in a dialog that shows exactly what will happen: the exact text of a post (hidden characters are made visible, and for a long draft you must scroll to its end), the commands an implementation will run, the text an undo brings back. **y** goes ahead; anything else cancels. A post is pinned to the text you saw, so if the draft changes in the meantime (say, from the CLI), nothing is posted.
+Anything that leaves your machine, deletes something or runs code asks first, in a dialog that shows exactly what will happen: the exact text of a post (hidden characters are made visible, and for a long draft you must scroll to its end), the commands an implementation will run, the text an undo brings back. **y** goes ahead, and **n**, **esc** or **q** cancels; other keys do nothing (**↑ ↓**, **j k** and **space** scroll). Some dialogs have one more choice: **D** in the pull request dialog opens it as a draft PR, and **F** in the reproduction dialog runs it again even if nothing changed. A post is pinned to the text you saw, so if the draft changes in the meantime (say, from the CLI), nothing is posted.
 
 ### If the daemon stops
 
@@ -582,16 +582,16 @@ openCODE uses **your** Claude account, through Claude Code, so analyses count ag
 
 ### What keeps costs down
 
-| Mechanism           | Effect                                                                        |
-| ------------------- | ----------------------------------------------------------------------------- |
-| Analysis on request | Claude runs only when you ask (`analysis.auto off`, the default).             |
-| Backlog             | Items open when you add a repo are never analysed on their own.               |
-| Free filters        | Bots, draft PRs, excluded labels and keywords are dropped before Claude.      |
-| Model tiers         | Haiku for triage, Sonnet for plans, Opus only when you ask (**P**, `--deep`). |
-| The cache           | Asking again about an unchanged item costs $0.                                |
-| The repo profile    | Claude starts from a summary instead of exploring the code every time.        |
-| Session resume      | Refinements continue the earlier Claude session instead of starting over.     |
-| Caps                | Every run has a hard dollar cap; the day can have one too.                    |
+| Mechanism           | Effect                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Analysis on request | Claude runs only when you ask (`analysis.auto off`, the default).                                                        |
+| Backlog             | Items open when you add a repo aren't analysed until you ask (or, with `analysis.auto` on, until they change on GitHub). |
+| Free filters        | Bots, draft PRs, excluded labels and keywords are dropped before Claude.                                                 |
+| Model tiers         | Haiku for triage, Sonnet for plans, Opus only when you ask (**P**, `--deep`).                                            |
+| The cache           | Asking again about an unchanged item costs $0.                                                                           |
+| The repo profile    | Claude starts from a summary instead of exploring the code every time.                                                   |
+| Session resume      | Refinements continue the earlier Claude session instead of starting over.                                                |
+| Caps                | Every run has a hard dollar cap; the day can have one too.                                                               |
 
 ### Caps
 
@@ -704,7 +704,7 @@ You can read, change and delete everything openCODE stores from the dashboard or
 
 ## 13. Troubleshooting
 
-**Nothing is being analysed.** This is the default: Claude runs only when you ask (**t**, **p**). To have new items analysed automatically, set `analysis.auto` (see [section 2](#2-what-happens-on-its-own-and-what-waits-for-you)). Items in the Backlog are never analysed automatically. If you did ask and nothing happened, check:
+**Nothing is being analysed.** This is the default: Claude runs only when you ask (**t**, **p**). To have new items analysed automatically, set `analysis.auto` (see [section 2](#2-what-happens-on-its-own-and-what-waits-for-you)). Backlog items aren't analysed automatically until they change on GitHub. If you did ask and nothing happened, check:
 
 - `opencode cost`: has the daily cap been reached?
 - `opencode repos`: is the repo paused?
