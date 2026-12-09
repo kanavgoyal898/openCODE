@@ -256,13 +256,13 @@ Run `opencode` (or `opencode dashboard`, or `opencode ui`). It needs an interact
 
 ```
 openCODE ● connected  queue 0 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
-┌ Repos ─────────┐┌ owner/name · polled 2m ago ─────────────┐┌ The selected item ───────────────────┐
-│ owner/name 2 new│ Issues 41   Pull requests 2             ││ Crash when the config is empty        │
-│ other/repo     ││ ● * Crash when the config… analyzed easy ││ Description · Comments · Triage       │
-│ ‖ old/repo     ││     Question about the roadmap      3d  ││ Plan · Reproduction · Drafts · Notes  │
-│                ││ ▸ Backlog (37)                          ││                                      │
-│                ││ ▸ Done and ignored (12)                 ││                                      │
-└────────────────┘└─────────────────────────────────────────┘└──────────────────────────────────────┘
+┌ Repos ───────────┐┌ owner/name · polled 2m ago ──────────────┐┌ The selected item ─────────────────────┐
+│ owner/name 2 new ││ Issues 41   Pull requests 2              ││ Crash when the config is empty         │
+│ other/repo       ││ ● * Crash when the config…  analyzed     ││ Description · Comments · Triage        │
+│ ‖ old/repo       ││   Question about the roadmap    3d       ││ Plan · Reproduction · Drafts · Notes   │
+│                  ││ ▸ Backlog (37)                           ││                                        │
+│                  ││ ▸ Done and ignored (12)                  ││                                        │
+└──────────────────┘└──────────────────────────────────────────┘└────────────────────────────────────────┘
 Plan ready. A draft reply is waiting for your review.
 ↑↓ move · tab issues/PRs · t triage · p plan · a post · ? help · q quit
 ```
