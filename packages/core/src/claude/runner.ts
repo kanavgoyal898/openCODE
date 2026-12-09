@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { devNull } from 'node:os';
 import { z } from 'zod';
 import { run } from '../util/exec.js';
+import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
 
 /** Minimum Claude Code CLI version whose flags this runner relies on. */
 export const MIN_CLAUDE_VERSION = [2, 1, 0] as const;
@@ -112,6 +113,8 @@ export interface ClaudeRunResult<T> {
   durationMs: number;
   permissionDenials: number;
   attempts: number;
+  /** The Claude plan's usage, if the CLI reported it (subscription plans do). */
+  limits?: ClaudeLimits;
 }
 
 export class ClaudeCliError extends Error {
@@ -126,6 +129,8 @@ export class ClaudeRunError extends Error {
     readonly subtype: string,
     readonly costUsd: number,
     readonly sessionId: string | null,
+    /** The Claude plan's usage, if reported before the run failed. */
+    readonly limits?: ClaudeLimits,
   ) {
     super(message);
   }
@@ -165,8 +170,11 @@ export function buildClaudeArgs(opts: {
 }): string[] {
   const args = [
     '-p',
+    // stream-json (which needs --verbose) ends with the same result envelope as json, and also
+    // reports the plan's usage (`rate_limit_event`), which json leaves out.
     '--output-format',
-    'json',
+    'stream-json',
+    '--verbose',
     '--model',
     opts.model,
     '--restricted',
@@ -192,10 +200,15 @@ function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 interface RawRun {
   code: number | null;
-  stdout: string;
+  /** The last JSON line (the result envelope); the stream itself is not kept. */
+  lastJson: string | null;
+  limits: ClaudeLimits | undefined;
   stderr: string;
   timedOut: boolean;
 }
+
+/** Bound on one stream line and on stderr: a transcript can be large, only the ends matter. */
+const MAX_LINE = 8 * 1024 * 1024;
 
 function spawnClaude(
   bin: string,
@@ -207,16 +220,37 @@ function spawnClaude(
 ) {
   return new Promise<RawRun>((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
+    let partial = '';
+    let lastJson: string | null = null;
+    let limits: ClaudeLimits | undefined;
     let stderr = '';
+    const onLine = (line: string) => {
+      const t = line.trim();
+      if (!t.startsWith('{')) return;
+      lastJson = t;
+      if (t.includes('"rate_limit_event"')) {
+        try {
+          limits = parseRateLimitEvent(JSON.parse(t)) ?? limits;
+        } catch {
+          // not JSON after all: ignore
+        }
+      }
+    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), 5000).unref();
     }, timeoutMs);
-    child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
-    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    child.stdout.setEncoding('utf8').on('data', (d: string) => {
+      const lines = (partial + d).split('\n');
+      partial = lines.pop() ?? '';
+      if (partial.length > MAX_LINE) partial = ''; // a runaway line can't be an envelope we parse
+      lines.forEach(onLine);
+    });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => {
+      if (stderr.length < MAX_LINE) stderr += d;
+    });
     child.on('error', (err) => {
       clearTimeout(timer);
       const e = err as NodeJS.ErrnoException;
@@ -230,7 +264,8 @@ function spawnClaude(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
+      onLine(partial);
+      resolve({ code, lastJson, limits, stderr, timedOut });
     });
     // A child that exits early (auth failure, crash) closes stdin: ignore EPIPE, the exit
     // code / missing envelope is reported instead of crashing the process.
@@ -240,11 +275,7 @@ function spawnClaude(
 }
 
 function parseEnvelope(raw: RawRun): Envelope {
-  const line = raw.stdout
-    .trim()
-    .split('\n')
-    .reverse()
-    .find((l) => l.trim().startsWith('{'));
+  const line = raw.lastJson;
   if (!line) {
     throw new ClaudeRunError(
       raw.timedOut
@@ -284,6 +315,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
   let resume = opts.resumeSessionId;
   let prompt = opts.prompt;
   let sessionId: string | null = null;
+  let limits: ClaudeLimits | undefined;
 
   for (;;) {
     attempts++;
@@ -296,12 +328,13 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       mode: opts.mode,
     });
     const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
+    limits = raw.limits ?? limits;
     let res: Envelope;
     try {
       res = parseEnvelope(raw);
     } catch (err) {
       if (err instanceof ClaudeRunError)
-        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId);
+        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId, limits);
       throw err;
     }
     costUsd += res.total_cost_usd;
@@ -314,6 +347,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
         why,
         costUsd,
         sessionId,
+        limits,
       );
     }
 
@@ -331,6 +365,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       durationMs: res.duration_ms,
       permissionDenials: res.permission_denials.length,
       attempts,
+      ...(limits ? { limits } : {}),
     };
     if (!opts.schema) return { ...base, data: undefined };
 
@@ -343,6 +378,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
         'schema_mismatch',
         costUsd,
         sessionId,
+        limits,
       );
     }
     resume = sessionId;

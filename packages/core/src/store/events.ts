@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, like, sql, sum } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
+import { ClaudeLimitsSchema, type ClaudeLimits } from '../claude/limits.js';
 import { events } from '../db/schema.js';
 
 export type EventType =
@@ -17,6 +18,7 @@ export type EventType =
   | 'analysis.reverted'
   | 'analysis.undone'
   | 'analysis.deleted'
+  | 'claude.limits'
   | (string & {});
 
 export interface NewEvent {
@@ -87,4 +89,29 @@ export function spendForItem(db: Db, itemId: number): number {
     .where(eq(events.itemId, itemId))
     .get();
   return Number(row?.total ?? 0);
+}
+
+/**
+ * Keep the latest reading of the Claude plan's usage (one `claude.limits` row, replaced each
+ * time), so it survives a daemon restart and is there before the next run.
+ */
+export function saveClaudeLimits(db: Db, limits: ClaudeLimits): void {
+  db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    t.delete(events).where(eq(events.type, 'claude.limits')).run();
+    recordEvent(t, { type: 'claude.limits', detail: { ...limits } });
+  });
+}
+
+/** The latest reading of the Claude plan's usage, or `null` if none was seen yet. */
+export function latestClaudeLimits(db: Db): ClaudeLimits | null {
+  const row = db
+    .select({ detail: events.detail })
+    .from(events)
+    .where(eq(events.type, 'claude.limits'))
+    .orderBy(desc(events.id))
+    .limit(1)
+    .get();
+  const parsed = ClaudeLimitsSchema.safeParse(row?.detail);
+  return parsed.success ? parsed.data : null;
 }

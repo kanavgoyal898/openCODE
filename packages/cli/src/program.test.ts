@@ -91,6 +91,8 @@ describe('opencode CLI (end-to-end over RPC)', () => {
 
     expect((await cli('history octo/repo#1')).out).toMatch(/plan\s+sonnet\s+\$0\.05/);
     expect((await cli('cost')).out).toMatch(/Today: \$0\.10 of \$5\.00/); // profile + plan
+    expect((await cli('status')).out).toMatch(/Claude plan: not known yet/); // the fake reports none
+    expect((await cli('cost')).out).toMatch(/Claude plan: not known yet/);
     expect((await cli('inbox')).out).toMatch(/Issues \(1\)[\s\S]*octo\/repo#1\s+analyzed/);
     expect((await cli('repos')).out).toMatch(/octo\/repo\s+watching\s+2 issues\s+1 PR\s+0 new\s+2 backlog/);
   });

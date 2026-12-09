@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  ClaudeRunError,
   addSuggestedNotes,
   createDraft,
   getDraft,
@@ -536,6 +537,29 @@ describe('repos.add + polling', () => {
     release();
     await removed;
     expect(listItems(h.db)).toEqual([]);
+  });
+
+  it("keeps the Claude plan's usage each run reports, failed runs included", async () => {
+    const limits = (used: number) => ({
+      windows: [{ name: 'five_hour', usedFraction: used, resetsAt: null, status: 'allowed' }],
+      status: 'allowed',
+      usingOverage: false,
+      observedAt: new Date().toISOString(),
+    });
+    expect((await call('status')) as { claudeLimits: unknown }).toMatchObject({ claudeLimits: null });
+    const plain = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => ({ ...(await plain(o)), limits: limits(0.25) }));
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    await call('analyze.triage', { itemId: item!.id });
+    expect(await call('status')).toMatchObject({ claudeLimits: { windows: [{ usedFraction: 0.25 }] } });
+    // A failed run still reports usage.
+    runner.mockImplementation(async () => {
+      throw new ClaudeRunError('boom', 'error_during_execution', 0.01, 's', limits(0.9));
+    });
+    await expect(call('analyze.plan', { itemId: item!.id })).rejects.toThrow(/boom/);
+    expect(await call('cost.summary')).toMatchObject({ claudeLimits: { windows: [{ usedFraction: 0.9 }] } });
   });
 
   it('applies a new concurrency limit immediately', async () => {

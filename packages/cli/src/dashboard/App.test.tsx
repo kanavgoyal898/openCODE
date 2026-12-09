@@ -11,7 +11,7 @@ import {
   threadDelayMs,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
-import { ProfileOutputSchema, schema } from '@opencode/core';
+import { ProfileOutputSchema, saveClaudeLimits, schema } from '@opencode/core';
 
 const { items } = schema;
 import { Dashboard, window } from './App.js';
@@ -146,6 +146,25 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const s = await ui.waitFor(/Issues 2\s+Pull requests 1/);
     expect(s).toContain('octo/repo');
     expect(s).toContain('▸ Backlog (2)');
+    ui.app.unmount();
+  });
+
+  it("shows the Claude plan's remaining usage in the header and the spend view (c)", async () => {
+    saveClaudeLimits(daemon.h.db, {
+      windows: [
+        { name: 'five_hour', usedFraction: 0.25, resetsAt: null, status: 'allowed' },
+        { name: 'seven_day', usedFraction: 0.5, resetsAt: null, status: 'allowed' },
+      ],
+      status: 'allowed',
+      usingOverage: false,
+      observedAt: new Date().toISOString(),
+    });
+    const ui = mount();
+    await ui.waitFor('● connected');
+    await ui.waitFor(/Claude 5-hour █+░+ 75% · Weekly █+░+ 50% left/);
+    await ui.press('c');
+    await ui.waitFor(/5-hour\s+█+░+\s+75% left/);
+    await ui.waitFor(/Weekly\s+█+░+\s+50% left/);
     ui.app.unmount();
   });
 

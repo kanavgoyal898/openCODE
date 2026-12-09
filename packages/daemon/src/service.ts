@@ -1,5 +1,11 @@
 import {
   addNote,
+  ClaudeRunError,
+  latestClaudeLimits,
+  saveClaudeLimits,
+  type ClaudeLimits,
+  type ClaudeRunOptions,
+  type ClaudeRunResult,
   BudgetExceededError,
   BudgetLedger,
   budgetStatus,
@@ -89,7 +95,7 @@ import {
   type ProcessOutcome,
   type Repo,
   type RequestFn,
-  type runClaude,
+  runClaude,
   type ThreadComment,
 } from '@opencode/core';
 import { z } from 'zod';
@@ -142,6 +148,20 @@ const GhRepoSchema = z.object({
  */
 export class DaemonService {
   readonly ledger = new BudgetLedger();
+  /**
+   * Every Claude run goes through this: it keeps the plan's usage each run reports
+   * (`claude.limits`), which `status` and `cost.summary` show as remaining-credit bars.
+   */
+  private readonly runner = async <T>(opts: ClaudeRunOptions<T>): Promise<ClaudeRunResult<T>> => {
+    try {
+      const r = await (this.o.runner ?? runClaude)(opts);
+      this.keepLimits(r.limits);
+      return r;
+    } catch (err) {
+      if (err instanceof ClaudeRunError) this.keepLimits(err.limits);
+      throw err;
+    }
+  };
   readonly queue: JobQueue;
   readonly startedAt = new Date();
   private config: Config;
@@ -273,7 +293,7 @@ export class DaemonService {
       config: this.config,
       ledger: this.ledger,
       mirrorFor: (r) => this.mirrorFor(r),
-      runner: this.o.runner,
+      runner: this.runner,
     };
   }
 
@@ -492,6 +512,7 @@ export class DaemonService {
         startedAt: this.startedAt,
         queue: this.queue.stats,
         budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
+        claudeLimits: latestClaudeLimits(db),
         repos: listRepos(db).length,
       })),
 
@@ -906,7 +927,7 @@ export class DaemonService {
                   model: modelFor(repo, this.config, 'plan'),
                   maxBudgetUsd: reservation.nextRunCapUsd,
                   force,
-                  runner: this.o.runner,
+                  runner: this.runner,
                 });
               } finally {
                 reservation.release();
@@ -933,8 +954,19 @@ export class DaemonService {
         today: spendSince(db, startOfLocalDay()),
         last7Days: spendSince(db, new Date(startOfLocalDay().getTime() - 6 * 86_400_000)),
         budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
+        claudeLimits: latestClaudeLimits(db),
       })),
     };
+  }
+
+  private keepLimits(limits: ClaudeLimits | undefined) {
+    if (!limits) return;
+    try {
+      saveClaudeLimits(this.o.db, limits);
+    } catch (err) {
+      // Only a display aid: never fail a run over it.
+      this.log(`could not save Claude usage: ${(err as Error).message}`);
+    }
   }
 }
 

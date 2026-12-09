@@ -42,6 +42,9 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (mode === 'bad-then-good') env.structured_output = resumed ? { ok: true, n: 1 } : { ok: 'nope' };
   if (mode === 'always-bad') env.structured_output = { ok: 'nope' };
   if (mode === 'error') { env.is_error = true; env.subtype = 'error_max_budget_usd'; }
+  console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+  if (process.env.FAKE_LIMITS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_LIMITS) }));
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
   console.log(JSON.stringify(env));
 });
 `,
@@ -80,10 +83,11 @@ describe('buildClaudeArgs', () => {
       maxBudgetUsd: 0.5,
       jsonSchema: { a: 1 },
     });
-    expect(args.slice(0, 7)).toEqual([
+    expect(args.slice(0, 8)).toEqual([
       '-p',
       '--output-format',
-      'json',
+      'stream-json',
+      '--verbose',
       '--model',
       'sonnet',
       '--restricted',
@@ -116,6 +120,21 @@ describe('runClaude', () => {
     expect(echoed.token).toBeNull();
     expect(r).toMatchObject({ sessionId: 'sess-1', costUsd: 0.01, attempts: 1, data: undefined });
     expect(r.usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheCreationTokens: 0 });
+  });
+
+  it("reads the plan's usage from the stream, on success and on failure", async () => {
+    const info = JSON.stringify({
+      status: 'allowed',
+      unifiedWindows: { five_hour: { utilization: 0.25, resetsAt: 1796812200, status: 'allowed' } },
+    });
+    const r = await runClaude({ ...base, env: withMode('plain', { FAKE_LIMITS: info }) });
+    expect(r.limits?.windows).toEqual([
+      { name: 'five_hour', usedFraction: 0.25, resetsAt: '2026-12-09T10:30:00.000Z', status: 'allowed' },
+    ]);
+    const err = await runClaude({ ...base, env: withMode('error', { FAKE_LIMITS: info }) }).catch((e) => e);
+    expect(err.limits?.windows[0]?.usedFraction).toBe(0.25);
+    // Without the event (API-key billing), there is none.
+    expect((await runClaude({ ...base, env: withMode('plain') })).limits).toBeUndefined();
   });
 
   it('validates structured output against the schema', async () => {

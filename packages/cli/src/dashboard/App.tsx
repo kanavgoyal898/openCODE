@@ -2,7 +2,7 @@ import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars }
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
-import { revertMessage, spendOf, usd } from '../format.js';
+import { limitLines, limitsCompact, revertMessage, spendOf, usd, type WireClaudeLimits } from '../format.js';
 import {
   loadActive,
   loadDetail,
@@ -973,6 +973,7 @@ export function Dashboard(props: DashboardProps) {
           today: number;
           last7Days: number;
           budget: { spentUsd: number; limitUsd: number | null };
+          claudeLimits?: WireClaudeLimits | null;
         }>('cost.summary');
         dispatch({
           type: 'mode',
@@ -984,6 +985,8 @@ export function Dashboard(props: DashboardProps) {
                 ? `Today         ${usd(r.today)} (no daily limit; each run is still capped)`
                 : `Today         ${usd(r.today)} of ${usd(r.budget.limitUsd)} daily budget`,
               `Last 7 days   ${usd(r.last7Days)}`,
+              '',
+              ...limitLines(r.claudeLimits),
               '',
               'Cached analyses cost $0: openCODE only calls Claude again when an item changes.',
               'Change the budget with `opencode config set budget.dailyUsd <usd|off>`.',
@@ -1374,6 +1377,7 @@ export function Dashboard(props: DashboardProps) {
         <Text dimColor>
           queue {status.queue.running} running, {status.queue.pending} waiting · today{' '}
           {spendOf(status.budget.spentUsd, status.budget.limitUsd)}
+          {limitsCompact(status.claudeLimits) ? ` · ${limitsCompact(status.claudeLimits)}` : ''}
         </Text>
       )}
     </Box>
