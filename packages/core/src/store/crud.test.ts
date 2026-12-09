@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/client.js';
+import { draftBodyHash } from '../rpc/drafts.js';
 import { ghIssue } from '../github/fixtures.js';
 import { normalizeIssue } from '../github/types.js';
 import {
@@ -235,7 +236,13 @@ describe('analyses', () => {
     updateAnalysisByUser(h.db, a.id, 'mine 1');
     updateAnalysisByUser(h.db, a.id, 'mine 2');
     expect(updateAnalysisByUser(h.db, a.id, 'mine 2').versions).toHaveLength(2); // no change, no version
-    expect(revertAnalysisEdit(h.db, a.id)).toMatchObject({ outputMd: 'mine 1', userEdited: true });
+    // Regression: pinned to the text the user saw; a newer edit is never replaced unseen.
+    expect(() => revertAnalysisEdit(h.db, a.id, undefined, draftBodyHash('mine 1'))).toThrow(/changed since/);
+    expect(getAnalysis(h.db, a.id).outputMd).toBe('mine 2');
+    expect(revertAnalysisEdit(h.db, a.id, undefined, draftBodyHash('mine 2'))).toMatchObject({
+      outputMd: 'mine 1',
+      userEdited: true,
+    });
     expect(revertAnalysisEdit(h.db, a.id)).toMatchObject({
       outputMd: 'claude',
       userEdited: false,
@@ -258,6 +265,16 @@ describe('analyses', () => {
       userEdited: false,
     });
 
+    // Regression: saving Claude's exact text still makes it the user's (kept by cache clears).
+    const same = saveAnalysis(h.db, {
+      itemId: it1.id,
+      stage: 'plan',
+      inputHash: 's',
+      output: {},
+      outputMd: 'keep',
+    });
+    expect(updateAnalysisByUser(h.db, same.id, 'keep')).toMatchObject({ userEdited: true, versions: [] });
+
     // Past the cap the oldest user edits go; Claude's original stays first.
     for (let i = 0; i < MAX_VERSIONS + 5; i++) updateAnalysisByUser(h.db, a.id, `e${i}`);
     const versions = getAnalysis(h.db, a.id).versions;
@@ -275,7 +292,20 @@ describe('analyses', () => {
     const r2 = save('refine', 'r2');
     expect(() => undoRefinement(h.db, plan.id)).toThrow(/not a refinement/);
     expect(() => undoRefinement(h.db, r1.id)).toThrow(/newer plan exists/); // pinned to what was shown
+    // Regression: suggestions still waiting from the undone run go with it; accepted ones stay.
+    const [waiting, kept] = addSuggestedNotes(h.db, {
+      repoId: repo.id,
+      itemId: it1.id,
+      analysisId: r2.id,
+      suggestions: [
+        { scope: 'repo', body: 'waiting' },
+        { scope: 'repo', body: 'kept' },
+      ],
+    });
+    acceptNote(h.db, kept!.id);
     expect(undoRefinement(h.db, r2.id).current.id).toBe(r1.id);
+    expect(listNotes(h.db, { repoId: repo.id, status: 'all' }).map((n) => n.id)).toEqual([kept!.id]);
+    expect(waiting).toBeDefined();
     expect(undoRefinement(h.db, r1.id).current.id).toBe(plan.id);
     expect(latestAnalysisOf(h.db, it1.id, ['refine', 'plan'])?.id).toBe(plan.id);
     expect(itemEvents(h.db, it1.id, 'analysis.undone').map((e) => e.detail.removedId)).toEqual([

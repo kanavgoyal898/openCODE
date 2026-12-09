@@ -279,6 +279,13 @@ describe('planItem', () => {
     const back = revertPlanEdit(h.db, analysis.id);
     expect(back).toMatchObject({ outputMd: analysis.outputMd, userEdited: false });
     expect(() => revertPlanEdit(h.db, analysis.id)).toThrow(/no earlier version/);
+    // Regression: output from an older format can't be rendered: say so, not "no earlier version".
+    h.db
+      .update(analyses)
+      .set({ output: { old: true }, outputMd: 'edit', userEdited: true })
+      .where(eq(analyses.id, analysis.id))
+      .run();
+    expect(() => revertPlanEdit(h.db, analysis.id)).toThrow(/older format/);
   });
 
   it('uses the deep tier and per-repo model overrides', async () => {

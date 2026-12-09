@@ -689,7 +689,10 @@ export function Dashboard(props: DashboardProps) {
         });
       case 'revertEdit':
         return act('Reverting the edit', async (conn) => {
-          const r = await conn.call<{ userEdited: boolean }>('analyses.revert', { id: c.analysisId });
+          const r = await conn.call<{ userEdited: boolean }>('analyses.revert', {
+            id: c.analysisId,
+            currentHash: c.currentHash,
+          });
           return `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y undoes further.`;
         });
       case 'deleteNote':
@@ -1283,6 +1286,8 @@ export function Dashboard(props: DashboardProps) {
                 : "Claude's version"
               : "Claude's original, rendered again from its stored output",
             md: prev ? prev.outputMd : null,
+            legacy: !prev,
+            currentHash: draftBodyHash(latest.outputMd ?? ''),
           },
         },
       });
@@ -1748,9 +1753,11 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         lines: [
           'Your current text is replaced; Y again goes back one more version. The text that comes back:',
           '',
-          ...(c.md === null
+          ...(c.legacy
             ? ["(Claude's plan as it was first written, from the output openCODE stored.)"]
-            : showDeceptiveChars(c.md).split('\n')),
+            : c.md === null || !c.md.trim()
+              ? ['(no text)']
+              : showDeceptiveChars(c.md).split('\n')),
         ],
         keys: 'y  revert      n  cancel',
       };

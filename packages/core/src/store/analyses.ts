@@ -2,7 +2,8 @@ import { and, ne, desc, eq, inArray, lt } from 'drizzle-orm';
 import { TriageOutputSchema } from '../claude/analysis-prompts.js';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
-import { analyses, items } from '../db/schema.js';
+import { analyses, items, notes } from '../db/schema.js';
+import { draftBodyHash } from '../rpc/drafts.js';
 import { ConflictError, must } from './errors.js';
 import { recordEvent } from './events.js';
 import { getItem } from './items.js';
@@ -80,7 +81,15 @@ export function updateAnalysisByUser(db: Db, id: number, outputMd: string): Anal
   return db.transaction((tx) => {
     const t = tx as unknown as Db;
     const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
-    if (cur.outputMd === outputMd) return cur;
+    // The same text: no new version, but saving it still makes it the user's (§6.4).
+    if (cur.outputMd === outputMd)
+      return cur.userEdited
+        ? cur
+        : must(
+            t.update(analyses).set({ userEdited: true }).where(eq(analyses.id, id)).returning().get(),
+            'analysis',
+            id,
+          );
     // Keep what it said before, so the edit can be reverted. Past the cap, drop the oldest user
     // edits first: Claude's original (the first entry when there is one) is always kept.
     const versions = [
@@ -106,10 +115,21 @@ export function updateAnalysisByUser(db: Db, id: number, outputMd: string): Anal
  * earlier edit). An analysis edited before versions were kept has none; `original` (Claude's
  * text rendered again from its stored output) restores it instead. Recorded in `events`.
  */
-export function revertAnalysisEdit(db: Db, id: number, original?: string): Analysis {
+export function revertAnalysisEdit(
+  db: Db,
+  id: number,
+  original?: string,
+  /** `draftBodyHash` of the text the user saw being replaced: refused if it changed since. */
+  currentHash?: string,
+): Analysis {
   return db.transaction((tx) => {
     const t = tx as unknown as Db;
     const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+    // The current text is not kept: never replace one the user hasn't seen (§6.4).
+    if (currentHash !== undefined && draftBodyHash(cur.outputMd ?? '') !== currentHash)
+      throw new ConflictError(
+        'The plan changed since you looked at it; nothing was reverted. Look again first',
+      );
     const prev = cur.versions.at(-1);
     let set: Partial<Analysis>;
     if (prev)
@@ -131,6 +151,13 @@ export function revertAnalysisEdit(db: Db, id: number, original?: string): Analy
   });
 }
 
+/** Suggestions still waiting from a run the user removes go with it (a re-run may suggest them again). */
+function dropSuggestionsOf(db: Db, analysisId: number) {
+  db.delete(notes)
+    .where(and(eq(notes.analysisId, analysisId), eq(notes.status, 'suggested')))
+    .run();
+}
+
 /**
  * Undo the latest refinement: delete it, so the version it refined is the current plan again.
  * `id` pins what the user saw: refused unless it is still the item's latest plan or refinement.
@@ -144,6 +171,7 @@ export function undoRefinement(db: Db, id: number): { removed: Analysis; current
       throw new ConflictError('A newer plan exists; only the latest refinement can be undone');
     const current = latestAnalysisOf(t, cur.itemId, ['refine', 'plan'], id);
     if (!current) throw new ConflictError('There is no earlier plan to go back to');
+    dropSuggestionsOf(t, id);
     t.delete(analyses).where(eq(analyses.id, id)).run();
     recordEvent(t, {
       type: 'analysis.undone',
@@ -165,6 +193,7 @@ export function deleteAnalysisByUser(db: Db, id: number): Analysis {
     const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
     if (cur.stage === 'implement')
       throw new ConflictError('An implementation is discarded with `opencode changes <item> --discard`');
+    dropSuggestionsOf(t, id);
     t.delete(analyses).where(eq(analyses.id, id)).run();
     recordEvent(t, {
       type: 'analysis.deleted',

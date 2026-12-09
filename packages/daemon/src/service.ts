@@ -797,7 +797,9 @@ export class DaemonService {
       // The user's own delete (recorded in events; an implementation is discarded instead).
       'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteAnalysisByUser(db, id))),
       /** Undo the latest edit of a plan: its previous text (Claude's, or an earlier edit) is back. */
-      'analyses.revert': h(z.object({ id: Id }).strict(), ({ id }) => touched(revertPlanEdit(db, id))),
+      'analyses.revert': h(z.object({ id: Id, currentHash: z.string() }).strict(), ({ id, currentHash }) =>
+        touched(revertPlanEdit(db, id, currentHash)),
+      ),
       /** Undo the latest refinement (`id`, pinned): the version it refined is current again. */
       'analyses.undoRefine': h(z.object({ id: Id }).strict(), ({ id }) => {
         const r = undoRefinement(db, id);

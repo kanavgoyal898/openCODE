@@ -1080,7 +1080,11 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
             o.yes,
             'revert',
           );
-          const res = await rpc<WAnalysis>('analyses.revert', { id: latest.id });
+          // Pinned to the text the question was about: a newer edit is never replaced unseen.
+          const res = await rpc<WAnalysis>('analyses.revert', {
+            id: latest.id,
+            currentHash: draftBodyHash(latest.outputMd ?? ''),
+          });
           return out(
             `Reverted: the plan is now ${res.userEdited ? 'your previous edit' : "Claude's version"}. Run it again to undo further.`,
           );

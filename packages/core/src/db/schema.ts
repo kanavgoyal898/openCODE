@@ -122,7 +122,6 @@ export const items = sqliteTable(
   (t) => [uniqueIndex('items_repo_number_uq').on(t.repoId, t.number), index('items_status_idx').on(t.status)],
 );
 
-/** Cached Claude output. Looked up by (item, stage, input_hash) before any Claude call. */
 /** A text an analysis had before it was edited: Claude's (`userEdited: false`) or the user's. */
 export interface AnalysisVersion {
   outputMd: string | null;
@@ -130,6 +129,7 @@ export interface AnalysisVersion {
   savedAt: string;
 }
 
+/** Cached Claude output. Looked up by (item, stage, input_hash) before any Claude call. */
 export const analyses = sqliteTable(
   'analyses',
   {

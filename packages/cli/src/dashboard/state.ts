@@ -45,7 +45,17 @@ export type Confirm =
   /** Undo the latest refinement; `current` is what the plan goes back to. */
   | { type: 'undoRefine'; analysisId: number; ref: string; removedMd: string; current: string }
   /** Undo the latest edit of a plan; `to` names the text that comes back, shown in `md`. */
-  | { type: 'revertEdit'; analysisId: number; ref: string; to: string; md: string | null }
+  | {
+      type: 'revertEdit';
+      analysisId: number;
+      ref: string;
+      to: string;
+      /** The text that comes back; `legacy`: Claude's, rendered again by the daemon. */
+      md: string | null;
+      legacy: boolean;
+      /** Pins the text being replaced (`draftBodyHash`). */
+      currentHash: string;
+    }
   | { type: 'deleteNote'; noteId: number; body: string; where: string; back: MemoryMode }
   | {
       type: 'rebuildProfile';
