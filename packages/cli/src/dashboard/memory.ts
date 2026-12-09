@@ -56,6 +56,8 @@ export function memoryLines(
   o: { itemId: number | null; itemNumber: number | null; cursor: number; now?: number },
 ): { lines: Line[]; cursorLine: number } {
   const entries = memoryEntries(data, o.itemId);
+  // The list can shrink under the cursor (a note accepted or deleted): highlight what keys act on.
+  const cursor = Math.max(0, Math.min(o.cursor, entries.length - 1));
   const L: Line[] = [];
   let cursorLine = 0;
   const p = data.profile;
@@ -74,7 +76,7 @@ export function memoryLines(
     L.push({ text: '' }, { text: `${title} (${list.length})`, tone: 'heading' }, { text: hint, tone: 'dim' });
     if (!list.length && empty) L.push({ text: empty, tone: 'dim' });
     for (const n of list) {
-      const selected = i === o.cursor;
+      const selected = i === cursor;
       if (selected) cursorLine = L.length;
       L.push({
         text: `${selected ? '›' : ' '} ${scope(n).padEnd(6)} ${line1(n.body)}`,

@@ -1,4 +1,4 @@
-import { checksHash, draftBodyHash, RpcError, showDeceptiveChars } from '@opencode/core/rpc';
+import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars } from '@opencode/core/rpc';
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
@@ -437,15 +437,32 @@ export function Dashboard(props: DashboardProps) {
   useEffect(() => {
     if (memRepoId === undefined) return;
     load(async (c) => {
-      const data = await c.call<MemoryData>('memory.get', { repoId: memRepoId });
-      setMemory({ repoId: memRepoId, data });
+      try {
+        const data = await c.call<MemoryData>('memory.get', { repoId: memRepoId });
+        setMemory({ repoId: memRepoId, data });
+      } catch (err) {
+        // An older daemon: close the view once, with the fix, instead of retrying every refresh.
+        if (err instanceof RpcError && err.code === RpcErrorCode.MethodNotFound) {
+          dispatch({ type: 'mode', mode: { type: 'normal' } });
+          return toast('The daemon is older than this dashboard: run `opencode daemon restart`.', 'error');
+        }
+        throw err;
+      }
     });
-  }, [load, memRepoId, tick]);
+  }, [load, memRepoId, tick, toast]);
+  /** The current mode, for async work that must not act after the user moved on. */
+  const modeRef = useRef(ui.mode);
+  modeRef.current = ui.mode;
   const memData = memory && memory.repoId === memRepoId ? memory.data : null;
   const memNotes: MemoryNote[] = useMemo(
     () => (memData && memMode ? memoryEntries(memData, memMode.itemId) : []),
     [memData, memMode],
   );
+  // Keys act on the clamped cursor: keep the stored one in range too (dialogs return to it).
+  useEffect(() => {
+    if (memMode && memData && memNotes.length && memMode.cursor > memNotes.length - 1)
+      dispatch({ type: 'mode', mode: { ...memMode, cursor: memNotes.length - 1 } });
+  }, [memMode, memData, memNotes.length]);
 
   // ------------------------------------------------------------ layout
 
@@ -664,7 +681,8 @@ export function Dashboard(props: DashboardProps) {
         return act(`Rebuilding the profile of ${c.repo} (this can take a few minutes)`, async (conn) => {
           const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
             'profile.rebuild',
-            { repoId: c.repoId, force: c.edited },
+            // Confirmed: rebuild now, even when the profile looks current (the dialog said so).
+            { repoId: c.repoId, force: true },
           );
           return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
         });
@@ -719,7 +737,7 @@ export function Dashboard(props: DashboardProps) {
     if (key.downArrow || input === 'j') return move(1);
     if (key.pageUp) return move(-10);
     if (key.pageDown) return move(10);
-    if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
+    if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help', back: m } });
     if (input === 'a' || input === 'A') {
       if (input === 'A' && m.itemId === null)
         return toast('Open the Memory view from an item to add a note for it.');
@@ -749,6 +767,9 @@ export function Dashboard(props: DashboardProps) {
     if (input === 'R') {
       return void act('Loading the budget', async (c) => {
         const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
+        // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
+        const now = modeRef.current;
+        if (now.type !== 'memory' || now.repoId !== m.repoId) return;
         dispatch({
           type: 'mode',
           mode: {
@@ -1236,7 +1257,7 @@ export function Dashboard(props: DashboardProps) {
     if (m.type === 'memory') return onMemoryKey(m, input, key);
     if (m.type === 'help' || m.type === 'view') {
       if (key.escape || input === 'q' || input === '?')
-        return dispatch({ type: 'mode', mode: { type: 'normal' } });
+        return dispatch({ type: 'mode', mode: m.type === 'help' && m.back ? m.back : { type: 'normal' } });
       const max = maxDialogScroll;
       if (key.upArrow || input === 'k') dispatch({ type: 'scroll', delta: -1, max });
       if (key.downArrow || input === 'j') dispatch({ type: 'scroll', delta: 1, max });
@@ -1648,7 +1669,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
       return {
         title: `Rebuild the repo profile of ${c.repo} with Claude?`,
         lines: [
-          'Claude reads the repository (read-only) and writes a new summary of its layout, commands and conventions, which every later run starts from.',
+          'Claude reads the repository (read-only) and writes a new summary of its layout, commands and conventions, which every later run starts from. It runs even if the profile looks up to date.',
           `It costs at most ${usd(c.capUsd)} (budget.perRunUsd), within the daily budget.`,
           ...(c.edited ? ['', 'You edited the current profile: your version is replaced.'] : []),
         ],

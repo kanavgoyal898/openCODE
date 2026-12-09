@@ -55,7 +55,8 @@ export type Confirm =
 
 export type Mode =
   | { type: 'normal' }
-  | { type: 'help' }
+  /** `back`: opened from the Memory view, which it returns to. */
+  | { type: 'help'; back?: MemoryMode }
   | {
       type: 'prompt';
       prompt: PromptKind;

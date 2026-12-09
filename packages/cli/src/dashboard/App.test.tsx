@@ -11,6 +11,7 @@ import {
   threadDelayMs,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
+import { ProfileOutputSchema } from '@opencode/core';
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -442,6 +443,57 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('n');
     await ui.press(KEY.esc);
     await ui.waitFor('tab issues/PRs');
+    ui.app.unmount();
+  });
+
+  it('Memory view: a, E, ? and back, R then y rebuilds, and the selection follows a shrinking list', async () => {
+    await addRepo();
+    outputs.plan.suggestedNotes = [
+      { scope: 'repo', body: 'First suggestion', why: 'x' },
+      { scope: 'repo', body: 'Second suggestion', why: 'x' },
+    ];
+    const edit = vi.fn(async (t: string) => `${t}\nMY PROFILE EDIT`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('2✎');
+    await ui.press('m');
+    await ui.waitFor('Suggested by Claude (2)');
+    // Regression: dismissing the last entry moves the highlight to what y would act on.
+    await ui.press(KEY.down, 'x');
+    await ui.waitFor('Suggested by Claude (1)');
+    expect(ui.screen()).toMatch(/› repo\s+First suggestion/);
+
+    await ui.press('a', ...'Maintainers like small PRs', KEY.enter);
+    await ui.waitFor(/Repo notes \(1\)[\s\S]*Maintainers like small PRs/);
+
+    // Regression: a confirmed rebuild runs Claude even when the profile looks current.
+    const profileRuns = () =>
+      daemon.runner.mock.calls.filter(([o]) => o.schema === ProfileOutputSchema).length;
+    const before = profileRuns();
+    await ui.press('R');
+    await ui.waitFor('It runs even if the profile looks up to date.');
+    expect(ui.screen()).not.toContain('your version is replaced');
+    await ui.press('y');
+    await ui.waitFor(/Profile \w+/);
+    expect(profileRuns()).toBe(before + 1);
+    await ui.waitFor(/rev 2 at/);
+
+    await ui.press('E');
+    await ui.waitFor('Saved your profile');
+    expect(edit).toHaveBeenCalledWith(expect.stringContaining('# '), 'octo-repo-profile.md');
+    await ui.waitFor('edited by you');
+    await ui.press('R');
+    await ui.waitFor('You edited the current profile: your version is replaced.');
+    await ui.press('n');
+
+    // Regression: help opened here returns here.
+    await ui.press('?');
+    await ui.waitFor('Keys');
+    await ui.press(KEY.esc);
+    await ui.waitFor('Memory · octo/repo');
     ui.app.unmount();
   });
 
