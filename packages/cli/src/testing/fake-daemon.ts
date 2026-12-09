@@ -160,10 +160,13 @@ export interface FakeDaemon {
   svc: DaemonService;
   control: DaemonControl;
   runner: ReturnType<typeof vi.fn<typeof runClaude>>;
-  /** Wait until the job queue is idle. */
-  settle(): Promise<void>;
+  /** Wait until the job queue is idle; throws if it is still busy after `timeoutMs`. */
+  settle(timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
+
+/** How long `settle()` waits for the job queue to go idle before failing the test. */
+export const SETTLE_TIMEOUT_MS = 3000;
 
 /**
  * A real daemon service on a real socket, with GitHub and Claude faked (AGENTS.md §5: tests never
@@ -233,9 +236,19 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
     svc,
     control,
     runner,
-    settle: async () => {
-      for (let i = 0; i < 300 && (svc.queue.stats.running || svc.queue.stats.pending); i++)
+    settle: async (timeoutMs = SETTLE_TIMEOUT_MS) => {
+      // Fail here rather than let the test go on against a busy queue and fail somewhere
+      // confusing later. Stays under vitest's default 5 s test timeout.
+      const deadline = Date.now() + timeoutMs;
+      while (svc.queue.stats.running || svc.queue.stats.pending) {
+        if (Date.now() > deadline) {
+          const { running, pending } = svc.queue.stats;
+          throw new Error(
+            `job queue still busy after ${timeoutMs} ms (${running} running, ${pending} pending)`,
+          );
+        }
         await new Promise((r) => setTimeout(r, 10));
+      }
     },
     stop: async () => {
       await svc.stop();

@@ -317,7 +317,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     await cli('plan octo/repo#1');
     expect((await cli('implement octo/repo#1')).err).toContain('--yes'); // not a TTY
     const r = await cli('implement octo/repo#1', { isTTY: true, confirm: async () => true });
-    expect(r.code).toBe(0);
+    expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/Branch:\s+opencode\/issue-1 @ [0-9a-f]{12}/);
     expect(r.out).toContain('README.md');
     expect(r.out).toMatch(/PR description: draft #\d+/);
