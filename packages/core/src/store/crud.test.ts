@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type DbHandle } from '../db/client.js';
+import { draftBodyHash } from '../rpc/drafts.js';
 import { ghIssue } from '../github/fixtures.js';
 import { normalizeIssue } from '../github/types.js';
 import {
@@ -11,6 +12,12 @@ import {
   listAnalyses,
   saveAnalysis,
   updateAnalysisByUser,
+  deleteAnalysisByUser,
+  getAnalysis,
+  latestAnalysisOf,
+  MAX_VERSIONS,
+  revertAnalysisEdit,
+  undoRefinement,
 } from './analyses.js';
 import {
   createDraft,
@@ -213,6 +220,104 @@ describe('analyses', () => {
     expect(clearAnalysisCache(h.db, { repoId: repo.id }, { includeUserEdited: true })).toBe(1);
     expect(clearAnalysisCache(h.db, { repoId: 999 })).toBe(0);
     expect(() => deleteAnalysis(h.db, v2.id)).toThrow(NotFoundError);
+  });
+
+  it('keeps earlier versions so edits can be reverted, one at a time, back to Claude', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const a = saveAnalysis(h.db, {
+      itemId: it1.id,
+      stage: 'plan',
+      inputHash: 'h',
+      output: {},
+      outputMd: 'claude',
+    });
+    expect(() => revertAnalysisEdit(h.db, a.id)).toThrow(/no earlier version/);
+    updateAnalysisByUser(h.db, a.id, 'mine 1');
+    updateAnalysisByUser(h.db, a.id, 'mine 2');
+    expect(updateAnalysisByUser(h.db, a.id, 'mine 2').versions).toHaveLength(2); // no change, no version
+    // Regression: pinned to the text the user saw; a newer edit is never replaced unseen.
+    expect(() => revertAnalysisEdit(h.db, a.id, undefined, draftBodyHash('mine 1'))).toThrow(/changed since/);
+    expect(getAnalysis(h.db, a.id).outputMd).toBe('mine 2');
+    expect(revertAnalysisEdit(h.db, a.id, undefined, draftBodyHash('mine 2'))).toMatchObject({
+      outputMd: 'mine 1',
+      userEdited: true,
+    });
+    expect(revertAnalysisEdit(h.db, a.id)).toMatchObject({
+      outputMd: 'claude',
+      userEdited: false,
+      versions: [],
+    });
+    expect(() => revertAnalysisEdit(h.db, a.id)).toThrow(ConflictError);
+    expect(itemEvents(h.db, it1.id, 'analysis.reverted')).toHaveLength(2);
+
+    // Edited before versions were kept: Claude's text, rendered again by the caller, comes back.
+    const legacy = saveAnalysis(h.db, {
+      itemId: it1.id,
+      stage: 'plan',
+      inputHash: 'l',
+      output: {},
+      outputMd: 'old edit',
+      userEdited: true,
+    });
+    expect(revertAnalysisEdit(h.db, legacy.id, 'rendered')).toMatchObject({
+      outputMd: 'rendered',
+      userEdited: false,
+    });
+
+    // Regression: saving Claude's exact text still makes it the user's (kept by cache clears).
+    const same = saveAnalysis(h.db, {
+      itemId: it1.id,
+      stage: 'plan',
+      inputHash: 's',
+      output: {},
+      outputMd: 'keep',
+    });
+    expect(updateAnalysisByUser(h.db, same.id, 'keep')).toMatchObject({ userEdited: true, versions: [] });
+
+    // Past the cap the oldest user edits go; Claude's original stays first.
+    for (let i = 0; i < MAX_VERSIONS + 5; i++) updateAnalysisByUser(h.db, a.id, `e${i}`);
+    const versions = getAnalysis(h.db, a.id).versions;
+    expect(versions).toHaveLength(MAX_VERSIONS);
+    expect(versions[0]).toMatchObject({ outputMd: 'claude', userEdited: false });
+  });
+
+  it('undoes only the latest refinement, and deletes an analysis on request but not an implementation', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const save = (stage: 'plan' | 'refine' | 'implement', md: string) =>
+      saveAnalysis(h.db, { itemId: it1.id, stage, inputHash: md, output: {}, outputMd: md, costUsd: 0.2 });
+    const plan = save('plan', 'plan');
+    const r1 = save('refine', 'r1');
+    const r2 = save('refine', 'r2');
+    expect(() => undoRefinement(h.db, plan.id)).toThrow(/not a refinement/);
+    expect(() => undoRefinement(h.db, r1.id)).toThrow(/newer plan exists/); // pinned to what was shown
+    // Regression: suggestions still waiting from the undone run go with it; accepted ones stay.
+    const [waiting, kept] = addSuggestedNotes(h.db, {
+      repoId: repo.id,
+      itemId: it1.id,
+      analysisId: r2.id,
+      suggestions: [
+        { scope: 'repo', body: 'waiting' },
+        { scope: 'repo', body: 'kept' },
+      ],
+    });
+    acceptNote(h.db, kept!.id);
+    expect(undoRefinement(h.db, r2.id).current.id).toBe(r1.id);
+    expect(listNotes(h.db, { repoId: repo.id, status: 'all' }).map((n) => n.id)).toEqual([kept!.id]);
+    expect(waiting).toBeDefined();
+    expect(undoRefinement(h.db, r1.id).current.id).toBe(plan.id);
+    expect(latestAnalysisOf(h.db, it1.id, ['refine', 'plan'])?.id).toBe(plan.id);
+    expect(itemEvents(h.db, it1.id, 'analysis.undone').map((e) => e.detail.removedId)).toEqual([
+      r2.id,
+      r1.id,
+    ]);
+
+    const impl = save('implement', 'impl');
+    expect(() => deleteAnalysisByUser(h.db, impl.id)).toThrow(/changes <item> --discard/);
+    expect(deleteAnalysisByUser(h.db, plan.id).id).toBe(plan.id);
+    expect(listAnalyses(h.db, it1.id).map((a) => a.id)).toEqual([impl.id]);
+    expect(itemEvents(h.db, it1.id, 'analysis.deleted')).toHaveLength(1);
   });
 });
 

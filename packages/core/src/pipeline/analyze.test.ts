@@ -15,7 +15,8 @@ import { ProfileOutputSchema, type ProfileOutput } from '../claude/profile-promp
 import { ClaudeRunError, type ClaudeRunOptions, type runClaude } from '../claude/runner.js';
 import { defaultConfig, type Config } from '../config.js';
 import { openDb, type DbHandle } from '../db/client.js';
-import { events } from '../db/schema.js';
+import { eq } from 'drizzle-orm';
+import { analyses, events } from '../db/schema.js';
 import { ghIssue } from '../github/fixtures.js';
 import type { RequestFn } from '../github/poller.js';
 import { normalizeIssue } from '../github/types.js';
@@ -34,6 +35,7 @@ import {
   planItem,
   processItem,
   refineItem,
+  revertPlanEdit,
   triageItem,
   type AnalysisDeps,
 } from './analyze.js';
@@ -264,6 +266,26 @@ describe('planItem', () => {
     expect(callsFor(PlanOutputSchema).at(-1)![0].prompt).not.toContain('Added after the plan');
     expect(memoryUsed(refined.analysis.output)).toEqual(memoryUsed(plan.analysis.output));
     expect(memoryUsed(refined.analysis.output)?.noteIds).not.toContain(later.id);
+  });
+
+  it("reverts an edit made before versions were kept to Claude's plan, rendered from its output", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const { analysis } = await planItem(deps, item.id);
+    h.db
+      .update(analyses)
+      .set({ outputMd: 'my old edit', userEdited: true })
+      .where(eq(analyses.id, analysis.id))
+      .run();
+    const back = revertPlanEdit(h.db, analysis.id);
+    expect(back).toMatchObject({ outputMd: analysis.outputMd, userEdited: false });
+    expect(() => revertPlanEdit(h.db, analysis.id)).toThrow(/no earlier version/);
+    // Regression: output from an older format can't be rendered: say so, not "no earlier version".
+    h.db
+      .update(analyses)
+      .set({ output: { old: true }, outputMd: 'edit', userEdited: true })
+      .where(eq(analyses.id, analysis.id))
+      .run();
+    expect(() => revertPlanEdit(h.db, analysis.id)).toThrow(/older format/);
   });
 
   it('uses the deep tier and per-repo model overrides', async () => {

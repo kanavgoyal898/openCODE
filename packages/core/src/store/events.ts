@@ -14,6 +14,9 @@ export type EventType =
   | 'draft.post_failed'
   | 'note.accepted'
   | 'note.dismissed'
+  | 'analysis.reverted'
+  | 'analysis.undone'
+  | 'analysis.deleted'
   | (string & {});
 
 export interface NewEvent {

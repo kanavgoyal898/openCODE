@@ -32,11 +32,14 @@ import {
   findCachedAnalysis,
   latestAnalysisOf,
   saveAnalysis,
+  getAnalysis,
+  revertAnalysisEdit,
   type Analysis,
   type AnalysisStage,
 } from '../store/analyses.js';
 import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
 import { recordEvent } from '../store/events.js';
+import { ConflictError } from '../store/errors.js';
 import { advanceItemStatus, getItem, updateItem, type Item } from '../store/items.js';
 import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
@@ -532,4 +535,33 @@ function toNormalized(i: Item): NormalizedItem {
     commentsCount: i.commentsCount,
     ghUpdatedAt: i.ghUpdatedAt ?? new Date(0),
   };
+}
+
+/**
+ * Undo the latest edit of a plan or refinement (`analyses.revert`). Plans edited before openCODE
+ * kept versions get Claude's text back, rendered again from the output it stored.
+ */
+export function revertPlanEdit(db: Db, analysisId: number, currentHash?: string): Analysis {
+  const a = getAnalysis(db, analysisId);
+  if (a.stage !== 'plan' && a.stage !== 'refine')
+    throw new ConflictError('Only a plan or refinement you edited can be reverted');
+  let original: string | undefined;
+  const parsed = PlanOutputSchema.safeParse(a.output);
+  if (a.userEdited && !a.versions.length && !parsed.success)
+    throw new ConflictError(
+      "This plan was edited before openCODE kept versions, and Claude's stored output can't be shown again (it is from an older format). Re-plan to get a fresh one",
+    );
+  if (a.userEdited && !a.versions.length && parsed.success) {
+    const item = getItem(db, a.itemId);
+    const repo = getRepo(db, item.repoId);
+    original = renderPlanMd(parsed.data, {
+      owner: repo.owner,
+      name: repo.name,
+      number: item.number,
+      kind: item.kind,
+      title: item.title,
+      model: a.model ?? '',
+    });
+  }
+  return revertAnalysisEdit(db, analysisId, original, currentHash);
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DbHandle } from '../db/client.js';
 import { ghIssue } from '../github/fixtures.js';
 import { normalizeIssue } from '../github/types.js';
-import { saveAnalysis, updateAnalysisByUser } from './analyses.js';
+import { listAnalyses, saveAnalysis, updateAnalysisByUser } from './analyses.js';
 import { createDraft, listDrafts, updateDraftBody } from './drafts.js';
 import { ConflictError } from './errors.js';
 import { lastPostEvent, recordEvent, spendSince } from './events.js';
@@ -241,6 +241,15 @@ describe('export/import', () => {
     } finally {
       fresh.close();
     }
+  });
+
+  it('imports a version-4 file from before analysis versions', () => {
+    seed(src.db);
+    const file = viaJson(exportDb(src.db)) as { analyses: Record<string, unknown>[] };
+    const v4 = { ...file, version: 4, analyses: file.analyses.map(({ versions: _v, ...a }) => a) };
+    importDb(dst.db, v4);
+    const [item] = listItems(dst.db);
+    expect(listAnalyses(dst.db, item!.id).map((a) => a.versions)).toEqual([[]]);
   });
 
   it('imports a version-2 file from before reproductions', () => {

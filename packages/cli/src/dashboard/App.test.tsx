@@ -11,7 +11,9 @@ import {
   threadDelayMs,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
-import { ProfileOutputSchema } from '@opencode/core';
+import { ProfileOutputSchema, schema } from '@opencode/core';
+
+const { items } = schema;
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -494,6 +496,65 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('Keys');
     await ui.press(KEY.esc);
     await ui.waitFor('Memory · octo/repo');
+    ui.app.unmount();
+  });
+
+  it('U marks unseen and keeps it so; Y reverts an edit and Z undoes a refinement, each after y', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    const item = daemon.h.db
+      .select()
+      .from(items)
+      .all()
+      .find((i) => i.number === 1 && i.kind === 'issue')!;
+    await ui.waitFor(/#1 Crash on start\s+analyzed/); // the list has reloaded with it selected
+    await ui.waitFor('Spent $0.05 on this item');
+    // Regression: the item stays unseen while it is still selected (no automatic mark-seen).
+    await ui.press('U');
+    await ui.waitFor('Marked octo/repo#1 unseen');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(
+      daemon.h.db
+        .select()
+        .from(items)
+        .all()
+        .find((i) => i.id === item.id)!.seen,
+    ).toBe(false);
+    await ui.press('U');
+    await ui.waitFor('Marked octo/repo#1 seen');
+
+    const c = await daemon.control.connect();
+    const [plan] = (await c.call('analyses.list', { itemId: item.id })) as { id: number }[];
+    await c.call('analyses.update', { id: plan!.id, outputMd: '# MY EDITED PLAN' });
+    c.close();
+    await ui.waitFor('MY EDITED PLAN');
+    await ui.press('Y');
+    await ui.waitFor("Replace the current plan of octo/repo#1 with Claude's version?");
+    expect(ui.screen()).toContain('Guard the null config'); // the text that comes back
+    await ui.press('y');
+    await ui.waitFor("Reverted: the plan is Claude's version again");
+    await ui.waitFor(/Plan {2}· {2}sonnet {2}· {2}\$0\.05 {2}· {2}\d+s ago\s+│[\s\S]*Guard the null config/); // refreshed
+    expect(ui.screen()).not.toContain('MY EDITED PLAN');
+
+    await ui.press('r', ...'smaller', KEY.enter);
+    await ui.waitFor('Plan refined');
+    await ui.waitFor('Spent $0.10 on this item'); // the detail shows the refinement
+    await ui.press('Z');
+    await ui.waitFor('Undo the latest refinement of octo/repo#1?');
+    await ui.press('n');
+    await ui.waitFor('tab issues/PRs');
+    await ui.press('Z');
+    await ui.waitFor('Undo the latest refinement');
+    await ui.press('y');
+    await ui.waitFor(/Undone: plan #\d+ is the current plan again/);
+    await new Promise((r) => setTimeout(r, 500)); // the detail reloads (plan and refinement look alike)
+    await ui.press('Z');
+    await ui.waitFor('The latest plan is not a refinement');
     ui.app.unmount();
   });
 

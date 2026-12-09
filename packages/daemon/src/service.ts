@@ -10,7 +10,9 @@ import {
   ConfigSchema,
   autoAnalysisFor,
   createRepo,
-  deleteAnalysis,
+  deleteAnalysisByUser,
+  revertPlanEdit,
+  undoRefinement,
   deleteDraft,
   deleteItem,
   acceptNote,
@@ -792,7 +794,18 @@ export class DaemonService {
       'analyses.update': h(z.object({ id: Id, outputMd: z.string().min(1) }).strict(), ({ id, outputMd }) =>
         touched(updateAnalysisByUser(db, id, outputMd)),
       ),
-      'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteAnalysis(db, id))),
+      // The user's own delete (recorded in events; an implementation is discarded instead).
+      'analyses.delete': h(z.object({ id: Id }).strict(), ({ id }) => touched(deleteAnalysisByUser(db, id))),
+      /** Undo the latest edit of a plan: its previous text (Claude's, or an earlier edit) is back. */
+      'analyses.revert': h(z.object({ id: Id, currentHash: z.string() }).strict(), ({ id, currentHash }) =>
+        touched(revertPlanEdit(db, id, currentHash)),
+      ),
+      /** Undo the latest refinement (`id`, pinned): the version it refined is current again. */
+      'analyses.undoRefine': h(z.object({ id: Id }).strict(), ({ id }) => {
+        const r = undoRefinement(db, id);
+        touched(r.current);
+        return r;
+      }),
       'cache.clear': h(
         z.union([
           z.object({ itemId: Id, includeUserEdited: z.boolean().optional() }).strict(),

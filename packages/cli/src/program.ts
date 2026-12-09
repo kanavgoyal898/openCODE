@@ -982,20 +982,30 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     });
   program
     .command('set <item>')
-    .description('change an item’s status or star')
+    .description('change an item’s status, star, or seen mark')
     .addOption(new Option('--status <status>').choices(ITEM_STATUSES))
     .option('--star')
     .option('--unstar')
-    .action(async (ref: string, o: { status?: string; star?: boolean; unstar?: boolean }) => {
-      const { item } = await itemByRef(ref);
-      const patch: Record<string, unknown> = {};
-      if (o.status) patch.status = o.status;
-      if (o.star) patch.starred = true;
-      if (o.unstar) patch.starred = false;
-      if (!Object.keys(patch).length) throw new UsageError('Nothing to change.');
-      await rpc('items.update', { id: item.id, patch });
-      out('Updated.');
-    });
+    .option('--unseen', 'mark it as not seen yet (it shows as new again)')
+    .option('--seen', 'mark it as seen')
+    .action(
+      async (
+        ref: string,
+        o: { status?: string; star?: boolean; unstar?: boolean; seen?: boolean; unseen?: boolean },
+      ) => {
+        const { item } = await itemByRef(ref);
+        const patch: Record<string, unknown> = {};
+        if (o.status) patch.status = o.status;
+        if (o.star) patch.starred = true;
+        if (o.unstar) patch.starred = false;
+        if (o.seen && o.unseen) throw new UsageError('Pass --seen or --unseen, not both.');
+        if (o.seen) patch.seen = true;
+        if (o.unseen) patch.seen = false;
+        if (!Object.keys(patch).length) throw new UsageError('Nothing to change.');
+        await rpc('items.update', { id: item.id, patch });
+        out('Updated.');
+      },
+    );
   for (const [name, status] of [
     ['ignore', 'ignored'],
     ['done', 'done'],
@@ -1034,23 +1044,67 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .description('plan of action + draft comment/review (cached; nothing is posted)')
     .option('--deep', 'use the deep model tier (Opus by default; costs more)')
     .option('--edit', 'edit the latest plan in $EDITOR instead (your version is kept)')
-    .action(async (ref: string, o: { deep?: boolean; edit?: boolean }) => {
-      const { item, ref: r } = await itemByRef(ref);
-      if (o.edit) {
-        const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
-        const latest = analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
-        if (!latest?.outputMd) throw new UsageError('No plan to edit yet.');
-        const edited = await io.edit(latest.outputMd, `plan-${item.number}.md`);
-        if (edited === latest.outputMd) return out('No changes.');
-        await rpc('analyses.update', { id: latest.id, outputMd: edited });
-        return out('Saved your plan. Automatic re-plans will keep it; `opencode refine` builds on it.');
-      }
-      running(o.deep ? 'Planning with the deep model' : 'Planning');
-      await showPlanResult(await rpc('analyze.plan', { itemId: item.id, tier: o.deep ? 'deep' : 'plan' }), {
-        id: item.id,
-        ref: formatRef(r),
-      });
-    });
+    .option('--revert', 'undo your latest edit of the plan (the text before it comes back)')
+    .option('--undo', 'undo the latest refinement (the plan it refined is current again)')
+    .option('-y, --yes', 'do not ask for confirmation (--revert, --undo)')
+    .action(
+      async (
+        ref: string,
+        o: { deep?: boolean; edit?: boolean; revert?: boolean; undo?: boolean; yes?: boolean },
+      ) => {
+        const { item, ref: r } = await itemByRef(ref);
+        if ([o.edit, o.revert, o.undo].filter(Boolean).length > 1)
+          throw new UsageError('Pass only one of --edit, --revert and --undo.');
+        if (o.revert || o.undo) {
+          const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
+          const latest = analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+          if (!latest) throw new UsageError('No plan yet.');
+          if (o.undo) {
+            if (latest.stage !== 'refine')
+              throw new UsageError('The latest plan is not a refinement; nothing to undo.');
+            await confirm(
+              `Delete refinement #${latest.id} of ${formatRef(r)} so the version before it is current again?`,
+              o.yes,
+              'undo',
+            );
+            const res = await rpc<{ current: WAnalysis }>('analyses.undoRefine', { id: latest.id });
+            return out(
+              `Undone. Plan #${res.current.id} (${res.current.stage}) is current again; drafts are kept as they are.`,
+            );
+          }
+          const versions = latest.versions ?? [];
+          if (!latest.userEdited && !versions.length) throw new UsageError('The plan has no edit to revert.');
+          const prev = versions.at(-1);
+          await confirm(
+            `Replace your current plan of ${formatRef(r)} with ${prev ? (prev.userEdited ? 'your previous edit' : "Claude's version") : "Claude's original (rendered again from its stored output)"}?`,
+            o.yes,
+            'revert',
+          );
+          // Pinned to the text the question was about: a newer edit is never replaced unseen.
+          const res = await rpc<WAnalysis>('analyses.revert', {
+            id: latest.id,
+            currentHash: draftBodyHash(latest.outputMd ?? ''),
+          });
+          return out(
+            `Reverted: the plan is now ${res.userEdited ? 'your previous edit' : "Claude's version"}. Run it again to undo further.`,
+          );
+        }
+        if (o.edit) {
+          const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
+          const latest = analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+          if (!latest?.outputMd) throw new UsageError('No plan to edit yet.');
+          const edited = await io.edit(latest.outputMd, `plan-${item.number}.md`);
+          if (edited === latest.outputMd) return out('No changes.');
+          await rpc('analyses.update', { id: latest.id, outputMd: edited });
+          return out('Saved your plan. Automatic re-plans will keep it; `opencode refine` builds on it.');
+        }
+        running(o.deep ? 'Planning with the deep model' : 'Planning');
+        await showPlanResult(await rpc('analyze.plan', { itemId: item.id, tier: o.deep ? 'deep' : 'plan' }), {
+          id: item.id,
+          ref: formatRef(r),
+        });
+      },
+    );
   program
     .command('refine <item> <message...>')
     .description('revise the latest plan with your instructions (resumes the same Claude session)')
@@ -1377,9 +1431,24 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .command('history <item>')
     .description('all stored analyses of an item, with model and cost')
     .option('--json')
-    .action(async (ref: string, o: { json?: boolean }) => {
+    .option('--delete <id>', 'delete one stored analysis (the next run calls Claude again)', int)
+    .option('-y, --yes', 'do not ask for confirmation (--delete)')
+    .action(async (ref: string, o: { json?: boolean; delete?: number; yes?: boolean }) => {
       const { item } = await itemByRef(ref);
       const list = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
+      if (o.delete !== undefined) {
+        const a = list.find((x) => x.id === o.delete);
+        if (!a)
+          throw new UsageError(`${ref} has no analysis #${o.delete} (see \`opencode history ${ref}\`).`);
+        if (a.stage === 'implement')
+          throw new UsageError(`Discard an implementation with \`opencode changes ${ref} --discard\`.`);
+        await confirm(
+          `Delete ${a.stage} #${a.id}${a.userEdited ? ' (edited by you)' : ''} of ${ref}? Its ${usd(a.costUsd)} stays in the spend history.`,
+          o.yes,
+        );
+        await rpc('analyses.delete', { id: a.id });
+        return out(`Deleted ${a.stage} #${a.id}.`);
+      }
       if (o.json) return json(list);
       if (!list.length) return out(s.dim('No analyses yet.'));
       out(
@@ -1389,7 +1458,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
             a.stage,
             a.model ?? '',
             usd(a.costUsd),
-            a.userEdited ? 'edited' : '',
+            a.userEdited
+              ? `edited${a.versions?.length ? ` (${a.versions.length} earlier version${a.versions.length === 1 ? '' : 's'})` : ''}`
+              : '',
             s.dim(ago(a.createdAt)),
           ]),
           ['id', 'stage', 'model', 'cost', '', 'when'],
