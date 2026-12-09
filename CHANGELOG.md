@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.0](https://github.com/kanavgoyal898/openCODE/compare/v3.4.0...v3.5.0) (2026-12-09)
+
+
+### Features
+
+* **cli:** show progress marks instead of metadata in the item list ([#81](https://github.com/kanavgoyal898/openCODE/issues/81)) ([6a052d1](https://github.com/kanavgoyal898/openCODE/commit/6a052d1ba82a4befcb4dfedbda682f0a118a0592))
+
 ## [3.4.0](https://github.com/kanavgoyal898/openCODE/compare/v3.3.0...v3.4.0) (2026-12-09)
 
 
