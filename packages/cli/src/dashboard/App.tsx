@@ -56,6 +56,7 @@ import {
   type WireItem,
 } from './model.js';
 import { fitHints, footerHints, HELP_ROWS } from './keys.js';
+import { paneLayout, repoBadges } from './layout.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
 import { initialState, reducer, type Confirm, type MemoryMode, type Pane, type PromptKind } from './state.js';
 
@@ -79,8 +80,6 @@ export interface DashboardProps {
 type ConnState = 'connecting' | 'connected' | 'disconnected';
 
 /** Wide terminals show repos, items and the detail side by side. */
-const WIDE = 120;
-const REPO_PANE = 28;
 
 const TONE: Record<LineTone, { color?: string; bold?: boolean; dimColor?: boolean }> = {
   title: { bold: true },
@@ -454,12 +453,22 @@ export function Dashboard(props: DashboardProps) {
 
   // ------------------------------------------------------------ layout
 
-  const wide = columns >= WIDE;
+  const repoLabel = Math.max(
+    0,
+    ...repos.map(
+      (r) =>
+        r.owner.length +
+        r.name.length +
+        3 +
+        repoBadges(overview?.counts[r.id]).reduce((n, b) => n + b.length + 1, 0),
+    ),
+  );
+  const layout = paneLayout(columns, ui.pane, repoLabel);
   const bodyHeight = Math.max(6, termRows - 3);
   /** Content rows inside a pane: the border takes 2 and the title 1. */
   const innerHeight = bodyHeight - 3;
-  const itemsWidth = wide ? Math.floor((columns - REPO_PANE) * 0.5) : columns;
-  const detailWidth = wide ? columns - REPO_PANE - itemsWidth : columns;
+  const itemsWidth = layout.items;
+  const detailWidth = layout.detail;
   const detailCols = detailWidth - 4;
   const lines: Line[] = useMemo(
     () =>
@@ -522,7 +531,7 @@ export function Dashboard(props: DashboardProps) {
     (ui.mode.type === 'view' ? viewLines.length : ui.mode.type === 'help' ? HELP_ROWS.length : 0) -
       innerHeight,
   );
-  const visiblePanes: readonly Pane[] = wide ? ['repos', 'items', 'detail'] : ['repos', 'items', 'detail'];
+  const visiblePanes: readonly Pane[] = ['repos', 'items', 'detail'];
 
   // ------------------------------------------------------------ actions
 
@@ -551,7 +560,7 @@ export function Dashboard(props: DashboardProps) {
   /** After a run: Claude's new suggested notes wait in the Memory view. */
   const suggestedToast = (r: { suggestions?: unknown[] }) => {
     const n = r.suggestions?.length ?? 0;
-    return n ? ` Claude suggested ${n} note${n === 1 ? '' : 's'} to remember (m to review).` : '';
+    return n ? ` ${n} suggested note${n === 1 ? '' : 's'} (m).` : '';
   };
   /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
   const itemRef = (i: WireItem) => {
@@ -1104,7 +1113,7 @@ export function Dashboard(props: DashboardProps) {
             itemId: i.id,
             tier,
           });
-          return `Plan ready (${cost(r)}).${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting for your review; nothing is posted until you approve it.' : ''}`;
+          return `Plan ready (${cost(r)}).${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
       );
     }
@@ -1458,8 +1467,10 @@ export function Dashboard(props: DashboardProps) {
       </Text>
       {status && (
         <Text dimColor>
-          queue {status.queue.running} running, {status.queue.pending} waiting · today{' '}
-          {spendOf(status.budget.spentUsd, status.budget.limitUsd)}
+          {status.queue.running + status.queue.pending
+            ? `queue ${status.queue.running} running, ${status.queue.pending} waiting · `
+            : ''}
+          today {spendOf(status.budget.spentUsd, status.budget.limitUsd)}
           {limitsCompact(status.claudeLimits) ? ` · ${limitsCompact(status.claudeLimits)}` : ''}
         </Text>
       )}
@@ -1549,12 +1560,7 @@ export function Dashboard(props: DashboardProps) {
     );
   } else {
     const repoPane = (
-      <Pane
-        title="Repos"
-        width={wide ? REPO_PANE : columns}
-        height={bodyHeight}
-        focused={ui.pane === 'repos'}
-      >
+      <Pane title="Repos" width={layout.repos} height={bodyHeight} focused={ui.pane === 'repos'}>
         {repos.length === 0 ? (
           <Text dimColor>{overview ? 'No repos yet.\nPress n to watch one.' : 'Loading…'}</Text>
         ) : (
@@ -1567,16 +1573,11 @@ export function Dashboard(props: DashboardProps) {
                   {r.settings.paused ? '‖ ' : '  '}
                   {r.owner}/{r.name}
                 </Text>
-                {c?.unseen ? (
-                  <Box flexShrink={0}>
-                    <Text color="yellow">{` ${c.unseen} new`}</Text>
+                {repoBadges(c).map((b) => (
+                  <Box key={b} flexShrink={0}>
+                    <Text color={b.endsWith(' new') ? 'yellow' : 'magenta'}>{` ${b}`}</Text>
                   </Box>
-                ) : null}
-                {c?.suggestedNotes ? (
-                  <Box flexShrink={0}>
-                    <Text color="magenta">{` ${c.suggestedNotes} notes`}</Text>
-                  </Box>
-                ) : null}
+                ))}
               </Box>
             );
           })
@@ -1633,18 +1634,13 @@ export function Dashboard(props: DashboardProps) {
         ))}
       </Pane>
     );
-    body = wide ? (
+    const pane = { repos: repoPane, items: itemPane, detail: detailPane };
+    body = (
       <Box>
-        {repoPane}
-        {itemPane}
-        {detailPane}
+        {layout.show.map((p) => (
+          <Box key={p}>{pane[p]}</Box>
+        ))}
       </Box>
-    ) : ui.pane === 'repos' ? (
-      repoPane
-    ) : ui.pane === 'detail' ? (
-      detailPane
-    ) : (
-      itemPane
     );
   }
 

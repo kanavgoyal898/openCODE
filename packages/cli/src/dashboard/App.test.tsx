@@ -242,9 +242,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       expect(s).toContain('I can take this');
       expect(s).toContain('bob (contributor)');
       // A bot is one (wrapped) line: header and the start of its text, no indented body.
-      expect(s).toMatch(
-        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*\n[^\n]*│ Deploy preview ready/,
-      );
+      expect(s).toMatch(/netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*Deploy\s/);
       expect(s).toContain('evil \\u{1b}[2J'); // shown, not interpreted
       expect(s).not.toContain('The oldest comment');
       await ui.press(KEY.right, 'C');
@@ -486,7 +484,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('p');
-    await ui.waitFor('Claude suggested 3 notes to remember (m to review)');
+    await ui.waitFor('3 suggested notes (m)');
     await ui.waitFor(/octo\/repo\s+3 notes/); // the repo badge, not the detail pane's line
 
     await ui.press('m');
@@ -668,6 +666,20 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(s).not.toContain('Backlog');
     await ui.press(KEY.esc);
     await ui.waitFor('▾ Backlog (1)'); // #1 left the backlog when it was planned
+    ui.app.unmount();
+  });
+
+  it('shows the items and the detail side by side on a medium terminal', async () => {
+    await addRepo();
+    const ui = mount({ columns: 100, rows: 30 });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down);
+    const s = await ui.waitFor('p  plan this item');
+    expect(s).toContain('▾ Backlog (2)'); // the list stays in view
+    expect(s).not.toContain('Repos');
+    // The repo list takes the items' place while it has the focus.
+    await ui.press(KEY.left);
+    await ui.waitFor(/Repos[\s\S]*p {2}plan this item/);
     ui.app.unmount();
   });
 
