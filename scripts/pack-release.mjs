@@ -75,7 +75,8 @@ const TARGETS = {
   '@opencode/daemon': 'lib/daemon/dist/index.js',
   '@opencode/daemon/bin': 'lib/daemon/dist/bin.js',
 };
-const SPECIFIER = /(['"])(@opencode\/[a-z]+(?:\/[a-z]+)?)\1/g;
+// Any quoted `@opencode/...` string: each must be in TARGETS, or the build fails.
+const SPECIFIER = /(['"])(@opencode\/[^'"\s]+)\1/g;
 
 function* jsFiles(dir) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -123,10 +124,89 @@ writeFileSync(
       bin: { opencode: 'dist/bin.js' },
       files: ['dist', 'lib'],
       dependencies,
+      // Shipped inside the package, so npm installs exactly these and fetches nothing (see below).
+      bundleDependencies: Object.keys(dependencies),
     },
     null,
     2,
   ) + '\n',
+);
+
+/**
+ * Ship every dependency, direct and transitive, at the version in the root package-lock.json (the
+ * one CI tested). npm ignores an npm-shrinkwrap.json in a tarball installed by URL, so instead the
+ * exact tree is installed into the staging folder and bundled. better-sqlite3 ships its prebuilt
+ * binaries for every platform inside its own package, so nothing needs building at install time.
+ * Entries are found the way Node resolves them: the nearest `node_modules/<dep>` upwards.
+ */
+const lock = read('package-lock.json').packages;
+function locate(from, dep) {
+  for (let dir = from; ;) {
+    const at = `${dir ? `${dir}/` : ''}node_modules/${dep}`;
+    if (lock[at]) return at;
+    if (!dir) return undefined;
+    const i = dir.lastIndexOf('/node_modules/');
+    dir = i === -1 ? '' : dir.slice(0, i);
+  }
+}
+const pinned = {};
+const pending = Object.keys(pkgs).map((n) => [`packages/${n}`, pkgs[n].dependencies ?? {}, {}]);
+while (pending.length) {
+  const [from, deps, optional] = pending.pop();
+  for (const dep of Object.keys({ ...deps, ...optional })) {
+    if (dep.startsWith('@opencode/')) continue;
+    const at = locate(from, dep);
+    if (!at) {
+      if (dep in optional) continue; // an optional or peer dependency nothing installed
+      throw new Error(`${dep} (needed by ${from}) is not in package-lock.json: run \`npm install\``);
+    }
+    if (at.startsWith('packages/'))
+      throw new Error(`${at}: nested in a workspace, which the package can't mirror`);
+    if (pinned[at]) continue;
+    // Dev-only in the root lockfile: an optional peer (e.g. a drizzle driver's types) nothing at runtime uses.
+    if (lock[at].dev) {
+      if (dep in optional) continue;
+      throw new Error(`${at} is a runtime dependency of ${from} but dev-only in package-lock.json`);
+    }
+    const { devOptional, ...entry } = lock[at];
+    if (devOptional) entry.optional = true;
+    if (entry.hasInstallScript)
+      throw new Error(`${at} has an install script, which a bundled package can't run`);
+    pinned[at] = entry;
+    pending.push([
+      at,
+      entry.dependencies ?? {},
+      { ...entry.optionalDependencies, ...entry.peerDependencies },
+    ]);
+  }
+}
+const sorted = Object.fromEntries(Object.entries(pinned).sort(([a], [b]) => a.localeCompare(b)));
+const stageLock = {
+  name: PACKAGE_NAME,
+  version,
+  lockfileVersion: 3,
+  requires: true,
+  packages: { '': { name: PACKAGE_NAME, version, license: 'MIT', dependencies }, ...sorted },
+};
+writeFileSync(join(stage, 'package-lock.json'), JSON.stringify(stageLock, null, 2) + '\n');
+execFileSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--silent'], {
+  cwd: stage,
+  stdio: 'inherit',
+});
+for (const [at, e] of Object.entries(sorted)) {
+  const p = join(stage, at, 'package.json');
+  if (!existsSync(p)) {
+    if (e.optional) continue;
+    throw new Error(`${at} was not installed into the package`);
+  }
+  const got = JSON.parse(readFileSync(p, 'utf8')).version;
+  if (got !== e.version) throw new Error(`${at}: installed ${got}, locked ${e.version}`);
+}
+// What the smoke test checks the installed package against.
+writeFileSync(
+  join(outDir, 'pinned.json'),
+  JSON.stringify(Object.fromEntries(Object.entries(sorted).map(([at, e]) => [at, e.version])), null, 2) +
+    '\n',
 );
 
 const packed = execFileSync('npm', ['pack', '--silent', '--pack-destination', outDir], {

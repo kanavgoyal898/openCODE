@@ -20,6 +20,14 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      # Until the package is attached, keep `releases/latest` on the previous release, so the
+      # documented install URL never points at a release without opencode.tgz (ADR 0012).
+      - name: Hold the release back from latest
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
 
   # Attach the installable package to the release (ADR 0012):
   #   npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
@@ -42,8 +50,10 @@ jobs:
       - run: npm run build
       - run: npm run release:pack
       - run: npm run release:smoke
-      - name: Upload to the release
+      - name: Upload to the release and make it latest
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: gh release upload "$TAG" out/release/opencode.tgz "out/release/opencode-${TAG#v}.tgz" --clobber
+        run: |
+          gh release upload "$TAG" out/release/opencode.tgz "out/release/opencode-${TAG#v}.tgz" --clobber
+          gh release edit "$TAG" --prerelease=false --latest

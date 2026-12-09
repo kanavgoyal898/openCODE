@@ -287,7 +287,15 @@ opencode daemon install                  # optional: start the daemon at login
 
 A specific version: `npm install -g https://github.com/kanavgoyal898/openCODE/releases/download/vX.Y.Z/opencode-X.Y.Z.tgz`. To run your own changes instead, see [Running from source](#running-from-source-without-touching-your-real-data).
 
-**Installed from a checkout before?** Remove that first, because both provide the `opencode` command: `npm uninstall -g @opencode/cli`. Your data in `~/.opencode` is kept.
+**Installed from a checkout before?** Both provide the `opencode` command, and the old daemon (and login service, if you installed one) still runs the checkout's code. Switch over like this; your data in `~/.opencode` is kept:
+
+```bash
+opencode daemon uninstall        # only if you installed the login service
+opencode daemon stop
+npm uninstall -g @opencode/cli
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
+opencode daemon install          # only if you want the login service again
+```
 
 Check that it worked:
 

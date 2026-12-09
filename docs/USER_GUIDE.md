@@ -114,9 +114,17 @@ npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/downloa
 opencode status        # starts the daemon and prints its state
 ```
 
-That's all: nothing is cloned or built on your machine, and npm fetches the few libraries openCODE uses (including a prebuilt SQLite). To install a specific version, use its file instead: `https://github.com/kanavgoyal898/openCODE/releases/download/vX.Y.Z/opencode-X.Y.Z.tgz`.
+That's all: nothing is cloned or built on your machine, and nothing else is downloaded: the package (about 18 MB) contains every library openCODE uses, at the exact versions it was tested with, including SQLite prebuilt for macOS, Linux and Windows. To install a specific version, use its file instead: `https://github.com/kanavgoyal898/openCODE/releases/download/vX.Y.Z/opencode-X.Y.Z.tgz`.
 
-**If you installed openCODE from a checkout before** (`npm install -g ./packages/cli`), remove that first, because both provide the `opencode` command: `npm uninstall -g @opencode/cli`. Your data in `~/.opencode` is kept.
+**If you installed openCODE from a checkout before** (`npm install -g ./packages/cli`): Both provide the `opencode` command, and the old daemon (and login service, if you installed one) still runs the checkout's code. Switch over like this; your data in `~/.opencode` is kept:
+
+```bash
+opencode daemon uninstall        # only if you installed the login service
+opencode daemon stop
+npm uninstall -g @opencode/cli
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
+opencode daemon install          # only if you want the login service again
+```
 
 **Another program called `opencode`?** The opencode.ai coding agent uses the same command name, so the two can't be installed side by side. `which -a opencode` shows which one runs.
 
@@ -140,7 +148,7 @@ npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/downloa
 opencode daemon restart
 ```
 
-Always restart the daemon after upgrading. If the dashboard or a command says **"method not found"** or mentions a **protocol version**, the old daemon is still running: `opencode daemon restart` fixes it. Database changes are applied automatically when the new daemon starts.
+Always restart the daemon after upgrading. `opencode --version` shows the version you now have; to install a particular one, use its versioned file (see [Install](#install)). If the dashboard or a command says **"method not found"** or mentions a **protocol version**, the old daemon is still running: `opencode daemon restart` fixes it. Database changes are applied automatically when the new daemon starts.
 
 ### Uninstall
 

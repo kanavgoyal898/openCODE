@@ -7,9 +7,9 @@
  * Usage: node scripts/smoke-release.mjs out/release/opencode.tgz
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const tgz = resolve(process.argv[2] ?? 'out/release/opencode.tgz');
 const version = JSON.parse(
@@ -30,7 +30,9 @@ let opencode;
 const run = (...args) => execFileSync(opencode, args, { env, encoding: 'utf8', timeout: 60_000 }).trim();
 try {
   step(`installing ${tgz}`);
-  execFileSync('npm', ['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', tgz], {
+  // Offline, with an empty cache: the package must need nothing from the registry.
+  const npmArgs = ['install', '--global', '--prefix', prefix, '--offline', '--cache', join(base, 'cache')];
+  execFileSync('npm', [...npmArgs, '--no-audit', '--no-fund', tgz], {
     stdio: 'inherit',
     env: { ...process.env, npm_config_update_notifier: 'false' },
   });
@@ -64,7 +66,21 @@ try {
   step('dashboard modules load');
 
   if (run('config', 'get', 'analysis.auto') !== 'off') throw new Error('config get failed');
-  if (!run('repos').includes('No repositories')) step('repos: listed');
+  const repos = run('repos');
+  if (!repos.includes('No repositories')) throw new Error(`unexpected repos output:\n${repos}`);
+  step('repos: empty, as expected');
+
+  // Every bundled dependency is installed at the version pack-release.mjs locked (the one CI tested).
+  const pinned = JSON.parse(readFileSync(join(dirname(tgz), 'pinned.json'), 'utf8'));
+  let checked = 0;
+  for (const [at, want] of Object.entries(pinned)) {
+    const p = join(installed, at, 'package.json');
+    if (!existsSync(p)) continue; // optional, not for this platform
+    const got = JSON.parse(readFileSync(p, 'utf8')).version;
+    if (got !== want) throw new Error(`${at}: installed ${got}, pinned ${want}`);
+    checked++;
+  }
+  step(`dependencies: ${checked} installed at their pinned versions`);
   run('db', 'export', '-o', join(base, 'backup.json'));
   step('db export: ok');
 } finally {
