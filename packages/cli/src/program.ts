@@ -1085,9 +1085,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
             id: latest.id,
             currentHash: draftBodyHash(latest.outputMd ?? ''),
           });
-          return out(
-            `Reverted: the plan is now ${res.userEdited ? 'your previous edit' : "Claude's version"}. Run it again to undo further.`,
-          );
+          return out(`Reverted: the plan is now ${revertedTo(res)}.`);
         }
         if (o.edit) {
           const analyses = await rpc<WAnalysis[]>('analyses.list', { itemId: item.id });
@@ -1822,4 +1820,11 @@ export async function runCli(argv: string[], io: Io, opts: CliOptions): Promise<
   } finally {
     done();
   }
+}
+
+/** What a revert brought back, and whether there is anything left to revert. */
+export function revertedTo(a: { userEdited: boolean; versions?: unknown[] }): string {
+  // Not edited and no earlier versions: Claude's original, the end of the line.
+  if (!a.userEdited && !a.versions?.length) return "Claude's original; there is nothing further to revert";
+  return `${a.userEdited ? 'your previous edit' : "Claude's version"}. Revert again to go back further`;
 }

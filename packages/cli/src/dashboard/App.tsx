@@ -689,11 +689,13 @@ export function Dashboard(props: DashboardProps) {
         });
       case 'revertEdit':
         return act('Reverting the edit', async (conn) => {
-          const r = await conn.call<{ userEdited: boolean }>('analyses.revert', {
+          const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
             id: c.analysisId,
             currentHash: c.currentHash,
           });
-          return `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y undoes further.`;
+          return !r.userEdited && !r.versions?.length
+            ? "Reverted: the plan is Claude's original again. Nothing further to revert."
+            : `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y goes back further.`;
         });
       case 'deleteNote':
         return act('Deleting the note', async (conn) => {

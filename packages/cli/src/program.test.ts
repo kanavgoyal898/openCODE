@@ -5,7 +5,7 @@ import { opencodePaths } from '@opencode/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
-import { runCli, type CliOptions } from './program.js';
+import { revertedTo, runCli, type CliOptions } from './program.js';
 import { stripAnsi } from './format.js';
 import { outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
@@ -148,7 +148,14 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect(plain((await cli('history octo/repo#1')).out)).toContain('edited (1 earlier version)');
     // Without a terminal it asks for --yes rather than reverting silently.
     expect((await cli('plan octo/repo#1 --revert')).code).not.toBe(0);
-    expect((await cli('plan octo/repo#1 --revert -y')).out).toContain("the plan is now Claude's version");
+    // Regression: at Claude's original it says there's nothing further, not "run it again".
+    const reverted = (await cli('plan octo/repo#1 --revert -y')).out;
+    expect(reverted).toContain("the plan is now Claude's original; there is nothing further to revert");
+    expect(reverted).not.toContain('again to go back further');
+    expect(revertedTo({ userEdited: true, versions: [{}] })).toBe(
+      'your previous edit. Revert again to go back further',
+    );
+    expect(revertedTo({ userEdited: false, versions: [{}] })).toContain("Claude's version. Revert again");
     expect((await cli('show octo/repo#1')).out).not.toContain('MY EDIT');
     expect((await cli('plan octo/repo#1 --revert -y')).err).toContain('no edit to revert');
 
