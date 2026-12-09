@@ -52,8 +52,8 @@ describe('fence', () => {
   });
   it('strips Unicode tag (ASCII smuggling) chars and variation selectors, keeps emoji/ZWNJ', () => {
     const smuggled = [...'ignore'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
-    const out = fence('item', `hi${smuggled}\u{E0101} 👩\u200D💻 می\u200Cخواهم`);
-    expect(out).toContain('hi 👩\u200D💻 می\u200Cخواهم');
+    const out = fence('item', `hi${smuggled}\u{E0101} \u{1F469}\u200D\u{1F4BB} می\u200Cخواهم`);
+    expect(out).toContain('hi \u{1F469}\u200D\u{1F4BB} می\u200Cخواهم');
     expect([...out].some((c) => c.codePointAt(0)! >= 0xe0000)).toBe(false);
   });
   it('neutralises tags split by the joiners it keeps', () => {

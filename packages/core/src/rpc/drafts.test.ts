@@ -8,7 +8,7 @@ describe('draft text helpers', () => {
   });
 
   it('flags controls and bidi overrides but not normal text', () => {
-    expect(hasDeceptiveChars('Hello\n\tworld\r\n — “quotes” émoji 👍')).toBe(false);
+    expect(hasDeceptiveChars('Hello\n\tworld\r\n — “quotes” émoji \u{1F44D}')).toBe(false);
     for (const t of ['\x1b[2J', '\u0085', '‮', '⁦', '\x7f', '\x00']) expect(hasDeceptiveChars(t)).toBe(true);
     expect(showDeceptiveChars('a\x1b[8mb‮c')).toBe('a\\u{1b}[8mb\\u{202e}c');
   });

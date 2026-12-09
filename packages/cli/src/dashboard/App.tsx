@@ -1469,11 +1469,19 @@ export function Dashboard(props: DashboardProps) {
             return (
               <Box key={r.id} justifyContent="space-between">
                 <Text wrap="truncate-end" inverse={sel && ui.pane === 'repos'} bold={sel}>
-                  {r.settings.paused ? '⏸ ' : '  '}
+                  {r.settings.paused ? '‖ ' : '  '}
                   {r.owner}/{r.name}
                 </Text>
-                {c?.unseen ? <Text color="yellow"> {c.unseen} new</Text> : null}
-                {c?.suggestedNotes ? <Text color="magenta"> {c.suggestedNotes}✎</Text> : null}
+                {c?.unseen ? (
+                  <Box flexShrink={0}>
+                    <Text color="yellow">{` ${c.unseen} new`}</Text>
+                  </Box>
+                ) : null}
+                {c?.suggestedNotes ? (
+                  <Box flexShrink={0}>
+                    <Text color="magenta">{` ${c.suggestedNotes} notes`}</Text>
+                  </Box>
+                ) : null}
               </Box>
             );
           })
@@ -1638,7 +1646,7 @@ function RowView(props: {
   return (
     <Box width={props.width}>
       <Text color="yellow">{unseen ? '●' : ' '}</Text>
-      <Text color="yellow">{i.starred ? '★' : ' '}</Text>
+      <Text color="yellow">{i.starred ? '*' : ' '}</Text>
       <Box flexGrow={1} flexShrink={1} marginLeft={1}>
         <Text
           wrap="truncate-end"

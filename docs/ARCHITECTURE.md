@@ -332,16 +332,18 @@ Each GitHub Release carries `opencode.tgz`, installed with `npm install -g https
 
 ## Build order
 
-1. ✅ Monorepo scaffold, config, DB schema and migrations.
-2. ✅ Core: GitHub client and poller, repo mirror, Claude runner, profile builder.
-   2b. ✅ Core: `store/*` CRUD modules + export/import.
-3. ✅ Core: triage/plan pipeline with caching, tiered models and the budget guard.
-4. ✅ Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
-5. ✅ CLI commands (`packages/cli`: a thin RPC client that never loads SQLite and starts the daemon on demand; see the README). `daemon install` (launchd/systemd) follows with step 8.
-6. ✅ VS Code extension (removed in 2.0; the dashboard in step 9 replaced it): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
+All of these steps are done.
+
+1. Monorepo scaffold, config, DB schema and migrations.
+2. Core: GitHub client and poller, repo mirror, Claude runner, profile builder.
+   2b. Core: `store/*` CRUD modules + export/import.
+3. Core: triage/plan pipeline with caching, tiered models and the budget guard.
+4. Daemon: scheduler, job queue, unix-socket RPC with a subscribe stream, OS notifications.
+5. CLI commands (`packages/cli`: a thin RPC client that never loads SQLite and starts the daemon on demand; see the README). `daemon install` (launchd/systemd) follows with step 8.
+6. VS Code extension (removed in 2.0; the dashboard in step 9 replaced it): sidebar tree, commands, `opencode:` FileSystemProvider for the profile, plans and drafts, draft CodeLens, status bar, notifications, daemon auto-start and reconnect. The pure modules (`connection`, `docs`, `uris`, `model`) have no `vscode` import and are unit-tested. Approve & Post comes with step 7.
 7. Approval actions:
-   7a. ✅ Post an approved comment or review (`drafts.post`, `opencode draft post`, dashboard `a`).
-   7b. ✅ Implement in a worktree (`implement.*`, `opencode implement` / `changes`, dashboard `i` and `v`).
-   7c. ✅ Open a PR (`pr.open`, `opencode pr`, dashboard `o`).
-8. ✅ Packaging: `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.
-9. ✅ Terminal dashboard (`opencode dashboard`, also `opencode` alone in a terminal): repos, Issues / Pull requests with Backlog and Done groups, and item details side by side; every approval action behind the same confirmations as the CLI (posting shows the exact text, pinned by its hash); live updates from the subscribe stream; reconnects with backoff. Tested end-to-end against an in-process daemon with faked GitHub and Claude.
+   7a. Post an approved comment or review (`drafts.post`, `opencode draft post`, dashboard `a`).
+   7b. Implement in a worktree (`implement.*`, `opencode implement` / `changes`, dashboard `i` and `v`).
+   7c. Open a PR (`pr.open`, `opencode pr`, dashboard `o`).
+8. Packaging: `opencode daemon install/uninstall` writes a launchd agent or a `systemd --user` unit. The unit restarts the daemon only after a crash, and it carries `PATH` (and `OPENCODE_HOME`) but never a token.
+9. Terminal dashboard (`opencode dashboard`, also `opencode` alone in a terminal): repos, Issues / Pull requests with Backlog and Done groups, and item details side by side; every approval action behind the same confirmations as the CLI (posting shows the exact text, pinned by its hash); live updates from the subscribe stream; reconnects with backoff. Tested end-to-end against an in-process daemon with faked GitHub and Claude.

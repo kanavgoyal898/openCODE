@@ -98,7 +98,7 @@ const ITEM_STATUSES = [
 /** Shown under `opencode inbox --help` (and backlog/items). */
 const LIST_HELP = `
 Columns:
-  ●  unseen (you haven't opened it)   ★  starred
+  ●  unseen (you haven't opened it)   *  starred
   STATUS   backlog → new → triaged → analyzed → approved → implementing → done (or ignored)
   LABELS   the item's GitHub labels
   UPDATED  time since the last change on GitHub
@@ -364,7 +364,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       .join(' · ');
   };
   const marks = (i: WItem) =>
-    (i.seen || !INBOX_STATUSES.has(i.status) ? ' ' : s.yellow('●')) + (i.starred ? s.yellow('★') : ' ');
+    (i.seen || !INBOX_STATUSES.has(i.status) ? ' ' : s.yellow('●')) + (i.starred ? s.yellow('*') : ' ');
   const labelsText = (labels: string[]) => truncate(labels.map(line1).join(', '), 30);
   const itemTable = (items: WItem[], repos: Map<number, WRepo>) =>
     table(
@@ -407,7 +407,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       [
         item.kind === 'pr' ? 'Pull request' : 'Issue',
         item.state,
-        statusColor(item.status) + (item.starred ? ` ${s.yellow('★')}` : ''),
+        statusColor(item.status) + (item.starred ? ` ${s.yellow('*')}` : ''),
         item.author ? `by ${line1(item.author)}` : '',
         item.ghUpdatedAt ? `updated ${ago(item.ghUpdatedAt)}` : '',
       ]

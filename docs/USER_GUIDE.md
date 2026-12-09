@@ -206,7 +206,7 @@ Statuses move forward as work happens: `new → triaged → analyzed → impleme
 
 - **● (unseen)** means you haven't looked at the item yet. Resting the cursor on it in the dashboard for a moment, or running `opencode show`, marks it seen.
 - **U** in the dashboard, or `opencode set <item> --unseen`, marks it unseen again. In the dashboard it stays unseen while it is still selected; **U** again marks it seen.
-- **★ (starred)** is your own bookmark: **s**, or `opencode set <item> --star` / `--unstar`.
+- **`*` (starred)** is your own bookmark: **s**, or `opencode set <item> --star` / `--unstar`.
 
 ### Analyses
 
@@ -256,19 +256,19 @@ Run `opencode` (or `opencode dashboard`, or `opencode ui`). It needs an interact
 
 ```
 openCODE ● connected  queue 0 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
-┌ Repos ─────────┐┌ owner/name · polled 2m ago ─────────────┐┌ The selected item ───────────────────┐
-│ owner/name 2 new│ Issues 41   Pull requests 2             ││ Crash when the config is empty        │
-│ other/repo     ││ ● ★ Crash when the config… analyzed easy ││ Description · Comments · Triage       │
-│ ⏸ old/repo     ││     Question about the roadmap      3d  ││ Plan · Reproduction · Drafts · Notes  │
-│                ││ ▸ Backlog (37)                          ││                                      │
-│                ││ ▸ Done and ignored (12)                 ││                                      │
-└────────────────┘└─────────────────────────────────────────┘└──────────────────────────────────────┘
+┌ Repos ───────────┐┌ owner/name · polled 2m ago ──────────────┐┌ The selected item ─────────────────────┐
+│ owner/name 2 new ││ Issues 41   Pull requests 2              ││ Crash when the config is empty         │
+│ other/repo       ││ ● * Crash when the config…  analyzed     ││ Description · Comments · Triage        │
+│ ‖ old/repo       ││   Question about the roadmap    3d       ││ Plan · Reproduction · Drafts · Notes   │
+│                  ││ ▸ Backlog (37)                           ││                                        │
+│                  ││ ▸ Done and ignored (12)                  ││                                        │
+└──────────────────┘└──────────────────────────────────────────┘└────────────────────────────────────────┘
 Plan ready. A draft reply is waiting for your review.
 ↑↓ move · tab issues/PRs · t triage · p plan · a post · ? help · q quit
 ```
 
 - **Top line:** the connection to the daemon, the job queue, today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
-- **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2✎` means two suggested notes are waiting; ⏸ means paused.
+- **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2 notes` (in magenta) means two suggested notes are waiting for your review; `‖` means paused.
 - **Items pane:** the selected repo's **Issues** and **Pull requests**, as on GitHub's tabs. Active items come first; **▸ Backlog** and **▸ Done and ignored** are collapsed groups underneath (**enter** expands one). Each row shows the status, difficulty, comment count (`3c`), labels and time since the last activity. Items triaged as not relevant are dimmed.
 - **Detail pane:** the item's header, the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), the triage, the plan, the reproduction, the implementation, open drafts, a history of what was posted, and your notes.
 - **Bottom:** the latest message, then the keys that fit what is selected.
@@ -401,7 +401,7 @@ Every command talks to the daemon and starts it if needed. Add `--help` to any c
 | `opencode show <item> [--json]` | One item: header, triage, plan, implementation, drafts, notes, memory used, and what to do next. Marks it seen. |
 | `opencode track <item>`         | Fetch one issue or PR now, even one outside your filters                                                        |
 
-`inbox`, `backlog` and `items` accept `--status <status>`, `--kind issue|pr`, `--starred`, `--unseen`, `--limit <n>` (rows per section, up to 500; default 50) and `--json`. In their output, **●** means unseen, **★** starred, **LABELS** are the GitHub labels and **UPDATED** is the time since the last change on GitHub.
+`inbox`, `backlog` and `items` accept `--status <status>`, `--kind issue|pr`, `--starred`, `--unseen`, `--limit <n>` (rows per section, up to 500; default 50) and `--json`. In their output, **●** means unseen, **`*`** starred, **LABELS** are the GitHub labels and **UPDATED** is the time since the last change on GitHub.
 
 ### Changing items
 
@@ -538,7 +538,7 @@ Notes go into every prompt for that repo or item. Adding or editing one changes 
 
 ### Review Claude's suggested notes
 
-After a run that suggested notes, openCODE tells you, and the repo shows `2✎`. Review them with **m** in the dashboard, or:
+After a run that suggested notes, openCODE tells you, and the repo shows `2 notes` in magenta. Review them with **m** in the dashboard, or:
 
 ```bash
 opencode memory owner/name          # profile, notes in use, suggestions waiting

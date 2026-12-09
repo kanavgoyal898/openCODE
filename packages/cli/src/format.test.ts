@@ -62,7 +62,7 @@ describe('format', () => {
     expect(age('not a date')).toBe('—');
     expect(ago('not a date')).toBe('—');
     expect(stripAnsi(table([['修复崩溃', 'x']]))).toBe('修复崩溃  x');
-    expect(truncate('ab🚀🚀cd', 4)).toBe('ab…'); // never splits the emoji
+    expect(truncate('ab\u{1F680}\u{1F680}cd', 4)).toBe('ab…'); // never splits an emoji
     expect(truncate('修复崩溃问题', 5)).toBe('修复…');
     const c = styles(true);
     const md = [

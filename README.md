@@ -19,7 +19,7 @@ You use it from the **terminal dashboard** (run `opencode`: a full-screen, live 
 
 > **Status: stable.** Install it with one command from the latest GitHub Release (`npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz`); see [Quick start](#quick-start).
 
-> **📖 The [user guide](docs/USER_GUIDE.md)** explains everything in detail: what runs on its own and what waits for you, every dashboard key and command with its options, step-by-step workflows, costs and the Claude plan usage bars, configuration, undo and reset, and troubleshooting. This README is the overview.
+> **The [user guide](docs/USER_GUIDE.md)** explains everything in detail: what runs on its own and what waits for you, every dashboard key and command with its options, step-by-step workflows, costs and the Claude plan usage bars, configuration, undo and reset, and troubleshooting. This README is the overview.
 
 ## Contents
 
@@ -358,8 +358,8 @@ flowchart TB
   status["<b>Status line</b><br/>openCODE ● connected · queue 0 running, 1 waiting · today $0.42 of $5.00"]
   subgraph panes[" "]
     direction LR
-    repos["<b>Repos</b><br/>facebook/react  2 new<br/>octo/lib<br/>⏸ old/repo (paused)"]
-    items["<b>facebook/react · polled 2m ago</b><br/>Issues 41 · Pull requests 2<br/>● ★ Crash when the config is empty · analyzed easy 3c · bug · 2h<br/>Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
+    repos["<b>Repos</b><br/>facebook/react  2 new<br/>octo/lib<br/>‖ old/repo (paused)"]
+    items["<b>facebook/react · polled 2m ago</b><br/>Issues 41 · Pull requests 2<br/>● * Crash when the config is empty · analyzed easy 3c · bug · 2h<br/>Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
     detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Description and comments<br/>Triage · haiku: relevant, bug, easy<br/>Plan · sonnet · $0.08<br/>Comment draft, only on your machine"]
     repos --> items --> detail
   end
@@ -368,7 +368,7 @@ flowchart TB
 ```
 
 - **Three panes** at 120 columns or wider: your repos, the selected repo's **Issues** and **Pull requests** (as on GitHub's tabs, with active items first and **Backlog** and **Done & ignored** underneath), and the selected item's details: triage, plan, implementation, drafts and notes. Narrower terminals show one pane at a time; **enter** opens an item and **esc** goes back.
-- **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`★`** marks starred items. Items triaged as not relevant are dimmed.
+- **`●`** marks items you haven't looked at; looking at one for a moment marks it seen. **`*`** marks starred items. Items triaged as not relevant are dimmed.
 - **Each row** shows the item's status once it's past `new` (`triaged`, `analyzed`, `implementing`…), the triaged difficulty, the number of comments (`3c`), its labels and the time since its last activity. The item pane's title says when the repo was last polled, its `auto` setting if it has one, and whether it is paused. A poll that finds new items shows a message (and rings the bell).
 - **The detail pane** starts with the item's header (kind, state, status, draft PR, author, comment count, PR head commit), a **Queued for analysis** line while it waits in the queue, and what Claude has cost for this item so far, failed runs included. Then come the **Description** the author wrote (the start of it, without the template instructions GitHub hides; **g** opens the rest on GitHub), the **Comments**, the triage, the plan, the **Reproduction** (its verdict, the command openCODE ran and the end of its output), the implementation, open drafts, a **History** of what was posted (with links) or discarded, and your notes.
 - **Comments** (issue comments, PR reviews and review comments) load from GitHub once the cursor rests on an item that has any. The latest 5 are shown, each cut short, and bots take one line; **C** shows all of the latest 40 in full. The daemon keeps them in memory for up to 5 minutes, or until a poll sees the item change on GitHub, so moving around the list doesn't use up your GitHub rate limit.
@@ -435,7 +435,7 @@ What the output looks like:
 $ opencode inbox
 Issues (2)
     ITEM                STATUS    LABELS                 UPDATED  TITLE
-●★  facebook/react#123  analyzed  bug, good first issue  2h       Crash when the config is empty
+●*  facebook/react#123  analyzed  bug, good first issue  2h       Crash when the config is empty
     facebook/react#98   triaged   question               3d       Question about the roadmap
 
 Pull requests (1)
@@ -445,7 +445,7 @@ Pull requests (1)
 2 issues · 1 pull request · 2 unseen · --help explains the columns
 ```
 
-- **`●`** means you haven't opened the item yet, and **`★`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub.
+- **`●`** means you haven't opened the item yet, and **`*`** means it's starred. Issues and pull requests are listed in separate sections, as on GitHub's tabs (`--kind issue` or `--kind pr` shows one). **LABELS** are the item's GitHub labels, and **UPDATED** is the time since the last change on GitHub.
 - In a terminal, statuses use the same colours as the dashboard. Long titles are shortened to fit the terminal width. Piped output and `NO_COLOR=1` have no colour.
 - **`opencode show <ref>`** prints one card for the item: the header (kind, state, status, author, link) with the GitHub labels as tags, the triage, the plan with its effort, model and cost, the implementation (branch, commit, test result), open drafts and notes. It ends with **Next**: the commands that fit the item's state, for example `opencode draft post <ref>` or `opencode implement <ref>`. Showing an item marks it as seen.
 - **`opencode repos`** shows each repo's open issues and PRs, unseen and backlog counts, and when it was last polled.
@@ -523,7 +523,7 @@ opencode note dismiss 13                 # never suggested again
 
 `opencode show <ref>` has a **Memory** section saying which profile revision and notes the latest plan used, and how many suggestions are waiting. Accepted notes behave like your own (`note edit`, `note rm`); duplicates of existing or dismissed notes are skipped, and at most 20 suggestions wait per repo.
 
-In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2✎` in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
+In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2 notes` (in magenta) in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
 
 | Key     | Action                                                                       |
 | ------- | ---------------------------------------------------------------------------- |
