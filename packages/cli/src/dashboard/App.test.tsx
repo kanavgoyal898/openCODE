@@ -420,8 +420,11 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('I');
     s = await ui.waitFor('Title: Missing test for parse()');
     expect(s).toContain('Proposed issue 1 of 1');
-    await ui.press('x');
+    // Safety: a "y" typed with the "x" never answers the discard dialog that "x" opens.
+    ui.burst('x', 'y');
     await ui.waitFor(/Discard draft #\d+ for octo\/repo#1\?/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).toMatch(/Discard draft #\d+ for octo\/repo#1\?/); // still asking
     await ui.press('y');
     await ui.waitFor(/Discarded draft #\d+/);
     expect(posted).toHaveLength(1);

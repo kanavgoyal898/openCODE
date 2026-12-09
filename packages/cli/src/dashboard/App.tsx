@@ -124,7 +124,8 @@ export function Dashboard(props: DashboardProps) {
     if (next === latest.current) return;
     // A confirmation is answered only with keys pressed once it is on screen: anything typed
     // ahead (a "y" right after "a", a paste) is dropped, never replayed into the dialog.
-    if (next.mode.type === 'confirm' && latest.current.mode.type !== 'confirm') typeAhead.current = [];
+    // That holds for a confirmation opened from another one (x on "File this issue?" asks to discard).
+    if (next.mode.type === 'confirm' && next.mode !== latest.current.mode) typeAhead.current = [];
     latest.current = next;
     setUi(next);
   }, []);
@@ -1422,7 +1423,7 @@ export function Dashboard(props: DashboardProps) {
     forceRender((n) => n + 1);
   };
   useInput((input, key) => {
-    if (latest.current.mode.type === 'confirm' && ui.mode.type !== 'confirm') return; // not shown yet
+    if (latest.current.mode.type === 'confirm' && latest.current.mode !== ui.mode) return; // not shown yet
     if (!rendered.current || ui !== latest.current || typeAhead.current.length) {
       typeAhead.current.push([input, key]);
       return;
