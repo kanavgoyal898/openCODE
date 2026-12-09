@@ -179,7 +179,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     let s = await ui.waitFor('Docs typo');
     expect(s).toContain('Crash on');
     // The newest activity is first: #2 Docs typo.
-    s = await ui.waitFor('No plan yet. Press p to plan');
+    s = await ui.waitFor('p  plan this item (P with the deep model)');
     expect(s).toContain('octo/repo#2');
 
     await ui.press(KEY.down);
@@ -341,7 +341,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
 
     await ui.press('p');
     await ui.waitFor('Plan ready');
-    await ui.waitFor('Comment draft');
+    await ui.waitFor('Comment #');
     expect(ui.screen()).toContain('I can take this.');
 
     posted.length = 0;
@@ -375,7 +375,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('[bug] [good first issue]');
     await ui.press('p');
     await ui.waitFor('Plan ready');
-    await ui.waitFor('Proposed issue draft');
+    await ui.waitFor('Proposed issue #');
 
     // The oldest proposal first, with exactly what would be filed; n files nothing.
     posted.length = 0;
@@ -433,7 +433,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('p');
-    await ui.waitFor('Comment draft');
+    await ui.waitFor('Comment #');
 
     await ui.press('i');
     const dialog = await ui.waitFor('Afterwards openCODE runs these checks itself:');
@@ -616,7 +616,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(ui.screen()).toContain('Guard the null config'); // the text that comes back
     await ui.press('y');
     await ui.waitFor("Reverted: the plan is now Claude's original. There is nothing further to revert.");
-    await ui.waitFor(/Plan {2}· {2}sonnet {2}· {2}\$0\.05 {2}· {2}\d+s ago\s+│[\s\S]*Guard the null config/); // refreshed
+    await ui.waitFor(
+      /Plan {2}· {2}effort S {2}· {2}sonnet {2}· {2}\$0\.05 {2}· {2}\d+s ago\s+│[\s\S]*Guard the null config/,
+    ); // refreshed
     expect(ui.screen()).not.toContain('MY EDITED PLAN');
 
     await ui.press('r', ...'smaller', KEY.enter);
@@ -644,7 +646,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('p');
-    await ui.waitFor('Comment draft');
+    await ui.waitFor('Comment #');
     await ui.press('e');
     await ui.waitFor('Saved draft');
     expect(edit).toHaveBeenCalledWith('I can take this.', expect.stringMatching(/^draft-\d+\.md$/));
@@ -670,7 +672,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('▸ Backlog (2)');
     expect(ui.screen()).not.toContain('Select an item');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.enter);
-    await ui.waitFor('No plan yet');
+    await ui.waitFor('p  plan this item');
     await ui.press(KEY.esc);
     await ui.waitFor('▾ Backlog (2)');
     await ui.press('?');
