@@ -1,0 +1,1 @@
+ALTER TABLE `analyses` ADD `versions` text DEFAULT '[]' NOT NULL;

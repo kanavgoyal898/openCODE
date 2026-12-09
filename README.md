@@ -378,6 +378,8 @@ flowchart TB
 | `C`           | show all comments, or fewer                                                                                  |
 | `g`           | open on GitHub                                                                                               |
 | `s` `x` `D`   | star, ignore, mark done                                                                                      |
+| `U`           | mark the item unseen (it stays unseen while selected; `U` again marks it seen)                               |
+| `Z` `Y`       | undo the latest refinement · revert your latest edit of the plan (each shows what comes back, and asks)      |
 | `n` `R`       | watch a repo, remove the selected repo                                                                       |
 | `space` `u`   | pause or resume the repo, poll it now                                                                        |
 | `m`           | **Memory** of the repo (or the selected item's repo): profile, notes, and Claude's suggested notes to review |
@@ -516,6 +518,20 @@ In the dashboard, press **m** for the same view. A repo with suggestions waiting
 | `d`     | delete a note in use (asks first, showing its text)                          |
 | `E` `R` | edit the profile · rebuild it with Claude (asks first, showing the cost cap) |
 | `esc`   | back                                                                         |
+
+### Undo and reset
+
+Nothing you do to a plan is final:
+
+```bash
+opencode set owner/name#12 --unseen          # show it as new again (--seen marks it seen)
+opencode plan owner/name#12 --revert         # undo your latest edit; again to go back further, to Claude's text
+opencode plan owner/name#12 --undo           # undo the latest refinement: the version it refined is current again
+opencode history owner/name#12 --delete 41   # delete one stored analysis (the next run calls Claude again)
+opencode cache clear owner/name#12           # forget all of an item's analyses (keeps plans you edited)
+```
+
+Each asks first (`-y` skips the question), and each undo, revert and delete is recorded in the audit log. openCODE keeps up to 20 earlier versions of a plan you edit, always including Claude's original; plans edited before this version get Claude's text back from the output it stored. Drafts are not changed by an undo or revert. An implementation is discarded with `opencode changes <ref> --discard`, not `history --delete`. In the dashboard: **U**, **Z** and **Y**.
 
 ### Back up and restore
 

@@ -3,7 +3,8 @@ import { TriageOutputSchema } from '../claude/analysis-prompts.js';
 import type { Db } from '../db/client.js';
 import type { ANALYSIS_STAGES } from '../db/schema.js';
 import { analyses, items } from '../db/schema.js';
-import { must } from './errors.js';
+import { ConflictError, must } from './errors.js';
+import { recordEvent } from './events.js';
 import { getItem } from './items.js';
 
 export type Analysis = typeof analyses.$inferSelect;
@@ -71,13 +72,108 @@ export function listAnalyses(db: Db, itemId: number): Analysis[] {
   return db.select().from(analyses).where(eq(analyses.itemId, itemId)).orderBy(desc(analyses.id)).all();
 }
 
-/** User edit of the rendered plan (plan.md). Kept as authoritative. */
+/** Earlier versions kept per analysis; the oldest go first (Claude's original is the oldest). */
+export const MAX_VERSIONS = 20;
+
+/** User edit of the rendered plan (plan.md). Kept as authoritative; the text before it is kept. */
 export function updateAnalysisByUser(db: Db, id: number, outputMd: string): Analysis {
-  return must(
-    db.update(analyses).set({ outputMd, userEdited: true }).where(eq(analyses.id, id)).returning().get(),
-    'analysis',
-    id,
-  );
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+    if (cur.outputMd === outputMd) return cur;
+    // Keep what it said before, so the edit can be reverted. Past the cap, drop the oldest user
+    // edits first: Claude's original (the first entry when there is one) is always kept.
+    const versions = [
+      ...cur.versions,
+      { outputMd: cur.outputMd, userEdited: cur.userEdited, savedAt: new Date().toISOString() },
+    ];
+    while (versions.length > MAX_VERSIONS) versions.splice(versions[0]!.userEdited ? 0 : 1, 1);
+    return must(
+      t
+        .update(analyses)
+        .set({ outputMd, userEdited: true, versions })
+        .where(eq(analyses.id, id))
+        .returning()
+        .get(),
+      'analysis',
+      id,
+    );
+  });
+}
+
+/**
+ * Undo the latest edit of a plan: the text it had before comes back (Claude's, or the user's
+ * earlier edit). An analysis edited before versions were kept has none; `original` (Claude's
+ * text rendered again from its stored output) restores it instead. Recorded in `events`.
+ */
+export function revertAnalysisEdit(db: Db, id: number, original?: string): Analysis {
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+    const prev = cur.versions.at(-1);
+    let set: Partial<Analysis>;
+    if (prev)
+      set = { outputMd: prev.outputMd, userEdited: prev.userEdited, versions: cur.versions.slice(0, -1) };
+    else if (cur.userEdited && original !== undefined) set = { outputMd: original, userEdited: false };
+    else throw new ConflictError(`Analysis ${id} has no earlier version to go back to`);
+    const next = must(
+      t.update(analyses).set(set).where(eq(analyses.id, id)).returning().get(),
+      'analysis',
+      id,
+    );
+    recordEvent(t, {
+      type: 'analysis.reverted',
+      itemId: cur.itemId,
+      repoId: getItem(t, cur.itemId).repoId,
+      detail: { analysisId: id, to: next.userEdited ? 'your earlier edit' : "Claude's version" },
+    });
+    return next;
+  });
+}
+
+/**
+ * Undo the latest refinement: delete it, so the version it refined is the current plan again.
+ * `id` pins what the user saw: refused unless it is still the item's latest plan or refinement.
+ */
+export function undoRefinement(db: Db, id: number): { removed: Analysis; current: Analysis } {
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+    if (cur.stage !== 'refine') throw new ConflictError(`Analysis ${id} is not a refinement`);
+    if (latestAnalysisOf(t, cur.itemId, ['refine', 'plan'])?.id !== id)
+      throw new ConflictError('A newer plan exists; only the latest refinement can be undone');
+    const current = latestAnalysisOf(t, cur.itemId, ['refine', 'plan'], id);
+    if (!current) throw new ConflictError('There is no earlier plan to go back to');
+    t.delete(analyses).where(eq(analyses.id, id)).run();
+    recordEvent(t, {
+      type: 'analysis.undone',
+      itemId: cur.itemId,
+      repoId: getItem(t, cur.itemId).repoId,
+      detail: { removedId: id, currentId: current.id, costUsd: cur.costUsd },
+    });
+    return { removed: cur, current };
+  });
+}
+
+/**
+ * The user deletes one stored analysis (`opencode history --delete`). An implementation is state,
+ * not a result (it tracks a worktree and branch): discard it with `changes --discard` instead.
+ */
+export function deleteAnalysisByUser(db: Db, id: number): Analysis {
+  return db.transaction((tx) => {
+    const t = tx as unknown as Db;
+    const cur = must(t.select().from(analyses).where(eq(analyses.id, id)).get(), 'analysis', id);
+    if (cur.stage === 'implement')
+      throw new ConflictError('An implementation is discarded with `opencode changes <item> --discard`');
+    t.delete(analyses).where(eq(analyses.id, id)).run();
+    recordEvent(t, {
+      type: 'analysis.deleted',
+      itemId: cur.itemId,
+      repoId: getItem(t, cur.itemId).repoId,
+      detail: { analysisId: id, stage: cur.stage, costUsd: cur.costUsd },
+    });
+    return cur;
+  });
 }
 
 /** openCODE's own update of a stored result (e.g. re-run checks); never touches a user's edit flag. */

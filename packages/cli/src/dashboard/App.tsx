@@ -121,6 +121,8 @@ export const HELP: [string, string][] = [
   ['C', 'show all comments · show fewer'],
   ['g', 'open on GitHub'],
   ['s  x  D', 'star · ignore · done'],
+  ['U', 'mark the item unseen (or seen again)'],
+  ['Z  Y', 'undo the latest refinement · revert your latest edit of the plan (each asks first)'],
   ['n  R', 'watch a repo · remove the selected repo'],
   ['space  u', 'pause or resume the repo · poll now'],
   ['m', "memory: the repo's profile and notes, and Claude's suggested notes to review"],
@@ -370,8 +372,14 @@ export function Dashboard(props: DashboardProps) {
   // Looking at an item for a moment marks it seen, as opening it did in the old sidebar.
   const shownId = detail?.item.id === selectedId ? selectedId : undefined;
   const shownUnseen = detail ? !detail.item.seen : false;
+  /** The item the user just marked unseen (U): not marked seen again while it stays selected. */
+  const keptUnseen = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (shownId === undefined || !shownUnseen) return;
+    // Only another item resets it (the selection is briefly empty while the lists reload).
+    if (selectedId !== undefined && keptUnseen.current !== selectedId) keptUnseen.current = undefined;
+  }, [selectedId]);
+  useEffect(() => {
+    if (shownId === undefined || !shownUnseen || keptUnseen.current === shownId) return;
     const t = setTimeout(
       () =>
         // The daemon's item.changed event refreshes the lists.
@@ -671,6 +679,18 @@ export function Dashboard(props: DashboardProps) {
         return act(`Removing ${c.ref}`, async (conn) => {
           await conn.call('repos.remove', { id: c.repoId, purge: false });
           return `Stopped watching ${c.ref}.`;
+        });
+      case 'undoRefine':
+        return act('Undoing the refinement', async (conn) => {
+          const r = await conn.call<{ current: { id: number; stage: string } }>('analyses.undoRefine', {
+            id: c.analysisId,
+          });
+          return `Undone: ${r.current.stage} #${r.current.id} is the current plan again. Drafts are kept as they are.`;
+        });
+      case 'revertEdit':
+        return act('Reverting the edit', async (conn) => {
+          const r = await conn.call<{ userEdited: boolean }>('analyses.revert', { id: c.analysisId });
+          return `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y undoes further.`;
         });
       case 'deleteNote':
         return act('Deleting the note', async (conn) => {
@@ -1210,6 +1230,63 @@ export function Dashboard(props: DashboardProps) {
         },
       });
     }
+    if (input === 'U') {
+      const i = needItem();
+      if (!i) return;
+      // First U: unseen, and kept so while it stays selected. U again on it: seen.
+      const seen = keptUnseen.current === i.id;
+      keptUnseen.current = seen ? undefined : i.id;
+      return void act('Updating', async (c) => {
+        await c.call('items.update', { id: i.id, patch: { seen } });
+        return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
+      });
+    }
+    if (input === 'Z' || input === 'Y') {
+      const d = needDetail();
+      if (!d) return;
+      const latest = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+      if (!latest) return toast('No plan yet.');
+      if (input === 'Z') {
+        if (latest.stage !== 'refine') return toast('The latest plan is not a refinement: nothing to undo.');
+        const before = d.analyses.find(
+          (a) => a.id !== latest.id && (a.stage === 'plan' || a.stage === 'refine'),
+        );
+        return dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'undoRefine',
+              analysisId: latest.id,
+              ref: itemRef(d.item),
+              removedMd: latest.outputMd ?? '',
+              current: before
+                ? `${before.stage} #${before.id}${before.userEdited ? ', edited by you' : ''}`
+                : 'none',
+            },
+          },
+        });
+      }
+      const prev = latest.versions?.at(-1);
+      if (!prev && !latest.userEdited) return toast('The plan has no edit to revert.');
+      return dispatch({
+        type: 'mode',
+        mode: {
+          type: 'confirm',
+          confirm: {
+            type: 'revertEdit',
+            analysisId: latest.id,
+            ref: itemRef(d.item),
+            to: prev
+              ? prev.userEdited
+                ? 'your previous edit'
+                : "Claude's version"
+              : "Claude's original, rendered again from its stored output",
+            md: prev ? prev.outputMd : null,
+          },
+        },
+      });
+    }
     const patches: Record<string, [object, string]> = {
       s: [{ starred: !selected?.starred }, selected?.starred ? 'Unstarred' : 'Starred'],
       x: [{ status: 'ignored' }, 'Ignored'],
@@ -1654,6 +1731,28 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           'This deletes its items, plans, drafts and notes from openCODE on this machine. Nothing on GitHub changes.',
         ],
         keys: 'y  remove      n  cancel',
+      };
+    case 'undoRefine':
+      return {
+        title: `Undo the latest refinement of ${c.ref}?`,
+        lines: [
+          `It is deleted, and the version it refined (${c.current}) is the current plan again. Its cost stays in the spend history. This refinement:`,
+          '',
+          ...showDeceptiveChars(c.removedMd).split('\n'),
+        ],
+        keys: 'y  undo it      n  cancel',
+      };
+    case 'revertEdit':
+      return {
+        title: `Replace the current plan of ${c.ref} with ${c.to}?`,
+        lines: [
+          'Your current text is replaced; Y again goes back one more version. The text that comes back:',
+          '',
+          ...(c.md === null
+            ? ["(Claude's plan as it was first written, from the output openCODE stored.)"]
+            : showDeceptiveChars(c.md).split('\n')),
+        ],
+        keys: 'y  revert      n  cancel',
       };
     case 'deleteNote':
       return {

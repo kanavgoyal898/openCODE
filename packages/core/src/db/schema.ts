@@ -123,6 +123,13 @@ export const items = sqliteTable(
 );
 
 /** Cached Claude output. Looked up by (item, stage, input_hash) before any Claude call. */
+/** A text an analysis had before it was edited: Claude's (`userEdited: false`) or the user's. */
+export interface AnalysisVersion {
+  outputMd: string | null;
+  userEdited: boolean;
+  savedAt: string;
+}
+
 export const analyses = sqliteTable(
   'analyses',
   {
@@ -137,6 +144,8 @@ export const analyses = sqliteTable(
     /** Rendered Markdown (plan.md); user edits are stored here. */
     outputMd: text('output_md'),
     userEdited: integer('user_edited', { mode: 'boolean' }).notNull().default(false),
+    /** Earlier texts, oldest first, so an edit can be reverted (`revertAnalysisEdit`). */
+    versions: text('versions', { mode: 'json' }).$type<AnalysisVersion[]>().notNull().default([]),
     claudeSessionId: text('claude_session_id'),
     costUsd: real('cost_usd').notNull().default(0),
     inputTokens: integer('input_tokens'),

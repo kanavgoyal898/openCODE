@@ -43,6 +43,8 @@ export interface WireAnalysis {
   output: unknown;
   outputMd: string | null;
   userEdited?: boolean;
+  /** Earlier texts, oldest first (absent from older daemons). */
+  versions?: { outputMd: string | null; userEdited: boolean }[];
   createdAt: string;
 }
 export interface WireDraft {

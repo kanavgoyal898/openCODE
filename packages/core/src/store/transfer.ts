@@ -32,7 +32,7 @@ import { findRepo, RepoSettingsSchema } from './repos.js';
  * fresh ids and remaps every reference.
  */
 export const EXPORT_FORMAT = 'opencode-db';
-export const EXPORT_VERSION = 4;
+export const EXPORT_VERSION = 5;
 
 /** Rows reject unknown keys, so a misspelled column in a hand-edited backup is an error, not data loss. */
 const row = z.strictObject;
@@ -99,6 +99,9 @@ const AnalysisRow = row({
   output: z.unknown().refine((v) => v !== undefined, 'output is required'),
   outputMd: z.string().nullable(),
   userEdited: z.boolean(),
+  versions: z.array(
+    z.object({ outputMd: z.string().nullable(), userEdited: z.boolean(), savedAt: z.string() }),
+  ),
   claudeSessionId: z.string().nullable(),
   costUsd: z.number().nonnegative(),
   inputTokens: z.number().int().nullable(),
@@ -221,6 +224,7 @@ export interface ImportSummary {
  *   bump makes an older openCODE refuse a newer file with a clear message instead of a schema error.
  * - 3 → 4: notes gained `status`, `source` and `analysisId` (Claude's suggestions); older notes
  *   are the user's own, active ones.
+ * - 4 → 5: analyses gained `versions` (earlier texts, for reverting an edit); older files have none.
  */
 function upgrade(data: unknown): unknown {
   const file = data as { version: number; profiles?: unknown };
@@ -239,6 +243,13 @@ function upgrade(data: unknown): unknown {
         )
       : n;
     return upgrade({ ...file, version: 4, notes });
+  }
+  if (file.version === 4) {
+    const a = (file as { analyses?: unknown }).analyses;
+    const analyses = Array.isArray(a)
+      ? a.map((x: unknown) => (x && typeof x === 'object' ? { versions: [], ...x } : x))
+      : a;
+    return upgrade({ ...file, version: 5, analyses });
   }
   return data;
 }

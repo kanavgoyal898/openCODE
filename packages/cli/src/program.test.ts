@@ -135,6 +135,35 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli(`note accept ${second}`)).code).not.toBe(0); // already dismissed
   });
 
+  it('undo and reset: unseen, revert an edit, undo a refinement, delete one analysis', async () => {
+    await cli('add octo/repo');
+    await settle();
+    await cli('show octo/repo#1'); // seen
+    expect((await cli('set octo/repo#1 --unseen')).out).toBe('Updated.');
+    expect((await cli('items octo/repo --unseen')).out).toMatch(/octo\/repo#1\b/);
+
+    await cli('plan octo/repo#1');
+    const edit = vi.fn(async (t: string) => `${t}\nMY EDIT`);
+    await cli('plan octo/repo#1 --edit', { edit });
+    expect(plain((await cli('history octo/repo#1')).out)).toContain('edited (1 earlier version)');
+    // Without a terminal it asks for --yes rather than reverting silently.
+    expect((await cli('plan octo/repo#1 --revert')).code).not.toBe(0);
+    expect((await cli('plan octo/repo#1 --revert -y')).out).toContain("the plan is now Claude's version");
+    expect((await cli('show octo/repo#1')).out).not.toContain('MY EDIT');
+    expect((await cli('plan octo/repo#1 --revert -y')).err).toContain('no edit to revert');
+
+    await cli('refine octo/repo#1 "smaller"');
+    expect((await cli('plan octo/repo#1 --undo -y')).out).toMatch(
+      /Undone\. Plan #\d+ \(plan\) is current again/,
+    );
+    expect((await cli('plan octo/repo#1 --undo -y')).err).toContain('not a refinement');
+
+    const hist = plain((await cli('history octo/repo#1')).out);
+    const [, id] = /#(\d+)\s+plan/.exec(hist)!;
+    expect((await cli(`history octo/repo#1 --delete ${id} -y`)).out).toBe(`Deleted plan #${id}.`);
+    expect(plain((await cli('history octo/repo#1')).out)).not.toMatch(new RegExp(`#${id}\\s+plan`));
+  });
+
   it('config set/get, repo settings, item status', async () => {
     await cli('add octo/repo');
     await settle();

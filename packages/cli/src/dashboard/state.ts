@@ -42,6 +42,10 @@ export type Confirm =
   | { type: 'reproduce'; itemId: number; ref: string; repo: string; again: boolean }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string }
+  /** Undo the latest refinement; `current` is what the plan goes back to. */
+  | { type: 'undoRefine'; analysisId: number; ref: string; removedMd: string; current: string }
+  /** Undo the latest edit of a plan; `to` names the text that comes back, shown in `md`. */
+  | { type: 'revertEdit'; analysisId: number; ref: string; to: string; md: string | null }
   | { type: 'deleteNote'; noteId: number; body: string; where: string; back: MemoryMode }
   | {
       type: 'rebuildProfile';
