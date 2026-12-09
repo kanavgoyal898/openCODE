@@ -5,6 +5,7 @@ import {
   descriptionPreview,
   detailLines,
   nextSteps,
+  planForDisplay,
   postableDraft,
   prDraft,
   proposedIssues,
@@ -82,23 +83,31 @@ describe('detail pane', () => {
     };
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text[0]).toBe('Crash on start');
-    expect(text[1]).toBe('octo/repo#12  ·  issue  ·  open  ·  analyzed  ·  by alice  ·  updated 2h ago');
+    // The pane title names the repo (cut when long); the meta line always keeps the number.
+    expect(text[1]).toBe('#12  ·  issue  ·  open  ·  analyzed  ·  by alice  ·  updated 2h ago');
     expect(text).toContain('[bug] [good first issue]');
     expect(text).toContain('relevant  ·  bug  ·  easy');
     expect(text).toContain('Plan  ·  sonnet  ·  $0.08  ·  1h ago');
     expect(text).toContain('Guard the config.');
     expect(text).toContain('  if (!cfg) return;');
-    expect(text).toContain('Comment draft #7  ·  only on your machine');
+    expect(text).toContain('Waiting for you  ·  only on your machine until you approve');
+    expect(text).toContain('Comment #7');
     expect(text).toContain('I can take this.');
+    // What to do comes first: Next, then what is waiting, then the reference material.
+    const at = (t: string) => text.indexOf(t);
+    expect(at('Next')).toBeGreaterThan(at('[bug] [good first issue]'));
+    expect(at('Waiting for you  ·  only on your machine until you approve')).toBeGreaterThan(at('Next'));
+    expect(at('Plan  ·  sonnet  ·  $0.08  ·  1h ago')).toBeGreaterThan(at('I can take this.'));
+    expect(at('History')).toBeGreaterThan(at('Guard the config.'));
     expect(text).toContain('History');
     expect(text).toContain('Comment posted 1d ago  ·  https://github.com/octo/repo/issues/12#issuecomment-1');
     expect(text).toContain('Saved analyses cost $0.08'); // $0.08 plan + $0.001 triage
     expect(text).not.toContain('Description'); // no body
     expect(text).toContain('• Ask about Windows');
     expect(nextSteps(d)).toEqual([
-      'a  review and post the draft    e  edit it    d  discard it',
-      'b  reproduce the bug first (Claude writes and runs a failing test)',
-      'i  implement the plan in a local worktree',
+      'a  post the reply (asks first)    e  edit    d  discard',
+      'b  reproduce the bug first (Claude writes a failing test)',
+      'i  implement the plan locally',
       'r  refine the plan',
     ]);
   });
@@ -120,7 +129,7 @@ describe('detail pane', () => {
     const lines = detailLines(d, NOW);
     const text = lines.map((l) => l.text);
     expect(text[1]).toBe(
-      'octo/repo#12  ·  pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
+      '#12  ·  pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
     );
     expect(lines).toContainEqual({ text: 'Queued for analysis  ·  3m ago', tone: 'warn' });
     expect(text.some((t) => t.startsWith('Saved analyses cost'))).toBe(false);
@@ -223,10 +232,28 @@ describe('detail pane', () => {
     const d: Detail = { ...base, analyses: [used], suggestedNotes: 2 };
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text).toContain('Plan used profile rev 3 and 2 notes');
-    expect(text).toContain('2 suggested notes waiting: press m to review');
-    expect(nextSteps(d)).toContain('m  review 2 suggested notes from Claude');
+    expect(text).toContain('2 suggested notes from Claude (m)');
+    expect(text.indexOf('2 suggested notes from Claude (m)')).toBeLessThan(
+      text.indexOf('Plan used profile rev 3 and 2 notes'),
+    );
+    expect(nextSteps(d)).toContain('m  review 2 suggested notes');
     // Nothing to say: no section.
     expect(detailLines({ ...base, analyses: [plan] }, NOW).some((l) => l.text === 'Memory')).toBe(false);
+  });
+
+  it("shows a plan without openCODE's header lines, with its effort in the section heading", () => {
+    const md =
+      '# Plan: octo/repo#12\n\n**Crash on start** · Issue · Effort **S** · _sonnet_\n\n## Summary\nGuard it.';
+    expect(planForDisplay(md)).toEqual({ md: '## Summary\nGuard it.', effort: 'S' });
+    // Anything else (a plan the user rewrote) is shown as it is.
+    expect(planForDisplay('# My plan\n\nDo it.')).toEqual({ md: '# My plan\n\nDo it.', effort: null });
+    expect(planForDisplay('# Plan: octo/repo#12\n\nno meta line')).toEqual({
+      md: '# Plan: octo/repo#12\n\nno meta line',
+      effort: null,
+    });
+    const text = detailLines({ ...base, analyses: [{ ...plan, outputMd: md }] }, NOW).map((l) => l.text);
+    expect(text).toContain('Plan  ·  effort S  ·  sonnet  ·  $0.08  ·  1h ago');
+    expect(text.some((t) => t.includes('Plan: octo/repo#12'))).toBe(false);
   });
 
   it("prefers the daemon's spend total, which includes failed runs", () => {
@@ -280,7 +307,7 @@ describe('detail pane', () => {
     expect(text.some((t) => t.includes('\x1b'))).toBe(false); // the repo's output is made safe
     // Once reproduced, the hint is gone; implementing is still offered.
     expect(nextSteps({ ...base, analyses: [plan, repro()] })).not.toContain(
-      'b  reproduce the bug first (Claude writes and runs a failing test)',
+      'b  reproduce the bug first (Claude writes a failing test)',
     );
 
     const notConfirmed = detailLines(
@@ -294,7 +321,7 @@ describe('detail pane', () => {
     expect(detailLines(stale, NOW).map((l) => l.text)).toContain(
       'Reproduction  ·  sonnet  ·  $0.12  ·  1h ago  ·  for an earlier plan',
     );
-    expect(nextSteps(stale)).toContain('b  reproduce again: the plan changed since the last reproduction');
+    expect(nextSteps(stale)).toContain('b  reproduce again (the plan changed)');
     expect(reproductionVerdictText(record)).toBe('Reproduced');
     expect(reproductionVerdictText({ ...record, verdict: 'maybe' })).toBeNull();
     // A plan made after the reproduction, with it in front of it, doesn't make it stale…
@@ -325,7 +352,12 @@ describe('detail pane', () => {
   });
 
   it('suggests planning first and separates PR descriptions from postable drafts', () => {
-    expect(nextSteps(base)).toEqual(['p  plan this item']);
+    expect(nextSteps(base)).toEqual([
+      'p  plan this item (P with the deep model)',
+      't  quick triage with the cheap model',
+    ]);
+    // Once triaged, only planning is suggested.
+    expect(nextSteps({ ...base, analyses: [triage] })).toEqual(['p  plan this item (P with the deep model)']);
     const d: Detail = {
       ...base,
       analyses: [plan],
@@ -353,10 +385,18 @@ describe('detail pane', () => {
     };
     expect(postableDraft(d)).toBeUndefined();
     expect(proposedIssues(d).map((x) => x.id)).toEqual([5]);
-    expect(nextSteps(d)).toContain('I  review 1 proposed issue to file in the repo');
+    expect(nextSteps(d)).toContain('I  file or discard 1 proposed issue');
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text).toContain('Title: Broken\\u{1b}[2Jlink');
     expect(text).toContain('It 404s.');
+    // Long drafts are previewed; the dialog that asks before posting shows all of it.
+    const long = detailLines(
+      { ...d, drafts: [{ ...d.drafts[0]!, body: 'l1\nl2\nl3\nl4\nl5\nl6' }] },
+      NOW,
+    ).map((l) => l.text);
+    expect(long).toContain('l4');
+    expect(long).not.toContain('l5');
+    expect(long).toContain('… 2 more lines, shown in full before anything is posted');
   });
 
   it("shows the checks openCODE ran, with a failure's last output lines made safe", () => {

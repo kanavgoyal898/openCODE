@@ -117,6 +117,9 @@ export const workable = (d: Detail) =>
   d.item.status !== 'done' &&
   d.item.status !== 'ignored';
 
+/** Lines of each waiting draft shown in the detail pane (the dialogs show all of it). */
+export const DRAFT_PREVIEW_LINES = 4;
+
 /** Comments shown before `C` expands the conversation, and how much of each. */
 export const COLLAPSED_COMMENTS = 5;
 const COMMENT_PREVIEW = { lines: 6, chars: 400 };
@@ -129,7 +132,7 @@ export interface DetailView {
 }
 
 export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}): Line[] {
-  const { item, repo } = d;
+  const { item } = d;
   const L: Line[] = [];
   const blank = () => L.push({ text: '' });
   const section = (title: string, meta = '') => {
@@ -139,8 +142,9 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
 
   L.push({ text: line1(item.title), tone: 'title' });
   L.push({
+    // The pane title names the repo but is cut on a long name, so the number is always here.
     text: [
-      `${repo.owner}/${repo.name}#${item.number}`,
+      `#${item.number}`,
       item.kind === 'pr' ? 'pull request' : 'issue',
       item.state,
       item.status,
@@ -164,86 +168,42 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
   } else if (saved > 0) L.push({ text: `Saved analyses cost ${usd(saved)}`, tone: 'dim' });
 
-  const preview = descriptionPreview(item.body ?? '');
-  if (preview.lines.length) {
-    section('Description');
-    L.push(...preview.lines);
-    if (preview.cut) L.push({ text: '… (g opens the full description on GitHub)', tone: 'dim' });
+  // What to do next, and everything waiting for the user, come first: the rest is reference.
+  const next = nextSteps(d);
+  if (next.length) {
+    section('Next');
+    for (const n of next) L.push({ text: n, tone: 'accent' });
   }
-  if (view.thread) {
-    const t = view.thread;
-    const count = Math.max(item.commentsCount ?? 0, t.state === 'ok' ? t.comments.length : 0);
-    section('Comments', count ? String(count) : '');
-    L.push(...commentLines(t, item.commentsCount ?? 0, now, view.allComments ?? false));
-  }
-
-  const triage = d.analyses.find((a) => a.stage === 'triage');
-  const parsed = triage ? TriageOutputSchema.partial().safeParse(triage.output) : undefined;
-  if (triage && parsed?.success) {
-    const t = parsed.data;
-    section('Triage', [triage.model, usd(triage.costUsd)].join('  ·  '));
-    L.push({
-      text: [t.relevant === false ? 'not relevant' : 'relevant', t.category, t.difficulty]
-        .filter(Boolean)
-        .map((x) => line1(String(x)))
-        .join('  ·  '),
-      tone: t.relevant === false ? 'dim' : 'accent',
-    });
-    if (t.summary) L.push({ text: line1(t.summary) });
-    if (t.reason) L.push({ text: line1(t.reason), tone: 'dim' });
-  } else if (item.status === 'backlog' || item.status === 'new') {
-    section('Triage');
-    L.push({ text: 'Not triaged yet. Press t to triage with the cheap model.', tone: 'dim' });
-  }
-
-  const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
-  if (plan) {
-    section(
-      'Plan',
-      [plan.model, usd(plan.costUsd), ago(plan.createdAt, now), plan.userEdited ? 'edited by you' : '']
-        .filter(Boolean)
-        .join('  ·  '),
-    );
-    L.push(...markdownLines(plan.outputMd ?? ''));
-  } else {
-    section('Plan');
-    L.push({ text: 'No plan yet. Press p to plan (P uses the deep model).', tone: 'dim' });
-  }
-
-  const repro = reproductionOf(d);
-  if (repro) {
-    const { analysis: a, record: r } = repro;
-    section(
-      'Reproduction',
-      [a.model, usd(a.costUsd), ago(a.createdAt, now), ...(repro.stale ? ['for an earlier plan'] : [])].join(
-        '  ·  ',
-      ),
-    );
-    L.push(
-      r.verdict === 'confirmed'
-        ? { text: 'reproduced: the command fails with the reported error', tone: 'success' }
-        : r.verdict === 'unconfirmed'
-          ? { text: `not confirmed: ${unconfirmedReason(r, r.run)}`, tone: 'warn' }
-          : { text: 'could not reproduce', tone: 'dim' },
-    );
-    if (r.observed.trim()) L.push({ text: line1(r.observed) });
-    if (r.command) {
-      const result = !r.run
-        ? 'not run'
-        : r.run.timedOut
-          ? 'timed out'
-          : r.run.exitCode === null
-            ? "couldn't run"
-            : `exit ${r.run.exitCode}`;
-      L.push({ text: `${line1(r.command)}  (${result})`, tone: 'code' });
+  const waiting = d.drafts.filter((x) => x.status === 'draft');
+  if (waiting.length || d.suggestedNotes) {
+    section('Waiting for you', 'only on your machine until you approve');
+    for (const x of waiting) {
+      blank();
+      L.push({
+        text: `${DRAFT_LABEL[x.type] ?? x.type} #${x.id}${x.userEdited ? '  ·  edited by you' : ''}`,
+        tone: 'accent',
+      });
+      if (x.type === 'issue' && x.title) L.push({ text: `Title: ${line1(x.title)}`, tone: 'title' });
+      // A preview: the full text is in the dialog that asks before anything is posted.
+      const body = clean(x.body.trim()).split('\n');
+      for (const raw of body.slice(0, DRAFT_PREVIEW_LINES)) L.push({ text: raw });
+      const more = body.length - DRAFT_PREVIEW_LINES;
+      if (more > 0)
+        L.push({
+          text: `… ${more} more line${more === 1 ? '' : 's'}, shown in full before anything is posted`,
+          tone: 'dim',
+        });
     }
-    for (const f of r.testFiles) L.push({ text: `+ ${line1(f.path)}: ${line1(f.what)}`, tone: 'dim' });
-    if (r.run?.outputTail.trim()) {
-      for (const raw of clean(r.run.outputTail).trimEnd().split('\n').slice(-8))
-        L.push({ text: `  ${raw}`, tone: 'dim' });
+    if (d.suggestedNotes) {
+      blank();
+      L.push({
+        text: `${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} from Claude (m)`,
+        tone: 'warn',
+      });
     }
   }
 
+  // Newest work first (implementation, reproduction, plan, triage), then the item's own text.
   if (d.impl) {
     const checks = d.impl.checks ?? [];
     const failed = checks.some((c) => c.exitCode !== 0);
@@ -319,15 +279,87 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
   }
 
-  const open = d.drafts.filter((x) => x.status === 'draft');
-  for (const x of open) {
+  const repro = reproductionOf(d);
+  if (repro) {
+    const { analysis: a, record: r } = repro;
     section(
-      `${DRAFT_LABEL[x.type] ?? x.type} draft #${x.id}`,
-      ['only on your machine', x.userEdited ? 'edited by you' : ''].filter(Boolean).join('  ·  '),
+      'Reproduction',
+      [a.model, usd(a.costUsd), ago(a.createdAt, now), ...(repro.stale ? ['for an earlier plan'] : [])].join(
+        '  ·  ',
+      ),
     );
-    if (x.type === 'issue' && x.title) L.push({ text: `Title: ${line1(x.title)}`, tone: 'accent' });
-    for (const raw of clean(x.body.trim()).split('\n')) L.push({ text: raw });
+    L.push(
+      r.verdict === 'confirmed'
+        ? { text: 'reproduced: the command fails with the reported error', tone: 'success' }
+        : r.verdict === 'unconfirmed'
+          ? { text: `not confirmed: ${unconfirmedReason(r, r.run)}`, tone: 'warn' }
+          : { text: 'could not reproduce', tone: 'dim' },
+    );
+    if (r.observed.trim()) L.push({ text: line1(r.observed) });
+    if (r.command) {
+      const result = !r.run
+        ? 'not run'
+        : r.run.timedOut
+          ? 'timed out'
+          : r.run.exitCode === null
+            ? "couldn't run"
+            : `exit ${r.run.exitCode}`;
+      L.push({ text: `${line1(r.command)}  (${result})`, tone: 'code' });
+    }
+    for (const f of r.testFiles) L.push({ text: `+ ${line1(f.path)}: ${line1(f.what)}`, tone: 'dim' });
+    if (r.run?.outputTail.trim()) {
+      for (const raw of clean(r.run.outputTail).trimEnd().split('\n').slice(-8))
+        L.push({ text: `  ${raw}`, tone: 'dim' });
+    }
   }
+
+  const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+  if (plan) {
+    const shown = planForDisplay(plan.outputMd ?? '');
+    section(
+      'Plan',
+      [
+        shown.effort ? `effort ${shown.effort}` : '',
+        plan.model,
+        usd(plan.costUsd),
+        ago(plan.createdAt, now),
+        plan.userEdited ? 'edited by you' : '',
+      ]
+        .filter(Boolean)
+        .join('  ·  '),
+    );
+    L.push(...markdownLines(shown.md));
+  }
+
+  const triage = d.analyses.find((a) => a.stage === 'triage');
+  const parsed = triage ? TriageOutputSchema.partial().safeParse(triage.output) : undefined;
+  if (triage && parsed?.success) {
+    const t = parsed.data;
+    section('Triage', [triage.model, usd(triage.costUsd)].join('  ·  '));
+    L.push({
+      text: [t.relevant === false ? 'not relevant' : 'relevant', t.category, t.difficulty]
+        .filter(Boolean)
+        .map((x) => line1(String(x)))
+        .join('  ·  '),
+      tone: t.relevant === false ? 'dim' : 'accent',
+    });
+    if (t.summary) L.push({ text: line1(t.summary) });
+    if (t.reason) L.push({ text: line1(t.reason), tone: 'dim' });
+  }
+
+  const preview = descriptionPreview(item.body ?? '');
+  if (preview.lines.length) {
+    section('Description');
+    L.push(...preview.lines);
+    if (preview.cut) L.push({ text: '… (g opens the full description on GitHub)', tone: 'dim' });
+  }
+  if (view.thread) {
+    const t = view.thread;
+    const count = Math.max(item.commentsCount ?? 0, t.state === 'ok' ? t.comments.length : 0);
+    section('Comments', count ? String(count) : '');
+    L.push(...commentLines(t, item.commentsCount ?? 0, now, view.allComments ?? false));
+  }
+
   const closed = d.drafts.filter((x) => x.status !== 'draft');
   if (closed.length) {
     section('History');
@@ -347,28 +379,17 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     section('Notes');
     for (const n of d.notes) L.push({ text: `• ${line1(n.body)}` });
   }
-  // What the latest plan was given from the repo's memory, and suggestions waiting (ADR 0009).
+  // What the latest plan was given from the repo's memory (suggestions are under Waiting for you).
   const planned = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
   const used = memoryUsed(planned?.output);
-  if (used || d.suggestedNotes) {
+  if (used) {
     section('Memory');
-    if (used)
-      L.push({
-        text: `Plan used ${used.profileRevision === null ? 'no profile' : `profile rev ${used.profileRevision}`} and ${used.noteIds.length ? `${used.noteIds.length} note${used.noteIds.length === 1 ? '' : 's'}` : 'no notes'}`,
-        tone: 'dim',
-      });
-    if (d.suggestedNotes)
-      L.push({
-        text: `${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} waiting: press m to review`,
-        tone: 'warn',
-      });
+    L.push({
+      text: `Plan used ${used.profileRevision === null ? 'no profile' : `profile rev ${used.profileRevision}`} and ${used.noteIds.length ? `${used.noteIds.length} note${used.noteIds.length === 1 ? '' : 's'}` : 'no notes'}`,
+      tone: 'dim',
+    });
   }
 
-  const next = nextSteps(d);
-  if (next.length) {
-    section('Next');
-    for (const n of next) L.push({ text: n, tone: 'accent' });
-  }
   return L;
 }
 
@@ -377,6 +398,28 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
  * cost already includes its fix rounds, so those aren't added again.
  */
 export const itemSpend = (d: Detail): number => d.analyses.reduce((n, a) => n + (a.costUsd || 0), 0);
+
+/**
+ * A stored plan without the two header lines openCODE writes (`# Plan: owner/name#n` and the
+ * bold title line with the kind, effort and model): the detail pane already shows all of that.
+ * The effort is kept for the section heading. A plan the user rewrote is shown as it is.
+ */
+export function planForDisplay(md: string): { md: string; effort: string | null } {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  let i = 0;
+  const skipBlank = () => {
+    while (i < lines.length && !lines[i]!.trim()) i++;
+  };
+  skipBlank();
+  if (!/^# Plan: \S+#\d+\s*$/.test(lines[i] ?? '')) return { md, effort: null };
+  i++;
+  skipBlank();
+  const meta = /^\*\*.*\*\* · (?:Issue|Pull request) · Effort \*\*(\w+)\*\*/.exec(lines[i] ?? '');
+  if (!meta) return { md, effort: null };
+  i++;
+  skipBlank();
+  return { md: lines.slice(i).join('\n'), effort: meta[1]! };
+}
 
 /**
  * Markdown as terminal lines: fenced code is indented, headings are highlighted, and emphasis
@@ -524,12 +567,18 @@ export function reproductionVerdictText(record: unknown): string | null {
 export function nextSteps(d: Detail): string[] {
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
   const next: string[] = [];
-  if (!plan) return ['p  plan this item'];
-  if (postableDraft(d)) next.push('a  review and post the draft    e  edit it    d  discard it');
+  if (!plan) {
+    const triaged = d.analyses.some((a) => a.stage === 'triage');
+    return [
+      'p  plan this item (P with the deep model)',
+      ...(triaged ? [] : ['t  quick triage with the cheap model']),
+    ];
+  }
+  if (postableDraft(d)) next.push('a  post the reply (asks first)    e  edit    d  discard');
   if (!d.impl && workable(d) && plan.outputMd?.trim()) {
     const repro = reproductionOf(d);
-    if (!repro) next.push('b  reproduce the bug first (Claude writes and runs a failing test)');
-    else if (repro.stale) next.push('b  reproduce again: the plan changed since the last reproduction');
+    if (!repro) next.push('b  reproduce the bug first (Claude writes a failing test)');
+    else if (repro.stale) next.push('b  reproduce again (the plan changed)');
     // Refining keeps the user's edits (and gets the reproduction); a new plan would replace them.
     else if (repro.newerThanPlan)
       next.push(
@@ -537,7 +586,7 @@ export function nextSteps(d: Detail): string[] {
           ? 'r  refine your edited plan with the reproduction result'
           : 'p  plan again with the reproduction result',
       );
-    next.push('i  implement the plan in a local worktree');
+    next.push('i  implement the plan locally');
   }
   if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) {
     next.push('w  review the changes (read-only)');
@@ -546,9 +595,8 @@ export function nextSteps(d: Detail): string[] {
   if (d.impl) next.push('v  view the changes');
   next.push('r  refine the plan');
   const proposals = proposedIssues(d).length;
-  if (proposals)
-    next.push(`I  review ${proposals} proposed issue${proposals === 1 ? '' : 's'} to file in the repo`);
+  if (proposals) next.push(`I  file or discard ${proposals} proposed issue${proposals === 1 ? '' : 's'}`);
   if (d.suggestedNotes)
-    next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} from Claude`);
+    next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'}`);
   return next;
 }

@@ -168,7 +168,7 @@ rm -rf ~/.opencode                             # deletes all openCODE data
 3. **Wait for the first poll** (a few seconds). Every issue and PR that is already open goes to **▸ Backlog**, at the bottom of the list. Nothing is analysed.
 4. **Pick something to look at.** Press **enter** on **▸ Backlog** to expand it, and move with **↑ ↓**. The right-hand pane shows the item's description and comments. Press **g** to open it on GitHub.
 5. **Ask Claude about it.** Press **t** for a quick triage, or **p** for a plan and draft reply. The first analysis in a repo also clones it and builds its profile, so it takes longer; later ones are faster.
-6. **Read the plan.** It appears in the detail pane. Scroll it with **↓** once the detail pane has focus (**→** moves the focus there).
+6. **Read the plan.** The detail pane starts with **Next** (what you can do now) and **Waiting for you** (the draft reply); the plan follows. Scroll with **↓** once the detail pane has focus (**→** moves the focus there).
 7. **Reply, if you want to.** Press **e** to edit the draft in your editor, then **a** to see the exact text that would be posted, and **y** to post it. Or press **esc** and nothing happens.
 8. **Check what it cost:** press **c**. It shows today's spend and how much of your Claude plan is left.
 9. **Quit** with **q**. The daemon keeps watching in the background, and you'll get an OS notification when new items arrive.
@@ -261,8 +261,8 @@ Run `opencode` (or `opencode dashboard`, or `opencode ui`). It needs an interact
 openCODE ● connected  queue 0 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
 ┌ Repos ───────────┐┌ owner/name · polled 2m ago ──────────────┐┌ The selected item ─────────────────────┐
 │ owner/name 2 new ││ Issues 41   Pull requests 2              ││ Crash when the config is empty         │
-│ other/repo       ││ ● * Crash when the config…  analyzed     ││ Description · Comments · Triage        │
-│ ‖ old/repo       ││   Question about the roadmap    3d       ││ Plan · Reproduction · Drafts · Notes   │
+│ other/repo       ││ ● * Crash when the config…  analyzed     ││ Next · Waiting for you                 │
+│ ‖ old/repo       ││   Question about the roadmap    3d       ││ Plan · Triage · Description · Comments │
 │                  ││ ▸ Backlog (37)                           ││                                        │
 │                  ││ ▸ Done and ignored (12)                  ││                                        │
 └──────────────────┘└──────────────────────────────────────────┘└────────────────────────────────────────┘
@@ -273,7 +273,7 @@ Plan ready. A draft reply is waiting for your review.
 - **Top line:** the connection to the daemon, the job queue, today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
 - **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2 notes` (in magenta) means two suggested notes are waiting for your review; `‖` means paused.
 - **Items pane:** the selected repo's **Issues** and **Pull requests**, as on GitHub's tabs. Active items come first; **▸ Backlog** and **▸ Done and ignored** are collapsed groups underneath (**enter** expands one). Each row shows the status, difficulty, comment count (`3c`), labels and time since the last activity. Items triaged as not relevant are dimmed.
-- **Detail pane:** the item's header, the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), the triage, the plan, the reproduction, the implementation, open drafts, a history of what was posted, and your notes.
+- **Detail pane:** what to do first, then reference. The item's header, then **Next** (the keys that fit the item now) and **Waiting for you** (the reply draft, proposed issues and suggested notes, each previewed in a few lines; the dialog that asks before posting shows all of it). Then the newest work first: the implementation, the reproduction, the plan and the triage. Then the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), a history of what was posted, and your notes.
 - **Bottom:** the latest message, then the keys that fit what is selected.
 
 At 120 columns or wider all three panes show; narrower terminals show one at a time (**enter** goes in, **esc** comes back).
