@@ -28,3 +28,7 @@ jobs:
       - run: npm run format:check
       - run: npm run build
       - run: npm test
+      # The package users install from a GitHub Release: build it, install it into an empty
+      # prefix and use it (ADR 0012), so a release can't ship a package that doesn't start.
+      - run: npm run release:pack
+      - run: npm run release:smoke
