@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
 import {
   issues,
+  outputs,
   posted,
   startFakeDaemon,
   threadComments,
   threadDelayMs,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
+import { ProfileOutputSchema } from '@opencode/core';
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
 
@@ -383,6 +385,115 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('Self-review: ready (cached, no cost). See the detail pane.');
     // The detail refreshes when the daemon reports the change: the lint result goes away.
     await ui.waitFor(/^(?![\s\S]*lint failed)[\s\S]*test passed: test -f/);
+    ui.app.unmount();
+  });
+
+  it("reviews Claude's suggested notes and manages memory with m, deleting only after y", async () => {
+    await addRepo();
+    outputs.plan.suggestedNotes = [
+      { scope: 'repo', body: 'Tests need NODE_ENV=test', why: 'package.json' },
+      { scope: 'item', body: 'Only the v2\x1b[2K parser', why: 'read it' },
+      { scope: 'repo', body: 'Docs build with mkdocs', why: 'read it' },
+    ];
+    const edit = vi.fn(async (t: string) => t.replace('NODE_ENV=test', 'NODE_ENV=test in CI'));
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Claude suggested 3 notes to remember (m to review)');
+    await ui.waitFor('3✎'); // the repo badge
+
+    await ui.press('m');
+    let s = await ui.waitFor('Memory · octo/repo');
+    expect(s).toContain('Suggested by Claude (3)');
+    expect(s).toContain('from the plan of #1');
+    expect(s).toContain('Only the v2\\u{1b}[2K parser'); // escapes made visible
+    // e on a suggestion: edit it in $EDITOR, then accept that version.
+    await ui.press('e');
+    await ui.waitFor('Accepted your version of note');
+    expect(edit).toHaveBeenCalledWith('Tests need NODE_ENV=test\n', expect.stringMatching(/^note-\d+\.md$/));
+    s = await ui.waitFor('Suggested by Claude (2)');
+    expect(s).toMatch(/Repo notes \(1\)[\s\S]*NODE_ENV=test in CI/);
+    await ui.press('x'); // dismiss the item suggestion (now first)
+    await ui.waitFor('Suggested by Claude (1)');
+    await ui.waitFor('1 dismissed');
+    await ui.press('y'); // accept the last one as shown
+    await ui.waitFor('None waiting.');
+    await ui.waitFor('Repo notes (2)');
+
+    await ui.press('A', ...'Reporter is on Windows', KEY.enter);
+    await ui.waitFor(/Notes for #1 \(1\)[\s\S]*Reporter is on Windows/);
+    // d asks first and shows the note; n keeps it.
+    await ui.press('d');
+    await ui.waitFor('Delete note #');
+    expect(ui.screen()).toContain('Reporter is on Windows');
+    await ui.press('n');
+    await ui.waitFor('Memory · octo/repo');
+    await ui.press('d');
+    await ui.waitFor('Delete note #');
+    await ui.press('y');
+    await ui.waitFor(/Deleted note #\d+/);
+    s = await ui.waitFor('Memory · octo/repo');
+    expect(s).not.toContain('Reporter is on Windows');
+    // R names the cost cap before anything runs.
+    await ui.press('R');
+    await ui.waitFor('Rebuild the repo profile of octo/repo with Claude?');
+    expect(ui.screen()).toMatch(/costs at most \$\d/);
+    await ui.press('n');
+    await ui.press(KEY.esc);
+    await ui.waitFor('tab issues/PRs');
+    ui.app.unmount();
+  });
+
+  it('Memory view: a, E, ? and back, R then y rebuilds, and the selection follows a shrinking list', async () => {
+    await addRepo();
+    outputs.plan.suggestedNotes = [
+      { scope: 'repo', body: 'First suggestion', why: 'x' },
+      { scope: 'repo', body: 'Second suggestion', why: 'x' },
+    ];
+    const edit = vi.fn(async (t: string) => `${t}\nMY PROFILE EDIT`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('2✎');
+    await ui.press('m');
+    await ui.waitFor('Suggested by Claude (2)');
+    // Regression: dismissing the last entry moves the highlight to what y would act on.
+    await ui.press(KEY.down, 'x');
+    await ui.waitFor('Suggested by Claude (1)');
+    expect(ui.screen()).toMatch(/› repo\s+First suggestion/);
+
+    await ui.press('a', ...'Maintainers like small PRs', KEY.enter);
+    await ui.waitFor(/Repo notes \(1\)[\s\S]*Maintainers like small PRs/);
+
+    // Regression: a confirmed rebuild runs Claude even when the profile looks current.
+    const profileRuns = () =>
+      daemon.runner.mock.calls.filter(([o]) => o.schema === ProfileOutputSchema).length;
+    const before = profileRuns();
+    await ui.press('R');
+    await ui.waitFor('It runs even if the profile looks up to date.');
+    expect(ui.screen()).not.toContain('your version is replaced');
+    await ui.press('y');
+    await ui.waitFor(/Profile \w+/);
+    expect(profileRuns()).toBe(before + 1);
+    await ui.waitFor(/rev 2 at/);
+
+    await ui.press('E');
+    await ui.waitFor('Saved your profile');
+    expect(edit).toHaveBeenCalledWith(expect.stringContaining('# '), 'octo-repo-profile.md');
+    await ui.waitFor('edited by you');
+    await ui.press('R');
+    await ui.waitFor('You edited the current profile: your version is replaced.');
+    await ui.press('n');
+
+    // Regression: help opened here returns here.
+    await ui.press('?');
+    await ui.waitFor('Keys');
+    await ui.press(KEY.esc);
+    await ui.waitFor('Memory · octo/repo');
     ui.app.unmount();
   });
 

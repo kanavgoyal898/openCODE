@@ -58,6 +58,8 @@ export interface ItemCounts {
 /** `items.counts` for a repo. */
 export interface RepoCounts extends ItemCounts {
   byKind?: Record<ItemKind, ItemCounts>;
+  /** Claude's suggested notes waiting for review (absent from older daemons). */
+  suggestedNotes?: number;
 }
 
 export type GroupKey = 'backlog' | 'closed';

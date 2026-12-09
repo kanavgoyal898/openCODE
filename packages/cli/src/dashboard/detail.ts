@@ -4,6 +4,7 @@
  * they can't restyle or overwrite the screen.
  */
 import {
+  memoryUsed,
   planReproductionId,
   ReproduceRecordSchema,
   TriageOutputSchema,
@@ -341,6 +342,22 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     section('Notes');
     for (const n of d.notes) L.push({ text: `• ${line1(n.body)}` });
   }
+  // What the latest plan was given from the repo's memory, and suggestions waiting (ADR 0009).
+  const planned = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
+  const used = memoryUsed(planned?.output);
+  if (used || d.suggestedNotes) {
+    section('Memory');
+    if (used)
+      L.push({
+        text: `Plan used ${used.profileRevision === null ? 'no profile' : `profile rev ${used.profileRevision}`} and ${used.noteIds.length ? `${used.noteIds.length} note${used.noteIds.length === 1 ? '' : 's'}` : 'no notes'}`,
+        tone: 'dim',
+      });
+    if (d.suggestedNotes)
+      L.push({
+        text: `${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} waiting: press m to review`,
+        tone: 'warn',
+      });
+  }
 
   const next = nextSteps(d);
   if (next.length) {
@@ -523,5 +540,7 @@ export function nextSteps(d: Detail): string[] {
   if (d.impl?.commitSha && workable(d)) next.push('o  push and open the pull request');
   if (d.impl) next.push('v  view the changes');
   next.push('r  refine the plan');
+  if (d.suggestedNotes)
+    next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'} from Claude`);
   return next;
 }

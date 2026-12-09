@@ -7,7 +7,17 @@ import type { GroupKey, ItemKind } from './model.js';
 export type Pane = 'repos' | 'items' | 'detail';
 export const PANES: readonly Pane[] = ['repos', 'items', 'detail'];
 
-export type PromptKind = 'filter' | 'refine' | 'addRepo';
+export type PromptKind = 'filter' | 'refine' | 'addRepo' | 'note';
+
+/** The Memory view (`m`) of a repo, opened from an item (whose notes it lists first) or not. */
+export interface MemoryMode {
+  type: 'memory';
+  repoId: number;
+  repo: string;
+  itemId: number | null;
+  itemNumber: number | null;
+  cursor: number;
+}
 
 /** An action that changes something outside this machine (or deletes local work) waits for `y`. */
 export type Confirm =
@@ -31,12 +41,30 @@ export type Confirm =
   /** `again`: a reproduction exists. `y` still lets the cache answer; `F` forces a new run. */
   | { type: 'reproduce'; itemId: number; ref: string; repo: string; again: boolean }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
-  | { type: 'removeRepo'; repoId: number; ref: string };
+  | { type: 'removeRepo'; repoId: number; ref: string }
+  | { type: 'deleteNote'; noteId: number; body: string; where: string; back: MemoryMode }
+  | {
+      type: 'rebuildProfile';
+      repoId: number;
+      repo: string;
+      /** A profile the user edited is replaced too (the dialog says so). */
+      edited: boolean;
+      capUsd: number;
+      back: MemoryMode;
+    };
 
 export type Mode =
   | { type: 'normal' }
-  | { type: 'help' }
-  | { type: 'prompt'; prompt: PromptKind; value: string }
+  /** `back`: opened from the Memory view, which it returns to. */
+  | { type: 'help'; back?: MemoryMode }
+  | {
+      type: 'prompt';
+      prompt: PromptKind;
+      value: string;
+      /** `note`: where the new note goes; the prompt returns to the Memory view. */
+      note?: { repoId: number; itemId: number | null; back: MemoryMode };
+    }
+  | MemoryMode
   | { type: 'confirm'; confirm: Confirm }
   /** A read-only text view (cost summary, implementation diff); scrolls like the detail pane. */
   | { type: 'view'; title: string; lines: string[] };

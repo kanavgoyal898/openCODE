@@ -217,6 +217,17 @@ describe('detail pane', () => {
     expect(detailLines(base, NOW).map((l) => l.text)).not.toContain('Comments');
   });
 
+  it('shows the memory the plan used and suggested notes waiting, with m in next steps', () => {
+    const used = { ...plan, output: { memory: { profileRevision: 3, noteIds: [4, 5] } } };
+    const d: Detail = { ...base, analyses: [used], suggestedNotes: 2 };
+    const text = detailLines(d, NOW).map((l) => l.text);
+    expect(text).toContain('Plan used profile rev 3 and 2 notes');
+    expect(text).toContain('2 suggested notes waiting: press m to review');
+    expect(nextSteps(d)).toContain('m  review 2 suggested notes from Claude');
+    // Nothing to say: no section.
+    expect(detailLines({ ...base, analyses: [plan] }, NOW).some((l) => l.text === 'Memory')).toBe(false);
+  });
+
   it("prefers the daemon's spend total, which includes failed runs", () => {
     const d: Detail = { ...base, analyses: [plan], spentUsd: 1.5 };
     const text = detailLines(d, NOW).map((l) => l.text);
