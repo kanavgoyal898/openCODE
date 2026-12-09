@@ -568,13 +568,18 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     }
   };
   const running = (what: string) => io.err(s.dim(`${what}… (this can take a few minutes)`));
+  /** `owner/name` of any ref form (`o/n#1`, `o/n/1`, a GitHub URL). */
+  const repoOf = (ref: string) => {
+    const r = parseRef(ref);
+    return `${r.owner}/${r.name}`;
+  };
   /** After a run: Claude's new suggested notes, which wait for the user (ADR 0009). */
   const suggestedHint = (res: { suggestions?: unknown[] }, ref: string) => {
     const n = res.suggestions?.length ?? 0;
     if (n)
       out(
         s.yellow(
-          `Claude suggested ${n} note${n === 1 ? '' : 's'} to remember; review with \`opencode memory ${ref.split('#')[0]}\`.`,
+          `Claude suggested ${n} note${n === 1 ? '' : 's'} to remember; review with \`opencode memory ${repoOf(ref)}\`.`,
         ),
       );
   };

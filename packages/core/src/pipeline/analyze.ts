@@ -11,6 +11,7 @@ import {
   renderReviewMd,
   TriageOutputSchema,
   type ItemContext,
+  memoryUsed,
   type MemoryUsed,
   type PlanOutput,
   type TriageOutput,
@@ -447,7 +448,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     // The refined plan carries forward the reproduction it (or the plan it refines) was given.
     extraOutput: {
       ...((newRepro?.id ?? baseReproId) !== undefined ? { reproductionId: newRepro?.id ?? baseReproId } : {}),
-      memory: p.memory,
+      // A refinement resumes the plan's session and adds no notes: it was given what that plan was.
+      ...(memoryUsed(base.output) ? { memory: memoryUsed(base.output) } : {}),
     } satisfies PlanProvenance,
   });
   return {

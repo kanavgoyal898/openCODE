@@ -256,6 +256,16 @@ describe('planItem', () => {
     expect(prompts[1]).not.toContain('Only the v2 parser crashes'); // still waiting
   });
 
+  it('a refinement records the memory of the plan it resumes, not notes accepted since', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const plan = await planItem(deps, item.id);
+    const later = addNote(h.db, { repoId: repo.id, body: 'Added after the plan' });
+    const refined = await refineItem(deps, item.id, 'smaller');
+    expect(callsFor(PlanOutputSchema).at(-1)![0].prompt).not.toContain('Added after the plan');
+    expect(memoryUsed(refined.analysis.output)).toEqual(memoryUsed(plan.analysis.output));
+    expect(memoryUsed(refined.analysis.output)?.noteIds).not.toContain(later.id);
+  });
+
   it('uses the deep tier and per-repo model overrides', async () => {
     const item = addIssue({ number: 1 });
     updateRepo(h.db, repo.id, { settings: { models: { deep: 'claude-opus-5-5' } } });

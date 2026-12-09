@@ -305,7 +305,7 @@ describe('notes', () => {
       'Only the v2 parser is affected',
     ]);
     expect(itemEvents(h.db, it1.id, 'note.accepted').map((e) => e.detail)).toEqual([
-      { noteId: saved[1]!.id, analysisId: plan.id, edited: true },
+      { noteId: saved[1]!.id, analysisId: plan.id, edited: true, original: 'Only affects the v2 parser' },
     ]);
     // A dismissed suggestion is never suggested again.
     expect(
@@ -330,6 +330,26 @@ describe('notes', () => {
       null,
       null,
     ]);
+  });
+
+  it('never re-suggests a note accepted with edits, and decides suggestions only by accept or dismiss', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const suggest = (body: string) =>
+      addSuggestedNotes(h.db, {
+        repoId: repo.id,
+        itemId: it1.id,
+        analysisId: null,
+        suggestions: [{ scope: 'repo', body }],
+      });
+    const [n] = suggest('Run tests with NODE_ENV=test');
+    // Regression: editing or deleting a waiting suggestion would skip the recorded decision.
+    expect(() => updateNote(h.db, n!.id, 'x')).toThrow(/accept it with --edit/);
+    expect(() => deleteNote(h.db, n!.id)).toThrow(/dismiss it/);
+    acceptNote(h.db, n!.id, 'Tests and CI need NODE_ENV=test');
+    // Regression: Claude's original wording is remembered after an edited accept.
+    expect(suggest('run tests with  NODE_ENV=test')).toEqual([]);
+    expect(updateNote(h.db, n!.id, 'now mine to edit').body).toBe('now mine to edit');
   });
 
   it('keeps at most SUGGESTIONS_PER_REPO suggestions waiting', () => {

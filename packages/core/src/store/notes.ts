@@ -2,7 +2,7 @@ import { and, asc, eq, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { alias } from 'drizzle-orm/sqlite-core';
-import { analyses, items, notes, NOTE_STATUSES } from '../db/schema.js';
+import { analyses, events, items, notes, NOTE_STATUSES } from '../db/schema.js';
 
 export { NOTE_STATUSES };
 import { ConflictError, must } from './errors.js';
@@ -79,6 +79,14 @@ export function addSuggestedNotes(
       .where(eq(notes.repoId, input.repoId))
       .all();
     const seen = new Set(existing.map((n) => normalize(n.body)));
+    // The original wording of suggestions the user accepted with edits.
+    for (const e of t
+      .select({ detail: events.detail })
+      .from(events)
+      .where(and(eq(events.repoId, input.repoId), eq(events.type, 'note.accepted')))
+      .all()) {
+      if (typeof e.detail.original === 'string') seen.add(normalize(e.detail.original));
+    }
     let waiting = existing.filter((n) => n.status === 'suggested').length;
     const out: Note[] = [];
     for (const s of input.suggestions) {
@@ -114,6 +122,15 @@ export function keepSuggestions(
   return addSuggestedNotes(db, { ...at, suggestions: (output.suggestedNotes ?? []).slice(0, 3) });
 }
 
+/** A waiting suggestion is decided with accept or dismiss, so the decision is recorded (ADR 0009). */
+function refuseSuggestion(db: Db, id: number, what: 'edit' | 'delete') {
+  const cur = db.select({ status: notes.status }).from(notes).where(eq(notes.id, id)).get();
+  if (cur?.status === 'suggested')
+    throw new ConflictError(
+      `Note ${id} is a suggestion: ${what === 'edit' ? 'accept it with --edit' : 'dismiss it'} instead`,
+    );
+}
+
 /** Accept a suggestion, optionally with the user's edited text: from now on it is used. */
 export function acceptNote(db: Db, id: number, body?: string): Note {
   return reviewSuggestion(db, id, 'active', body);
@@ -138,13 +155,20 @@ function reviewSuggestion(db: Db, id: number, status: 'active' | 'dismissed', bo
       type: status === 'active' ? 'note.accepted' : 'note.dismissed',
       repoId: note.repoId,
       itemId: note.itemId,
-      detail: { noteId: id, analysisId: note.analysisId, edited: text !== undefined && text !== cur.body },
+      detail: {
+        noteId: id,
+        analysisId: note.analysisId,
+        edited: text !== undefined && text !== cur.body,
+        // Claude's wording, so the same suggestion isn't offered again after an edit.
+        ...(text !== undefined && text !== cur.body ? { original: cur.body } : {}),
+      },
     });
     return note;
   });
 }
 
 export function updateNote(db: Db, id: number, body: string): Note {
+  refuseSuggestion(db, id, 'edit');
   return must(
     db
       .update(notes)
@@ -158,6 +182,7 @@ export function updateNote(db: Db, id: number, body: string): Note {
 }
 
 export function deleteNote(db: Db, id: number): Note {
+  refuseSuggestion(db, id, 'delete');
   return must(db.delete(notes).where(eq(notes.id, id)).returning().get(), 'note', id);
 }
 

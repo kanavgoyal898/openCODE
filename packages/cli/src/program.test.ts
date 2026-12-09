@@ -113,7 +113,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
       { scope: 'repo', body: 'Run tests with NODE_ENV=test', why: 'package.json' },
       { scope: 'item', body: 'Only the\x1b[2K v2 parser', why: 'read it' },
     ];
-    expect(plain((await cli('plan octo/repo#1')).out)).toContain(
+    expect(plain((await cli('plan octo/repo/1')).out)).toContain(
       'Claude suggested 2 notes to remember; review with `opencode memory octo/repo`.',
     );
     const mem = plain((await cli('memory octo/repo')).out);
