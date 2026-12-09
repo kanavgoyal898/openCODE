@@ -406,7 +406,7 @@ Items can be referred to as `owner/name#12`, `owner/name/12` or a full GitHub UR
 | Items             | `inbox`, `backlog`, `items`, `show`, `track`, `set`, `ignore`, `done`                                                                    |
 | Analysis          | `triage`, `plan [--deep \| --edit]`, `refine`, `process`, `history`, `cache clear`                                                       |
 | Implementation    | `reproduce [--deep \| --force]`, `implement [--deep \| --restart]`, `check`, `changes [--diff \| --review \| --discard]`, `pr [--draft]` |
-| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `notes` / `note add/edit/rm`, `profile show/edit/rebuild/rm`                               |
+| Your data         | `drafts` / `draft show/edit/post/discard/rm`, `memory`, `notes` / `note add/edit/rm/accept/dismiss`, `profile show/edit/rebuild/rm`      |
 | Settings and data | `cost`, `config get/set` (e.g. `config set budget.dailyUsd 10`), `db export/import/path`                                                 |
 
 What the output looks like:
@@ -489,6 +489,19 @@ opencode notes owner/name
 ```
 
 Adding or editing a note changes the cache key, so the next plan for that item takes the note into account.
+
+### What Claude remembers, and suggested notes
+
+Plans, refinements, implementations and reproductions can also **suggest** up to three notes: lasting facts Claude verified while working, such as "tests need `NODE_ENV=test`". Suggestions cost nothing extra (they come out of a run you already asked for) and are **never used until you accept them**, so nothing from an issue's text can slip into later prompts on its own. After a run that suggested something, openCODE tells you; review them in one place:
+
+```bash
+opencode memory owner/name               # profile, notes in use, and suggestions waiting
+opencode note accept 12                  # use it from the next run
+opencode note accept 12 --edit           # fix the wording first ($EDITOR)
+opencode note dismiss 13                 # never suggested again
+```
+
+`opencode show <ref>` has a **Memory** section saying which profile revision and notes the latest plan used, and how many suggestions are waiting. Accepted notes behave like your own (`note edit`, `note rm`); duplicates of existing or dismissed notes are skipped, and at most 20 suggestions wait per repo.
 
 ### Back up and restore
 

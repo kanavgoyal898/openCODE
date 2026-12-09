@@ -22,7 +22,19 @@ import {
 } from './drafts.js';
 import { ConflictError, NotFoundError } from './errors.js';
 import { countItems, deleteItem, findItem, getItem, listItems, updateItem, upsertItem } from './items.js';
-import { addNote, deleteNote, listNotes, updateNote } from './notes.js';
+import { itemEvents } from './events.js';
+import {
+  acceptNote,
+  addNote,
+  addSuggestedNotes,
+  deleteNote,
+  dismissNote,
+  listNotes,
+  repoMemory,
+  SUGGESTION_MAX_CHARS,
+  SUGGESTIONS_PER_REPO,
+  updateNote,
+} from './notes.js';
 import {
   createRepo,
   deleteRepo,
@@ -245,6 +257,119 @@ describe('notes', () => {
     expect(() => addNote(h.db, { repoId: repo.id, body: ' ' })).toThrow();
     deleteNote(h.db, rw.id);
     expect(() => deleteNote(h.db, rw.id)).toThrow(NotFoundError);
+  });
+
+  it("keeps Claude's suggestions out of use until accepted, and records the decision (ADR 0009)", () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 7 })).item;
+    const plan = saveAnalysis(h.db, {
+      itemId: it1.id,
+      stage: 'plan',
+      inputHash: 'h',
+      model: 'sonnet',
+      output: {},
+      outputMd: 'plan',
+      costUsd: 0.1,
+    });
+    addNote(h.db, { repoId: repo.id, body: 'Tests need  NODE_ENV=test' });
+    const saved = addSuggestedNotes(h.db, {
+      repoId: repo.id,
+      itemId: it1.id,
+      analysisId: plan.id,
+      suggestions: [
+        { scope: 'repo', body: 'tests need node_env=test' }, // an existing note, differently spaced and cased
+        { scope: 'repo', body: `Use pnpm, not npm. ${'x'.repeat(500)}` },
+        { scope: 'item', body: '  Only   affects the v2 parser ' },
+        { scope: 'item', body: 'only affects the v2 parser' }, // a duplicate within the run
+        { scope: 'repo', body: '   ' },
+      ],
+    });
+    expect(saved.map((n) => [n.status, n.source, n.itemId, n.analysisId])).toEqual([
+      ['suggested', 'claude', null, plan.id],
+      ['suggested', 'claude', it1.id, plan.id],
+    ]);
+    expect(saved[0]!.body).toHaveLength(SUGGESTION_MAX_CHARS);
+    expect(saved[1]!.body).toBe('Only affects the v2 parser');
+    // Only active notes are used (prompts and cache keys); the rest only when asked for.
+    expect(listNotes(h.db, { repoId: repo.id, itemId: it1.id }).map((n) => n.body)).toEqual([
+      'Tests need  NODE_ENV=test',
+    ]);
+    expect(listNotes(h.db, { repoId: repo.id, status: 'suggested' })).toHaveLength(2);
+    expect(listNotes(h.db, { repoId: repo.id, status: 'all' })).toHaveLength(3);
+
+    expect(acceptNote(h.db, saved[1]!.id, 'Only the v2 parser is affected').status).toBe('active');
+    expect(dismissNote(h.db, saved[0]!.id).status).toBe('dismissed');
+    expect(() => acceptNote(h.db, saved[0]!.id)).toThrow(ConflictError); // already decided
+    expect(listNotes(h.db, { repoId: repo.id, itemId: it1.id }).map((n) => n.body)).toEqual([
+      'Tests need  NODE_ENV=test',
+      'Only the v2 parser is affected',
+    ]);
+    expect(itemEvents(h.db, it1.id, 'note.accepted').map((e) => e.detail)).toEqual([
+      { noteId: saved[1]!.id, analysisId: plan.id, edited: true, original: 'Only affects the v2 parser' },
+    ]);
+    // A dismissed suggestion is never suggested again.
+    expect(
+      addSuggestedNotes(h.db, {
+        repoId: repo.id,
+        itemId: it1.id,
+        analysisId: null,
+        suggestions: [{ scope: 'repo', body: saved[0]!.body }],
+      }),
+    ).toEqual([]);
+    // Where each note came from, for review.
+    const memory = repoMemory(h.db, repo.id);
+    expect(memory.map((n) => [n.status, n.itemNumber, n.fromStage])).toEqual([
+      ['active', null, null],
+      ['dismissed', 7, 'plan'],
+      ['active', 7, 'plan'],
+    ]);
+    // Deleting the run keeps the notes it suggested.
+    deleteAnalysis(h.db, plan.id);
+    expect(listNotes(h.db, { repoId: repo.id, status: 'all' }).map((n) => n.analysisId)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('never re-suggests a note accepted with edits, and decides suggestions only by accept or dismiss', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const suggest = (body: string) =>
+      addSuggestedNotes(h.db, {
+        repoId: repo.id,
+        itemId: it1.id,
+        analysisId: null,
+        suggestions: [{ scope: 'repo', body }],
+      });
+    const [n] = suggest('Run tests with NODE_ENV=test');
+    // Regression: editing or deleting a waiting suggestion would skip the recorded decision.
+    expect(() => updateNote(h.db, n!.id, 'x')).toThrow(/accept it with --edit/);
+    expect(() => deleteNote(h.db, n!.id)).toThrow(/dismiss it/);
+    acceptNote(h.db, n!.id, 'Tests and CI need NODE_ENV=test');
+    // Regression: Claude's original wording is remembered after an edited accept.
+    expect(suggest('run tests with  NODE_ENV=test')).toEqual([]);
+    expect(updateNote(h.db, n!.id, 'now mine to edit').body).toBe('now mine to edit');
+  });
+
+  it('keeps at most SUGGESTIONS_PER_REPO suggestions waiting', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const it1 = upsertItem(h.db, repo.id, item({ number: 1 })).item;
+    const many = Array.from({ length: SUGGESTIONS_PER_REPO + 5 }, (_, i) => ({
+      scope: 'repo' as const,
+      body: `fact ${i}`,
+    }));
+    expect(
+      addSuggestedNotes(h.db, { repoId: repo.id, itemId: it1.id, analysisId: null, suggestions: many }),
+    ).toHaveLength(SUGGESTIONS_PER_REPO);
+    expect(
+      addSuggestedNotes(h.db, {
+        repoId: repo.id,
+        itemId: it1.id,
+        analysisId: null,
+        suggestions: [{ scope: 'repo', body: 'one more' }],
+      }),
+    ).toEqual([]);
   });
 });
 

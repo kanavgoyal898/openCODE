@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BudgetExceededError, BudgetLedger } from '../budget.js';
 import {
+  memoryUsed,
   PlanOutputSchema,
   TriageOutputSchema,
   type PlanOutput,
@@ -24,7 +25,8 @@ import { listDrafts, updateDraftBody } from '../store/drafts.js';
 import { latestAnalysisOf, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { getItem, updateItem, upsertItem } from '../store/items.js';
-import { addNote } from '../store/notes.js';
+import { acceptNote, addNote } from '../store/notes.js';
+import { getProfile } from '../store/profiles.js';
 import { createRepo, updateRepo, type Repo } from '../store/repos.js';
 import {
   AnalysisError,
@@ -113,6 +115,7 @@ beforeEach(() => {
     commentDraft: 'I can take this one.',
     reviewDraft: null,
     reproduction: null,
+    suggestedNotes: [],
   };
   runner = vi.fn<typeof runClaude>().mockImplementation(async (opts: ClaudeRunOptions<unknown>) => {
     const data =
@@ -219,6 +222,48 @@ describe('planItem', () => {
     expect(again).toMatchObject({ cached: true, drafts: [] });
     expect(callsFor(PlanOutputSchema)).toHaveLength(1);
     expect(callsFor(ProfileOutputSchema)).toHaveLength(1); // profile reused
+  });
+
+  it("keeps Claude's suggested notes for review, records the memory used, and uses only accepted ones", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const mine = addNote(h.db, { repoId: repo.id, body: 'Maintainers want tests' });
+    planOut.suggestedNotes = [
+      { scope: 'repo', body: 'Run tests with NODE_ENV=test', why: 'package.json' },
+      { scope: 'item', body: 'Only the v2 parser crashes', why: 'read src/v2.ts' },
+      { scope: 'repo', body: 'maintainers want  TESTS', why: 'already a note' },
+      { scope: 'repo', body: 'a fourth one', why: 'more than 3 are dropped' },
+    ];
+    const res = await planItem(deps, item.id);
+    expect(res.suggestions?.map((n) => [n.body, n.status, n.itemId, n.analysisId])).toEqual([
+      ['Run tests with NODE_ENV=test', 'suggested', null, res.analysis.id],
+      ['Only the v2 parser crashes', 'suggested', item.id, res.analysis.id],
+    ]);
+    const profile = getProfile(h.db, repo.id)!;
+    expect(memoryUsed(res.analysis.output)).toEqual({
+      profileRevision: profile.revision,
+      noteIds: [mine.id],
+    });
+
+    // A suggestion changes neither the prompt nor the cache key until it is accepted.
+    planOut.suggestedNotes = [];
+    expect(await planItem(deps, item.id)).toMatchObject({ cached: true });
+    acceptNote(h.db, res.suggestions![0]!.id);
+    const after = await planItem(deps, item.id);
+    expect(after.cached).toBe(false);
+    const prompts = callsFor(PlanOutputSchema).map((c) => c[0].prompt);
+    expect(prompts[0]).not.toContain('NODE_ENV=test');
+    expect(prompts[1]).toContain('NODE_ENV=test');
+    expect(prompts[1]).not.toContain('Only the v2 parser crashes'); // still waiting
+  });
+
+  it('a refinement records the memory of the plan it resumes, not notes accepted since', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const plan = await planItem(deps, item.id);
+    const later = addNote(h.db, { repoId: repo.id, body: 'Added after the plan' });
+    const refined = await refineItem(deps, item.id, 'smaller');
+    expect(callsFor(PlanOutputSchema).at(-1)![0].prompt).not.toContain('Added after the plan');
+    expect(memoryUsed(refined.analysis.output)).toEqual(memoryUsed(plan.analysis.output));
+    expect(memoryUsed(refined.analysis.output)?.noteIds).not.toContain(later.id);
   });
 
   it('uses the deep tier and per-repo model overrides', async () => {

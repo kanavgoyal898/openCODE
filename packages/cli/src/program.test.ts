@@ -7,7 +7,7 @@ import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
 import { runCli, type CliOptions } from './program.js';
 import { stripAnsi } from './format.js';
-import { posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
+import { outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
@@ -104,6 +104,35 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('show octo/repo#1')).out).toContain('MY EDIT');
     expect((await cli('profile edit octo/repo', { edit })).out).toContain('Saved');
     expect((await cli('profile show octo/repo')).out).toMatch(/MY EDIT[\s\S]*edited by you/);
+  });
+
+  it("lists Claude's suggested notes and lets you accept (edited) or dismiss them", async () => {
+    await cli('add octo/repo');
+    await settle();
+    outputs.plan.suggestedNotes = [
+      { scope: 'repo', body: 'Run tests with NODE_ENV=test', why: 'package.json' },
+      { scope: 'item', body: 'Only the\x1b[2K v2 parser', why: 'read it' },
+    ];
+    expect(plain((await cli('plan octo/repo/1')).out)).toContain(
+      'Claude suggested 2 notes to remember; review with `opencode memory octo/repo`.',
+    );
+    const mem = plain((await cli('memory octo/repo')).out);
+    expect(mem).toMatch(/Suggested by Claude \(2\)[\s\S]*#(\d+)\s+repo\s+Run tests with NODE_ENV=test/);
+    expect(mem).toContain('from the plan of #1');
+    expect(mem).toContain('Only the\\u{1b}[2K v2 parser'); // escapes can't reach the terminal
+    expect(mem).toMatch(/Notes in use \(0\)/);
+    const [, first] = /#(\d+)\s+repo\s+Run tests/.exec(mem)!;
+    const [, second] = /#(\d+)\s+item #1/.exec(mem)!;
+    expect(plain((await cli('show octo/repo#1')).out)).toContain('2 suggested notes to review');
+
+    const edit = vi.fn(async (t: string) => t.replace('NODE_ENV=test', 'NODE_ENV=test in CI too'));
+    expect((await cli(`note accept ${first} --edit`, { edit })).out).toContain(`Accepted note #${first}`);
+    expect((await cli(`note dismiss ${second}`)).out).toContain(`Dismissed note #${second}`);
+    const after = plain((await cli('memory octo/repo --all')).out);
+    expect(after).toMatch(/Notes in use \(1\)[\s\S]*NODE_ENV=test in CI too\s+\(suggested by Claude\)/);
+    expect(after).toMatch(/Dismissed: 1[\s\S]*Only the/);
+    expect((await cli('notes octo/repo')).out).toContain('NODE_ENV=test in CI too');
+    expect((await cli(`note accept ${second}`)).code).not.toBe(0); // already dismissed
   });
 
   it('config set/get, repo settings, item status', async () => {

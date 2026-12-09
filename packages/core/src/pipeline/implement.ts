@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { z } from 'zod';
 import { BudgetExceededError, MIN_RUN_BUDGET_USD, reserveBudget } from '../budget.js';
+import { MemoryUsedSchema } from '../claude/analysis-prompts.js';
 import { buildReviewFixPrompt } from '../claude/review-prompt.js';
 import { runSelfReview, type SelfReviewResult } from './self-review.js';
 import {
@@ -33,7 +34,7 @@ import { createDraft, discardDraft, listDrafts, type Draft } from '../store/draf
 import { ConflictError } from '../store/errors.js';
 import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, type Item } from '../store/items.js';
-import { listNotes } from '../store/notes.js';
+import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo, type Repo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
@@ -59,6 +60,8 @@ export class ImplementError extends Error {
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 /** What an implement analysis stores besides Claude's report (validated when read back). */
 export const ImplementRecordSchema = ImplementOutputSchema.extend({
+  /** What the run was given from the repo's memory (older records have none). */
+  memory: MemoryUsedSchema.nullable().default(null),
   branch: z.string(),
   baseSha: Sha,
   commitSha: Sha.nullable(),
@@ -125,6 +128,8 @@ export interface ImplementResult {
   costUsd: number;
   /** PR description draft (used when opening the PR); null when nothing changed. */
   prDraft: Draft | null;
+  /** Notes Claude suggested in this run, waiting for the user. */
+  suggestions: Note[];
 }
 
 /** The marker `reproduceItem` adds to a diff it had to cut. */
@@ -266,7 +271,9 @@ export async function implementItem(
   const baseSha =
     item.kind === 'pr' ? await mirror.fetchPullHead(item.number) : await mirror.resolve(defaultBranch);
   const model = modelFor(repo, deps.config, opts.tier ?? 'plan');
-  const notes = listNotes(db, { repoId: repo.id, itemId: item.id }).map((n) => n.body);
+  const activeNotes = listNotes(db, { repoId: repo.id, itemId: item.id });
+  const notes = activeNotes.map((n) => n.body);
+  const memory = { profileRevision: profile?.revision ?? null, noteIds: activeNotes.map((n) => n.id) };
 
   const reservation = reserveBudget(db, deps.ledger, {
     dailyUsd: deps.config.budget.dailyUsd,
@@ -554,6 +561,7 @@ export async function implementItem(
       reviewNote,
       planMd: plan.outputMd,
       reproduction,
+      memory,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -586,8 +594,13 @@ export async function implementItem(
       commitSha && item.kind === 'issue'
         ? syncPrDraft(deps, item.id, analysis.id, record)
         : (dropPrDrafts(deps, item.id), null);
+    const suggestions = keepSuggestions(
+      db,
+      { repoId: repo.id, itemId: item.id, analysisId: analysis.id },
+      out,
+    );
     ok = true;
-    return { analysis, output: record, diffStat, costUsd: costUsd + reviewCost, prDraft };
+    return { analysis, output: record, diffStat, costUsd: costUsd + reviewCost, prDraft, suggestions };
   } finally {
     reservation.release();
     rmSync(ghConfig, { recursive: true, force: true });

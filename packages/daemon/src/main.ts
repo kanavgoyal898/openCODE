@@ -22,7 +22,7 @@ export interface RunningDaemon {
   stop(): Promise<void>;
 }
 
-/** File logger (`~/.opencode/logs/daemon.log`). Tokens are never logged (AGENTS.md §6.5). */
+/** File logger (`~/.opencode/logs/daemon.log`). Tokens are never logged (AGENTS.md §6.6). */
 function fileLogger(dir: string): (line: string) => void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, 'daemon.log');

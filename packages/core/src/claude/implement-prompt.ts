@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fence } from './analysis-prompts.js';
+import { fence, SuggestedNotesSchema } from './analysis-prompts.js';
 // Commands can come from a profile Claude wrote from repo content: never live Markdown in a PR.
 import { codeSpan } from './profile-prompt.js';
 
@@ -14,6 +14,7 @@ export const ImplementOutputSchema = z.object({
   followUps: z.array(z.string()).describe('Anything left undone, risky, or worth a reviewer’s attention'),
   prTitle: z.string().max(100).describe('Pull request title following the repo’s conventions'),
   prBody: z.string().describe('Pull request description (Markdown), referencing the issue if any'),
+  suggestedNotes: SuggestedNotesSchema,
 });
 export type ImplementOutput = z.infer<typeof ImplementOutputSchema>;
 
