@@ -2,7 +2,7 @@ import { checksHash, draftBodyHash, RpcError, RpcErrorCode, showDeceptiveChars }
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
-import { usd } from '../format.js';
+import { revertMessage, usd } from '../format.js';
 import {
   loadActive,
   loadDetail,
@@ -693,9 +693,7 @@ export function Dashboard(props: DashboardProps) {
             id: c.analysisId,
             currentHash: c.currentHash,
           });
-          return !r.userEdited && !r.versions?.length
-            ? "Reverted: the plan is Claude's original again. Nothing further to revert."
-            : `Reverted: the plan is ${r.userEdited ? 'your previous edit' : "Claude's version"} again. Y goes back further.`;
+          return `Reverted: ${revertMessage(r, 'Y')}`;
         });
       case 'deleteNote':
         return act('Deleting the note', async (conn) => {

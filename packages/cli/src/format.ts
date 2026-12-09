@@ -86,6 +86,19 @@ const seconds = (date: Date | string, now: number) => {
 
 export const usd = (n: number) => `$${n.toFixed(n !== 0 && n < 0.01 ? 4 : 2)}`;
 
+/**
+ * After `analyses.revert`: what the plan is now, and what reverting again would do (`again` names
+ * the action: "Revert again" in the CLI, "Y" in the dashboard).
+ */
+export function revertMessage(a: { userEdited: boolean; versions?: unknown[] }, again: string): string {
+  if (a.versions?.length)
+    return `the plan is now ${a.userEdited ? 'your previous edit' : "Claude's version"}. ${again} to go back further.`;
+  // No versions left. Not edited: Claude's original, the end of the line.
+  if (!a.userEdited) return "the plan is now Claude's original. There is nothing further to revert.";
+  // An edit made before versions were kept: only Claude's text, rendered from its stored output.
+  return `the plan is now your previous edit. ${again} to get Claude's original back, if its stored output can still be shown.`;
+}
+
 /** Compact age for tables: "45s", "3m", "2h", "5d", "4mo", "2y". */
 export function age(date: Date | string | null | undefined, now = Date.now()): string {
   const s = date ? seconds(date, now) : null;
