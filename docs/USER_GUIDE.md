@@ -107,18 +107,18 @@ If `gh` isn't signed in, run `gh auth login`. If Claude Code isn't, run `claude`
 
 ### Install
 
-openCODE isn't on npm yet, so you install it from a copy of its repository:
+Every [GitHub Release](https://github.com/kanavgoyal898/openCODE/releases) has a ready-made package. Install the latest one with npm:
 
 ```bash
-git clone https://github.com/kanavgoyal898/openCODE.git
-cd openCODE
-npm ci
-npm run build
-npm install -g ./packages/cli     # puts the `opencode` command on your PATH
-opencode status                   # starts the daemon and prints its state
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
+opencode status        # starts the daemon and prints its state
 ```
 
-The installed command is a link to this folder, so keep the folder where it is.
+That's all: nothing is cloned or built on your machine, and npm fetches the few libraries openCODE uses (including a prebuilt SQLite). To install a specific version, use its file instead: `https://github.com/kanavgoyal898/openCODE/releases/download/vX.Y.Z/opencode-X.Y.Z.tgz`.
+
+**If you installed openCODE from a checkout before** (`npm install -g ./packages/cli`), remove that first, because both provide the `opencode` command: `npm uninstall -g @opencode/cli`. Your data in `~/.opencode` is kept.
+
+**Another program called `opencode`?** The opencode.ai coding agent uses the same command name, so the two can't be installed side by side. `which -a opencode` shows which one runs.
 
 ### Start the daemon at login (optional)
 
@@ -133,11 +133,10 @@ It restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
 
 ### Upgrade
 
+Run the install command again; it always fetches the latest release. Then restart the daemon:
+
 ```bash
-cd openCODE
-git pull
-npm ci
-npm run build
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
 opencode daemon restart
 ```
 
@@ -149,7 +148,7 @@ Always restart the daemon after upgrading. If the dashboard or a command says **
 opencode db export -o ~/opencode-backup.json   # optional: keep your data
 opencode daemon uninstall                      # only if you installed the login service
 opencode daemon stop
-npm uninstall -g @opencode/cli
+npm uninstall -g @kanavgoyal898/opencode       # or @opencode/cli, if you installed from a checkout
 rm -rf ~/.opencode                             # deletes all openCODE data
 ```
 

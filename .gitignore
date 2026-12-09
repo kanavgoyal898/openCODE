@@ -3,6 +3,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 coverage/
+out/
 
 # env & secrets — never commit
 .env

@@ -320,6 +320,10 @@ PR items are out of scope here: their implementation builds on the PR's own bran
    - **View the changes** (`v`, `opencode changes --diff`) shows the diff; the worktree path is in the detail.
    - **Open PR** (`o`, `opencode pr`) forks the repo if needed, pushes, and opens the PR.
 
+## Release package (`scripts/pack-release.mjs`, [ADR 0012](adr/0012-install-from-a-github-release-package.md))
+
+Each GitHub Release carries `opencode.tgz`, installed with `npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz`. The script stages the CLI's `dist/` with `lib/core/{dist,drizzle}` and `lib/daemon/dist`, rewrites `@opencode/core`, `@opencode/core/rpc`, `@opencode/daemon` and `@opencode/daemon/bin` to relative paths (anything else under `@opencode/` fails the build), and declares the three packages' third-party dependencies as its own. `scripts/smoke-release.mjs` installs it into an empty prefix and checks the command, the daemon (from the installed copy), the migrations, the dashboard's modules and a backup export. CI runs both on every PR; the `package` job of the release-please workflow runs them on the release tag and uploads the files.
+
 ## Key dependencies
 
 - **core/daemon:** `octokit`, `better-sqlite3`, `drizzle-orm`, `zod`, `p-queue`, `simple-git`, `node-notifier`, `json-rpc-2.0`.

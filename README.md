@@ -17,7 +17,7 @@ Nothing is posted to GitHub and no code is written until you approve it. When yo
 
 You use it from the **terminal dashboard** (run `opencode`: a full-screen, live view of every issue and PR with its plan and drafts) or from one-shot **`opencode` commands** in scripts. Both talk to a small **local daemon** that does the polling, analysis and bookkeeping in the background.
 
-> **Status: stable.** openCODE isn't published to npm yet, so you install it from a checkout of this repository. It takes about five minutes; see [Quick start](#quick-start).
+> **Status: stable.** Install it with one command from the latest GitHub Release (`npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz`); see [Quick start](#quick-start).
 
 > **📖 The [user guide](docs/USER_GUIDE.md)** explains everything in detail: what runs on its own and what waits for you, every dashboard key and command with its options, step-by-step workflows, costs and the Claude plan usage bars, configuration, undo and reset, and troubleshooting. This README is the overview.
 
@@ -60,15 +60,13 @@ You don't need to know anything about how openCODE works inside to use it. The [
    claude --version   # if not signed in: run `claude` once and follow the prompts
    ```
 
-2. **Install openCODE from a checkout:**
+2. **Install openCODE** from the latest release:
 
    ```bash
-   git clone https://github.com/kanavgoyal898/openCODE.git
-   cd openCODE
-   npm ci
-   npm run build
-   npm install -g ./packages/cli   # puts the `opencode` command on your PATH
+   npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
    ```
+
+   This puts the `opencode` command on your PATH. Nothing is cloned or built on your machine.
 
 3. **Open the dashboard:**
 
@@ -280,16 +278,16 @@ macOS and Linux are supported. The daemon uses a unix socket, and `opencode daem
 
 ### Install
 
-From a checkout (Node 24):
+Each GitHub Release has a ready-made package, `opencode.tgz` ([ADR 0012](docs/adr/0012-install-from-a-github-release-package.md)). Install the latest with npm (Node 24):
 
 ```bash
-git clone https://github.com/kanavgoyal898/openCODE.git
-cd openCODE
-npm ci
-npm run build
-npm install -g ./packages/cli            # puts `opencode` on your PATH (linked to this checkout)
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
 opencode daemon install                  # optional: start the daemon at login
 ```
+
+A specific version: `npm install -g https://github.com/kanavgoyal898/openCODE/releases/download/vX.Y.Z/opencode-X.Y.Z.tgz`. To run your own changes instead, see [Running from source](#running-from-source-without-touching-your-real-data).
+
+**Installed from a checkout before?** Remove that first, because both provide the `opencode` command: `npm uninstall -g @opencode/cli`. Your data in `~/.opencode` is kept.
 
 Check that it worked:
 
@@ -312,10 +310,7 @@ The daemon starts on demand whenever the dashboard or the CLI needs it, so you d
 ### Upgrade
 
 ```bash
-cd openCODE
-git pull
-npm ci
-npm run build
+npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
 opencode daemon restart
 ```
 
@@ -329,7 +324,7 @@ With the service installed, `daemon start` and `daemon restart` go through launc
 opencode db export -o ~/opencode-backup.json   # optional: keep a backup of your data
 opencode daemon uninstall                      # only if you installed the login service
 opencode daemon stop
-npm uninstall -g @opencode/cli
+npm uninstall -g @kanavgoyal898/opencode       # or @opencode/cli, if you installed from a checkout
 rm -rf ~/.opencode                             # deletes all openCODE data (or your OPENCODE_HOME)
 ```
 
@@ -722,7 +717,7 @@ node packages/cli/dist/bin.js daemon logs
 node packages/cli/dist/bin.js daemon stop
 ```
 
-**The dashboard and CLI from source.** Run `node packages/cli/dist/bin.js` for the dashboard, or add a command for the CLI (alias it as `ocd` if you like). The installed `opencode` from `npm install -g ./packages/cli` is a symlink to this checkout, so after `npm run build` it runs your latest code too.
+**The dashboard and CLI from source.** Run `node packages/cli/dist/bin.js` for the dashboard, or add a command for the CLI (alias it as `ocd` if you like). To make your global `opencode` run this checkout, `npm uninstall -g @kanavgoyal898/opencode` and then `npm install -g ./packages/cli`: that is a symlink to the checkout, so after `npm run build` it runs your latest code. To test the release package itself: `npm run build && npm run release:pack && npm run release:smoke` (it installs `out/release/opencode.tgz` into a temporary folder and uses it).
 
 **The daemon from source.** `daemon start` launches `packages/daemon/dist/bin.js`. After changing daemon or core code, rebuild and then run `daemon restart`. The running daemon keeps the old code until then.
 
