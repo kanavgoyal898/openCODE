@@ -334,13 +334,14 @@ rm -rf ~/.opencode                             # deletes all openCODE data (or y
 
 Everything openCODE stores is in `~/.opencode` (set `OPENCODE_HOME` to use another directory):
 
-| Path            | What                                                                  |
-| --------------- | --------------------------------------------------------------------- |
-| `opencode.db`   | The SQLite database: repos, items, analyses, drafts, notes, audit log |
-| `config.json`   | Your settings                                                         |
-| `repos/`        | Local mirrors of watched repos, and implementation worktrees          |
-| `logs/`         | The daemon log                                                        |
-| `opencode.sock` | The socket the dashboard and the CLI use to talk to the daemon        |
+| Path                | What                                                                  |
+| ------------------- | --------------------------------------------------------------------- |
+| `opencode.db`       | The SQLite database: repos, items, analyses, drafts, notes, audit log |
+| `config.json`       | Your settings                                                         |
+| `claude-usage.json` | The latest reading of how much of your Claude plan is left            |
+| `repos/`            | Local mirrors of watched repos, and implementation worktrees          |
+| `logs/`             | The daemon log                                                        |
+| `opencode.sock`     | The socket the dashboard and the CLI use to talk to the daemon        |
 
 ## Using the dashboard
 

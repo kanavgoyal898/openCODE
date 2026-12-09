@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   toCliJsonSchema,
+  ClaudeStreamReader,
   buildClaudeArgs,
   checkClaudeCli,
   ClaudeCliError,
@@ -32,6 +33,13 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
   if (mode === 'garbage') { console.error('boom'); process.exit(1); }
   if (mode === 'hang') { setTimeout(() => {}, 60000); return; }
+  // Dies or hangs after streaming part of the transcript.
+  if (mode === 'stream-then-hang' || mode === 'stream-then-crash') {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+    console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
+    if (mode === 'stream-then-hang') { setTimeout(() => {}, 60000); return; }
+    console.error('auth expired'); process.exit(2);
+  }
   const env = {
     type: 'result', subtype: 'success', is_error: false, session_id: resumed ? 'sess-2' : 'sess-1',
     total_cost_usd: 0.01, num_turns: 1, duration_ms: 5,
@@ -45,7 +53,9 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
   if (process.env.FAKE_LIMITS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_LIMITS) }));
   console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
-  console.log(JSON.stringify(env));
+  // The real CLI doesn't print \`type\` first in the result line.
+  const { type, ...rest } = env;
+  console.log(JSON.stringify({ ...rest, type }));
 });
 `,
 );
@@ -172,6 +182,16 @@ describe('runClaude', () => {
     expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'no_output' });
   });
 
+  it('reports a timeout or a crash after part of the transcript as such', async () => {
+    await expect(
+      runClaude({ ...base, env: withMode('stream-then-hang'), timeoutMs: 300 }),
+    ).rejects.toMatchObject({ subtype: 'timeout', message: 'Claude run timed out' });
+    await expect(runClaude({ ...base, env: withMode('stream-then-crash') })).rejects.toMatchObject({
+      subtype: 'no_output',
+      message: expect.stringMatching(/exit 2.*auth expired/),
+    });
+  });
+
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
     await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({
       subtype: 'no_output',
@@ -191,5 +211,40 @@ describe('checkClaudeCli', () => {
     await expect(checkClaudeCli(fake)).rejects.toThrow(/too old/);
     delete process.env.FAKE_VERSION;
     await expect(checkClaudeCli(join(dir, 'nope'))).rejects.toThrow(/not found/);
+  });
+});
+
+describe('ClaudeStreamReader', () => {
+  const envelope = JSON.stringify({ duration_ms: 1, type: 'result', subtype: 'success', result: 'ok' });
+  const usage = JSON.stringify({
+    type: 'rate_limit_event',
+    rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5 } } },
+  });
+
+  it('keeps the envelope and the usage however the stream is chunked, dropping the transcript', () => {
+    const big = JSON.stringify({ type: 'assistant', message: { text: 'x'.repeat(100_000) } });
+    const stream =
+      [JSON.stringify({ type: 'system', subtype: 'init' }), big, usage, envelope].join('\n') + '\n';
+    for (const size of [1, 7, 47, 48, 49, 4096, stream.length]) {
+      const r = new ClaudeStreamReader();
+      for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
+      r.end();
+      expect(r.resultLine).toBe(envelope);
+      expect(r.limits?.windows[0]?.usedFraction).toBe(0.5);
+      expect(r.tooLarge).toBe(false);
+    }
+  });
+
+  it('reads a last line with no newline, and says when a line it needs is too large', () => {
+    const r = new ClaudeStreamReader();
+    r.push(envelope);
+    r.end();
+    expect(r.resultLine).toBe(envelope);
+    const huge = new ClaudeStreamReader();
+    huge.push('{"duration_ms":1,"result":"');
+    for (let i = 0; i < 65; i++) huge.push('x'.repeat(1024 * 1024));
+    huge.push('","type":"result"}\n');
+    huge.end();
+    expect(huge).toMatchObject({ resultLine: null, tooLarge: true });
   });
 });

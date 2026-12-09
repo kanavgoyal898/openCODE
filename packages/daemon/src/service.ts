@@ -1,7 +1,7 @@
 import {
   addNote,
   ClaudeRunError,
-  latestClaudeLimits,
+  loadClaudeLimits,
   saveClaudeLimits,
   type ClaudeLimits,
   type ClaudeRunOptions,
@@ -108,6 +108,8 @@ export interface DaemonServiceOptions {
   config: Config;
   /** Where `config.update` persists changes; omitted = in-memory only (tests). */
   configPath?: string;
+  /** Where the latest Claude plan usage reading is kept; in memory only without it. */
+  claudeUsagePath?: string;
   request: RequestFn;
   reposDir: string;
   version: string;
@@ -512,7 +514,7 @@ export class DaemonService {
         startedAt: this.startedAt,
         queue: this.queue.stats,
         budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
-        claudeLimits: latestClaudeLimits(db),
+        claudeLimits: this.claudeLimits,
         repos: listRepos(db).length,
       })),
 
@@ -954,15 +956,25 @@ export class DaemonService {
         today: spendSince(db, startOfLocalDay()),
         last7Days: spendSince(db, new Date(startOfLocalDay().getTime() - 6 * 86_400_000)),
         budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
-        claudeLimits: latestClaudeLimits(db),
+        claudeLimits: this.claudeLimits,
       })),
     };
   }
 
-  private keepLimits(limits: ClaudeLimits | undefined) {
+  /** The latest reading of the Claude plan's usage (from any run, failed ones included). */
+  private claudeLimitsCache: ClaudeLimits | null | undefined;
+  get claudeLimits(): ClaudeLimits | null {
+    if (this.claudeLimitsCache === undefined)
+      this.claudeLimitsCache = this.o.claudeUsagePath ? loadClaudeLimits(this.o.claudeUsagePath) : null;
+    return this.claudeLimitsCache;
+  }
+
+  keepLimits(limits: ClaudeLimits | undefined) {
     if (!limits) return;
+    this.claudeLimitsCache = limits;
+    if (!this.o.claudeUsagePath) return;
     try {
-      saveClaudeLimits(this.o.db, limits);
+      saveClaudeLimits(this.o.claudeUsagePath, limits);
     } catch (err) {
       // Only a display aid: never fail a run over it.
       this.log(`could not save Claude usage: ${(err as Error).message}`);

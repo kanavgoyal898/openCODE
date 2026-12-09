@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../db/client.js';
-import { events } from '../db/schema.js';
-import { latestClaudeLimits, recordEvent, saveClaudeLimits } from '../store/events.js';
-import { parseRateLimitEvent } from './limits.js';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadClaudeLimits, parseRateLimitEvent, saveClaudeLimits } from './limits.js';
 
 const now = new Date('2026-12-09T07:00:00Z');
 
@@ -72,10 +72,11 @@ describe('parseRateLimitEvent', () => {
   });
 });
 
-describe('saveClaudeLimits / latestClaudeLimits', () => {
-  it('keeps only the latest reading, and never returns a malformed one', () => {
-    const h = openDb(':memory:');
-    expect(latestClaudeLimits(h.db)).toBeNull();
+describe('saveClaudeLimits / loadClaudeLimits', () => {
+  it('round-trips the latest reading in a private file, and never returns a malformed one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opencode-limits-'));
+    const path = join(dir, 'home', 'claude-usage.json');
+    expect(loadClaudeLimits(path)).toBeNull();
     const reading = (used: number) => ({
       windows: [
         { name: 'seven_day', usedFraction: used, resetsAt: '2026-12-14T17:00:00.000Z', status: 'allowed' },
@@ -84,12 +85,22 @@ describe('saveClaudeLimits / latestClaudeLimits', () => {
       usingOverage: false,
       observedAt: now.toISOString(),
     });
-    saveClaudeLimits(h.db, reading(0.1));
-    saveClaudeLimits(h.db, reading(0.4));
-    expect(latestClaudeLimits(h.db)).toEqual(reading(0.4));
-    expect(h.db.select().from(events).all()).toHaveLength(1);
-    recordEvent(h.db, { type: 'claude.limits', detail: { windows: 'nope' } });
-    expect(latestClaudeLimits(h.db)).toBeNull();
-    h.close();
+    saveClaudeLimits(path, reading(0.1));
+    saveClaudeLimits(path, reading(0.4));
+    expect(loadClaudeLimits(path)).toEqual(reading(0.4));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    writeFileSync(path, JSON.stringify({ windows: 'nope' }));
+    expect(loadClaudeLimits(path)).toBeNull();
+    writeFileSync(path, 'not json');
+    expect(loadClaudeLimits(path)).toBeNull();
+  });
+
+  it('treats a reset time in milliseconds as unknown instead of throwing', () => {
+    expect(
+      parseRateLimitEvent({
+        type: 'rate_limit_event',
+        rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: 1796812200000 } } },
+      })?.windows,
+    ).toEqual([{ name: 'five_hour', usedFraction: 0.5, resetsAt: null, status: 'allowed' }]);
   });
 });

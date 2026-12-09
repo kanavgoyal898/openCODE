@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { z } from 'zod';
 
 /**
@@ -27,11 +29,12 @@ export interface ClaudeLimits {
 
 // Names and statuses reach the terminal: only plain identifiers are kept.
 const Ident = z.string().regex(/^[a-z0-9_]{1,40}$/);
-const Epoch = z.number().int().positive();
+// Seconds since 1970, below year 5000 (a value in milliseconds is rejected, not misread).
+const Epoch = z.number().int().positive().max(95_617_584_000);
 
 const WindowSchema = z.object({
   utilization: z.number(),
-  resetsAt: Epoch.optional(),
+  resetsAt: Epoch.optional().catch(undefined),
   status: Ident.catch('unknown').default('allowed'),
 });
 
@@ -97,3 +100,24 @@ export const ClaudeLimitsSchema = z.object({
   usingOverage: z.boolean(),
   observedAt: z.iso.datetime(),
 });
+
+/**
+ * Keep the latest reading in its own file (`~/.opencode/claude-usage.json`): it is a display
+ * aid, not part of the audit log or of backups. Written atomically, private to the user.
+ */
+export function saveClaudeLimits(path: string, limits: ClaudeLimits): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(limits) + '\n', { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/** The saved reading, or `null` if there is none or it doesn't validate. */
+export function loadClaudeLimits(path: string): ClaudeLimits | null {
+  try {
+    const parsed = ClaudeLimitsSchema.safeParse(JSON.parse(readFileSync(path, 'utf8')));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}

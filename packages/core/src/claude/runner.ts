@@ -200,15 +200,94 @@ function scrubEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 interface RawRun {
   code: number | null;
-  /** The last JSON line (the result envelope); the stream itself is not kept. */
-  lastJson: string | null;
+  /** The result envelope line, if the run printed one. */
+  resultLine: string | null;
+  /** A line openCODE had to read was too large to keep. */
+  tooLarge: boolean;
   limits: ClaudeLimits | undefined;
   stderr: string;
   timedOut: boolean;
 }
 
-/** Bound on one stream line and on stderr: a transcript can be large, only the ends matter. */
-const MAX_LINE = 8 * 1024 * 1024;
+/** Bound on stderr, and on the lines kept from the stream (the envelope, usage events). */
+const MAX_STDERR = 1024 * 1024;
+export const MAX_KEPT_LINE = 64 * 1024 * 1024;
+/** Transcript messages: the bulk of the stream, never needed, so never buffered. */
+const TRANSCRIPT = /^\s*\{\s*"type"\s*:\s*"(system|assistant|user|stream_event)"/;
+const HEAD = 48;
+
+/**
+ * Reads `--output-format stream-json` incrementally. It keeps the result envelope (whose keys
+ * may come in any order) and the latest `rate_limit_event`; transcript lines are recognised by
+ * their start and dropped as they stream, so memory stays bounded however long the run.
+ */
+export class ClaudeStreamReader {
+  resultLine: string | null = null;
+  limits: ClaudeLimits | undefined;
+  tooLarge = false;
+  private head = '';
+  private decided = false;
+  private kept: string[] | null = null;
+  private keptSize = 0;
+
+  push(data: string): void {
+    let from = 0;
+    for (;;) {
+      const nl = data.indexOf('\n', from);
+      this.piece(nl === -1 ? data.slice(from) : data.slice(from, nl));
+      if (nl === -1) return;
+      this.endLine();
+      from = nl + 1;
+    }
+  }
+
+  end(): void {
+    this.endLine();
+  }
+
+  private piece(text: string) {
+    if (!text) return;
+    if (!this.decided) {
+      this.head += text;
+      if (this.head.length >= HEAD) this.decide();
+      return;
+    }
+    if (!this.kept) return;
+    this.keptSize += text.length;
+    if (this.keptSize > MAX_KEPT_LINE) {
+      this.tooLarge = true;
+      this.kept = null;
+      return;
+    }
+    this.kept.push(text);
+  }
+
+  private decide() {
+    this.decided = true;
+    const t = this.head.trimStart();
+    this.kept = t.startsWith('{') && !TRANSCRIPT.test(t) ? [this.head] : null;
+    this.keptSize = this.head.length;
+  }
+
+  private endLine() {
+    if (!this.decided && this.head) this.decide();
+    const line = this.kept?.join('');
+    this.head = '';
+    this.decided = false;
+    this.kept = null;
+    this.keptSize = 0;
+    if (!line) return;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const type = (msg as { type?: unknown } | null)?.type;
+    if (type === 'result') this.resultLine = line;
+    else if (type === 'rate_limit_event') this.limits = parseRateLimitEvent(msg) ?? this.limits;
+  }
+}
 
 function spawnClaude(
   bin: string,
@@ -220,36 +299,17 @@ function spawnClaude(
 ) {
   return new Promise<RawRun>((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let partial = '';
-    let lastJson: string | null = null;
-    let limits: ClaudeLimits | undefined;
+    const reader = new ClaudeStreamReader();
     let stderr = '';
-    const onLine = (line: string) => {
-      const t = line.trim();
-      if (!t.startsWith('{')) return;
-      lastJson = t;
-      if (t.includes('"rate_limit_event"')) {
-        try {
-          limits = parseRateLimitEvent(JSON.parse(t)) ?? limits;
-        } catch {
-          // not JSON after all: ignore
-        }
-      }
-    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), 5000).unref();
     }, timeoutMs);
-    child.stdout.setEncoding('utf8').on('data', (d: string) => {
-      const lines = (partial + d).split('\n');
-      partial = lines.pop() ?? '';
-      if (partial.length > MAX_LINE) partial = ''; // a runaway line can't be an envelope we parse
-      lines.forEach(onLine);
-    });
+    child.stdout.setEncoding('utf8').on('data', (d: string) => reader.push(d));
     child.stderr.setEncoding('utf8').on('data', (d: string) => {
-      if (stderr.length < MAX_LINE) stderr += d;
+      if (stderr.length < MAX_STDERR) stderr += d;
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -264,8 +324,9 @@ function spawnClaude(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      onLine(partial);
-      resolve({ code, lastJson, limits, stderr, timedOut });
+      reader.end();
+      const { resultLine, tooLarge, limits } = reader;
+      resolve({ code, resultLine, tooLarge, limits, stderr, timedOut });
     });
     // A child that exits early (auth failure, crash) closes stdin: ignore EPIPE, the exit
     // code / missing envelope is reported instead of crashing the process.
@@ -275,13 +336,15 @@ function spawnClaude(
 }
 
 function parseEnvelope(raw: RawRun): Envelope {
-  const line = raw.lastJson;
+  const line = raw.resultLine;
   if (!line) {
     throw new ClaudeRunError(
       raw.timedOut
         ? 'Claude run timed out'
-        : `Claude produced no JSON (exit ${raw.code}): ${raw.stderr.trim().slice(0, 500)}`,
-      raw.timedOut ? 'timeout' : 'no_output',
+        : raw.tooLarge
+          ? `Claude's result was larger than ${MAX_KEPT_LINE / 1024 / 1024} MB and could not be read; its cost is unknown`
+          : `Claude produced no result (exit ${raw.code}): ${raw.stderr.trim().slice(0, 500)}`,
+      raw.timedOut ? 'timeout' : raw.tooLarge ? 'output_too_large' : 'no_output',
       0,
       null,
     );

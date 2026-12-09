@@ -129,7 +129,7 @@ describe('Claude plan usage', () => {
       'Claude plan usage as of 2m ago (updated by every Claude run).',
     ]);
     expect(limitsCompact(reading, now)).toBe(
-      `Claude 5-hour ${meter(0.88, 6)} 88% · Weekly ${meter(0.51, 6)} 51% left`,
+      `Claude 5-hour ${meter(0.88, 6)} 88% left · Weekly ${meter(0.51, 6)} 51% left`,
     );
   });
 
@@ -147,7 +147,8 @@ describe('Claude plan usage', () => {
       `5-hour        ${meter(0)}   0% left · limit reached, resets in 2h 50m`,
       'Using extra usage beyond the plan.',
     ]);
-    expect(limitsCompact(reached, now)).toContain('limit reached');
+    // Regression: no stray "left" after a reached limit.
+    expect(limitsCompact(reached, now)).toBe(`Claude 5-hour ${meter(0, 6)} limit reached`);
   });
 
   it('says when nothing is known yet', () => {

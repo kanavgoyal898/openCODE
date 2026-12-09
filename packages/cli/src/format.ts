@@ -248,10 +248,10 @@ export function limitLines(l: WireClaudeLimits | null | undefined, now = Date.no
   return lines;
 }
 
-/** Short form for the dashboard header: "Claude 5-hour ██████ 88% · Weekly ███░░░ 51% left". */
+/** Short form for the dashboard header: "Claude 5-hour █████░ 88% left · Weekly ███░░░ 51% left". */
 export function limitsCompact(l: WireClaudeLimits | null | undefined, now = Date.now()): string | null {
   if (!l) return null;
   const rows = limitRows(l, now);
   if (!rows.length) return l.status === 'rejected' ? 'Claude plan limit reached' : null;
-  return `Claude ${rows.map((r) => `${r.label} ${meter(r.left, 6)} ${r.reached ? 'limit reached' : pct(r.left)}`).join(' · ')} left`;
+  return `Claude ${rows.map((r) => `${r.label} ${meter(r.left, 6)} ${r.reached ? 'limit reached' : `${pct(r.left)} left`}`).join(' · ')}`;
 }
