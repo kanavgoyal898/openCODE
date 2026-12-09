@@ -1,5 +1,5 @@
 import type { Detail } from './data.js';
-import { postableDraft, proposedIssues, workable } from './detail.js';
+import { postableDraft, prDraft, proposedIssues, reproductionOf, workable } from './detail.js';
 
 /** A key and what it does, as the footer and the help screen show it. */
 export type Hint = readonly [key: string, label: string];
@@ -82,9 +82,11 @@ export interface HintContext {
   detail: Detail | null;
   /** Whether an item is selected in the list. */
   hasItem: boolean;
+  /** Whether the item's fetched conversation has comments for `C` to expand. */
+  hasComments?: boolean;
 }
 
-/** What can be done with this item now, most useful first. Mirrors `nextSteps`. */
+/** What can be done with this item now: the keys `nextSteps` offers, under the same conditions. */
 export function itemHints(d: Detail): Hint[] {
   const out: Hint[] = [];
   const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
@@ -96,7 +98,12 @@ export function itemHints(d: Detail): Hint[] {
     if (!d.analyses.some((a) => a.stage === 'triage')) out.push(['t', 'triage']);
     return out;
   }
-  if (!d.impl && workable(d) && plan.outputMd?.trim()) out.push(['i', 'implement']);
+  if (!d.impl && workable(d) && plan.outputMd?.trim()) {
+    const repro = reproductionOf(d);
+    if (!repro || repro.stale) out.push(['b', 'reproduce']);
+    out.push(['i', 'implement']);
+  }
+  if (d.impl?.commitSha && (!d.impl.review || d.impl.review.stale)) out.push(['w', 'review']);
   if (d.impl?.commitSha && workable(d)) out.push(['o', 'open PR']);
   if (d.impl) out.push(['v', 'changes']);
   out.push(['r', 'refine']);
@@ -114,9 +121,17 @@ export function footerHints(c: HintContext): Hint[] {
       ['u', 'poll'],
       ['R', 'remove'],
     ];
-  const item = c.detail ? itemHints(c.detail) : [];
+  const d = c.detail;
+  const item = d ? itemHints(d) : [];
   if (c.pane === 'detail')
-    return [['↑↓', 'scroll'], ['esc', 'back'], ...item, ['e', 'edit'], ['C', 'comments'], ['g', 'GitHub']];
+    return [
+      ['↑↓', 'scroll'],
+      ['esc', 'back'],
+      ...item,
+      ...(d && (postableDraft(d) ?? prDraft(d)) ? ([['e', 'edit draft']] as Hint[]) : []),
+      ...(c.hasComments ? ([['C', 'comments']] as Hint[]) : []),
+      ['g', 'GitHub'],
+    ];
   return [
     ['↑↓', 'move'],
     ...(c.hasItem ? ([['enter', 'open']] as Hint[]) : []),

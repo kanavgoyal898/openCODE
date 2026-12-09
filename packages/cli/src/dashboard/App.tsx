@@ -1479,6 +1479,7 @@ export function Dashboard(props: DashboardProps) {
                 pane: ui.pane,
                 detail: detail && detail.item.id === selectedId ? detail : null,
                 hasItem: Boolean(selected),
+                hasComments: threadView?.state === 'ok' && threadView.comments.length > 0,
               }),
               columns,
             )}

@@ -44,14 +44,17 @@ describe('footer hints', () => {
       ],
       suggestedNotes: 1,
     };
-    expect(keys(itemHints(planned))).toEqual(['a', 'I', 'm', 'i', 'r']);
+    expect(keys(itemHints(planned))).toEqual(['a', 'I', 'm', 'b', 'i', 'r']);
     // Implemented: open the PR and view the changes, no second implementation.
     const done: Detail = {
       ...base,
       analyses: [plan],
       impl: { branch: 'opencode/issue-12', worktree: '/w', commitSha: 'abc1234' },
     } as Detail;
-    expect(keys(itemHints(done))).toEqual(['o', 'v', 'r']);
+    // Not reviewed yet, so w comes before o.
+    expect(keys(itemHints(done))).toEqual(['w', 'o', 'v', 'r']);
+    const reviewed = { ...done, impl: { ...done.impl!, review: { verdict: 'ready', mustFix: 0 } } } as Detail;
+    expect(keys(itemHints(reviewed))).toEqual(['o', 'v', 'r']);
     // A closed issue can't be implemented.
     expect(keys(itemHints({ ...base, analyses: [plan], item: { ...base.item, state: 'closed' } }))).toEqual([
       'r',
@@ -65,7 +68,16 @@ describe('footer hints', () => {
     expect(items).toContain('x');
     expect(keys(footerHints({ pane: 'items', detail: null, hasItem: false }))).not.toContain('x');
     const detail = keys(footerHints({ pane: 'detail', detail: base, hasItem: true }));
-    expect(detail.slice(0, 3)).toEqual(['↑↓', 'esc', 'p']);
+    expect(detail).toEqual(['↑↓', 'esc', 'p', 't', 'g']); // no draft to edit, no comments
+    const withAll = keys(
+      footerHints({
+        pane: 'detail',
+        detail: { ...base, drafts: [{ id: 3, itemId: 1, type: 'comment', body: 'hi', status: 'draft' }] },
+        hasItem: true,
+        hasComments: true,
+      }),
+    );
+    expect(withAll).toEqual(['↑↓', 'esc', 'a', 'p', 't', 'e', 'C', 'g']);
   });
 
   it('fit the width without cutting a hint, always ending with ? keys and q quit', () => {
