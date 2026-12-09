@@ -142,8 +142,9 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
 
   L.push({ text: line1(item.title), tone: 'title' });
   L.push({
-    // The pane title already names the item (owner/name#n), so it isn't repeated here.
+    // The pane title names the repo but is cut on a long name, so the number is always here.
     text: [
+      `#${item.number}`,
       item.kind === 'pr' ? 'pull request' : 'issue',
       item.state,
       item.status,

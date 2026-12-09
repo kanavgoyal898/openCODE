@@ -83,8 +83,8 @@ describe('detail pane', () => {
     };
     const text = detailLines(d, NOW).map((l) => l.text);
     expect(text[0]).toBe('Crash on start');
-    // The pane title names the item, so the meta line doesn't repeat owner/name#n.
-    expect(text[1]).toBe('issue  ·  open  ·  analyzed  ·  by alice  ·  updated 2h ago');
+    // The pane title names the repo (cut when long); the meta line always keeps the number.
+    expect(text[1]).toBe('#12  ·  issue  ·  open  ·  analyzed  ·  by alice  ·  updated 2h ago');
     expect(text).toContain('[bug] [good first issue]');
     expect(text).toContain('relevant  ·  bug  ·  easy');
     expect(text).toContain('Plan  ·  sonnet  ·  $0.08  ·  1h ago');
@@ -129,7 +129,7 @@ describe('detail pane', () => {
     const lines = detailLines(d, NOW);
     const text = lines.map((l) => l.text);
     expect(text[1]).toBe(
-      'pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
+      '#12  ·  pull request  ·  open  ·  analyzed  ·  draft  ·  by alice  ·  3 comments  ·  head abcdef1  ·  updated 2h ago',
     );
     expect(lines).toContainEqual({ text: 'Queued for analysis  ·  3m ago', tone: 'warn' });
     expect(text.some((t) => t.startsWith('Saved analyses cost'))).toBe(false);
