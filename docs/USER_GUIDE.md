@@ -72,6 +72,7 @@ New items are announced in the dashboard (a message, and the terminal bell) when
 | Reviewing an implementation             | Automatic after implementing; **w** to repeat  | Yes, read-only                    |
 | Running the repo's tests and lint again | **T**, `opencode check <item>`                 | No (free)                         |
 | Posting a comment or review             | **a** then **y**, `opencode draft post <item>` | No, but it goes to GitHub         |
+| Filing a proposed issue                 | `opencode draft post <id>`                     | No, but it goes to GitHub         |
 | Pushing a branch and opening a PR       | **o** then **y**, `opencode pr <item>`         | No, but it goes to GitHub         |
 
 **Want more done automatically?** One setting controls it, `analysis.auto`:
@@ -230,7 +231,7 @@ Each analysis is stored with a fingerprint of everything that went into it: the 
 
 A **draft** is text waiting for your approval: a reply comment on an issue, a review on a pull request, or the description of a pull request openCODE will open. Drafts only exist on your machine. You can edit them (your text is what gets posted), discard them, or post them. Each has a number, shown by `opencode drafts`.
 
-A plan can also include up to two **proposed issues**: other problems Claude found in the code while working on the item, such as a broken link or an unrelated bug. Each one is a draft of its own, with a title, and is never the item's reply. openCODE doesn't propose the same thing twice, even after you discard it, and skips anything like an issue already open in the repo. Like every draft, nothing is filed unless you approve it. For now you can read them (`opencode draft show <id>`), edit their text (`opencode draft edit <id>`) and discard them; editing the title and filing them from the CLI and the dashboard are coming next.
+A plan can also include up to two **proposed issues**: other problems Claude found in the code while working on the item, such as a broken link or an unrelated bug. Each one is a draft of its own, with a title, and is never the item's reply. openCODE doesn't propose the same thing twice, even after you discard it, and skips anything like an issue already open in the repo. Like every draft, nothing is filed unless you approve it. You can read one (`opencode draft show <id>`), edit its title and text together (`opencode draft edit <id>`: the title is the first line), discard it, or file it (`opencode draft post <id>`). Before filing, openCODE shows the repo, the exact title and body, and any open issue openCODE has fetched with a similar title, so you can check it isn't a duplicate. It doesn't search GitHub, so in a repo with many open issues, search there too. Filing from the dashboard is coming next.
 
 ### The repo profile
 
@@ -445,14 +446,14 @@ Every command talks to the daemon and starts it if needed. Add `--help` to any c
 
 Draft commands take an item (meaning its open reply; add `--pr` for its pull request description) or a draft number from `opencode drafts`.
 
-| Command                                                      | What it does                                                                                                                     |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `opencode drafts [item] [--status draft\|posted\|discarded]` | List drafts (default: those waiting for you)                                                                                     |
-| `opencode draft show <draft> [--pr]`                         | Print one                                                                                                                        |
-| `opencode draft edit <draft> [--body "…"] [--pr]`            | Edit it in `$EDITOR` (or set the text with `--body`)                                                                             |
-| `opencode draft post <draft> [-y] [--force]`                 | Post it to GitHub, after showing the exact text. `--force` posts even though an earlier attempt may already have reached GitHub. |
-| `opencode draft discard <draft> [--pr]`                      | Discard it (kept in the history)                                                                                                 |
-| `opencode draft rm <draft> [--pr] [-y]`                      | Delete it                                                                                                                        |
+| Command                                                         | What it does                                                                                                                                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode drafts [item] [--status draft\|posted\|discarded]`    | List drafts (default: those waiting for you)                                                                                                                                                                                 |
+| `opencode draft show <draft> [--pr]`                            | Print one                                                                                                                                                                                                                    |
+| `opencode draft edit <draft> [--body "…"] [--title "…"] [--pr]` | Edit it in `$EDITOR` (or set the text with `--body`). A proposed issue opens with its title on the first line, or set it with `--title`.                                                                                     |
+| `opencode draft post <draft> [-y] [--force]`                    | Post it to GitHub, after showing the exact text. A proposed issue is filed as a new issue in the repo, after showing look-alike open issues. `--force` posts even though an earlier attempt may already have reached GitHub. |
+| `opencode draft discard <draft> [--pr]`                         | Discard it (kept in the history)                                                                                                                                                                                             |
+| `opencode draft rm <draft> [--pr] [-y]`                         | Delete it                                                                                                                                                                                                                    |
 
 ### Notes, memory and profiles
 

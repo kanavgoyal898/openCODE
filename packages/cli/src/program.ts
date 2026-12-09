@@ -21,6 +21,7 @@ import {
 import {
   checksHash,
   draftBodyHash,
+  draftText,
   PROTOCOL_VERSION,
   RpcError,
   RpcErrorCode,
@@ -53,6 +54,7 @@ import {
   type Styles,
 } from './format.js';
 import type { Io } from './io.js';
+import { issueEditText, parseIssueEdit } from './issue-draft.js';
 import {
   formatRef,
   isItemRef,
@@ -1500,7 +1502,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   // drafts
   program
     .command('drafts [item]')
-    .description('list drafts (comments/reviews waiting for your approval)')
+    .description('list drafts (comments, reviews and proposed issues waiting for your approval)')
     .addOption(new Option('--status <status>').choices(['draft', 'posted', 'discarded']).default('draft'))
     .option('--json')
     .action(async (ref: string | undefined, o: { status: string; json?: boolean }) => {
@@ -1537,9 +1539,27 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .argument('<draft>', 'a draft id (7) or an item (owner/name#12)')
     .description('edit in $EDITOR (or pass --body); your text is what will be posted')
     .option('--body <text>')
+    .option('--title <text>', 'a proposed issue: its title')
     .option('--pr', 'with an item: its pull request description instead of its reply')
-    .action(async (arg: string, o: { body?: string; pr?: boolean }) => {
+    .action(async (arg: string, o: { body?: string; title?: string; pr?: boolean }) => {
       const d = await draftByArg(arg, o);
+      if (d.type === 'issue') {
+        // A proposed issue: title on the first line, then the body (ADR 0013).
+        const current = { title: d.title ?? '', body: d.body };
+        const next =
+          o.body !== undefined || o.title !== undefined
+            ? { title: o.title ?? current.title, body: o.body ?? current.body }
+            : parseIssueEdit(await io.edit(issueEditText(current.title, current.body), `issue-${d.id}.md`));
+        if (!next.title.trim() || !next.body.trim())
+          throw new UsageError(
+            'A proposed issue needs a title (the first line) and a body; use `opencode draft discard` to drop it.',
+          );
+        if (next.title === current.title && next.body === current.body) return out('No changes.');
+        await rpc('drafts.update', { id: d.id, body: next.body, title: next.title });
+        return out('Saved. Nothing is filed until you run `opencode draft post`.');
+      }
+      if (o.title !== undefined)
+        throw new UsageError(`Draft #${d.id} is a ${d.type}; only proposed issues have a title.`);
       const body = o.body ?? (await io.edit(d.body, `draft-${d.id}.md`));
       if (!body.trim())
         throw new UsageError('A draft cannot be empty; use `opencode draft discard` to drop it.');
@@ -1559,7 +1579,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
   draft
     .command('post')
     .argument('<draft>', 'a draft id (7) or an item (owner/name#12)')
-    .description('approve a draft and post it to GitHub (a comment, or a review on a PR)')
+    .description('approve a draft and post it to GitHub (a comment, a review on a PR, or a proposed issue)')
     .option('-y, --yes', 'post without asking (the text is still printed first)')
     .option('--force', 'post even though an earlier attempt may already have reached GitHub')
     .action(async (arg: string, o: { yes?: boolean; force?: boolean }) => {
@@ -1569,9 +1589,39 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         throw new UsageError(`Draft #${d.id} is a pull request description; it is used when opening a PR.`);
       }
       if (d.type === 'issue') {
-        throw new UsageError(
-          `Draft #${d.id} is a proposed issue; filing issues from the CLI is not available yet.`,
-        );
+        // A proposed issue (ADR 0013): show where it goes, exactly what is filed, and open issues
+        // that look like it, then file it only on approval.
+        const { repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
+        const where = `${repo.owner}/${repo.name}`;
+        out(s.dim(`Draft #${d.id} → a new issue in ${where}`));
+        // One line, escapes visible: exactly the title GitHub gets (titles can't hold line breaks).
+        out(`Title: ${line1(d.title ?? '')}`);
+        out('');
+        out(showDeceptiveChars(d.body));
+        out('');
+        // Only issues openCODE has fetched are compared; it doesn't search GitHub, so say so.
+        const dups = await rpc<WItem[]>('drafts.duplicates', { id: d.id });
+        if (!dups.length) {
+          out(
+            s.dim(
+              `No open issue openCODE has fetched from ${where} has a similar title (GitHub was not searched).`,
+            ),
+          );
+          out('');
+        } else {
+          out(s.yellow('Possible duplicates, open issues openCODE has fetched with a similar title:'));
+          for (const i of dups)
+            out(`  #${i.number} ${line1(i.title)}${i.htmlUrl ? s.dim(`  ${i.htmlUrl}`) : ''}`);
+          out('');
+        }
+        await confirm(`File this issue publicly in ${where} on GitHub?`, o.yes, 'file an issue');
+        // The hash pins the title and body shown above: if either changed, nothing is filed.
+        const r = await rpc<{ url: string }>('drafts.post', {
+          id: d.id,
+          bodyHash: draftBodyHash(draftText(d)),
+          force: o.force ?? false,
+        });
+        return out(`Filed: ${r.url}`);
       }
       const { item, repo } = await rpc<{ item: WItem; repo: WRepo }>('items.get', { id: d.itemId });
       const ref = `${repo.owner}/${repo.name}#${item.number}`;

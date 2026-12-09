@@ -8,9 +8,20 @@ import { recordEvent } from './events.js';
 import { getAnalysis } from './analyses.js';
 import { getItem } from './items.js';
 
+export { DRAFT_TYPES };
+
 export type Draft = typeof drafts.$inferSelect;
 
-const Title = z.string().trim().min(1).max(256);
+/**
+ * An issue title: one line. A line break could make the title shown for approval differ from the
+ * one filed, and `draftText` joins title and body with a blank line, so it must not occur in one.
+ */
+const Title = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine((t) => !/[\r\n]/.test(t), { message: 'An issue title must be a single line' });
 
 export const CreateDraftSchema = z
   .object({
