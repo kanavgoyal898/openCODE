@@ -258,7 +258,7 @@ Run `opencode` (or `opencode dashboard`, or `opencode ui`). It needs an interact
 ### Layout
 
 ```
-openCODE ● connected  queue 0 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
+openCODE ● connected  queue 1 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
 ┌ Repos ───────────┐┌ owner/name · polled 2m ago ──────────────┐┌ The selected item ─────────────────────┐
 │ owner/name 2 new ││ Issues 41   Pull requests 2              ││ Crash when the config is empty         │
 │ other/repo       ││ ● * Crash when the config…  analyzed     ││ Next · Waiting for you                 │
@@ -270,13 +270,13 @@ Plan ready. A draft reply is waiting for your review.
 ↑↓ move   enter open   a post reply   i implement   tab issues/PRs   ? keys   q quit
 ```
 
-- **Top line:** the connection to the daemon, the job queue, today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
+- **Top line:** the connection to the daemon, the job queue (only while something runs or waits), today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
 - **Repos pane:** your watched repos. `2 new` is the number of open items you haven't looked at; `2 notes` (in magenta) means two suggested notes are waiting for your review; `‖` means paused.
 - **Items pane:** the selected repo's **Issues** and **Pull requests**, as on GitHub's tabs. Active items come first; **▸ Backlog** and **▸ Done and ignored** are collapsed groups underneath (**enter** expands one). Each row shows the status, difficulty, comment count (`3c`), labels and time since the last activity. Items triaged as not relevant are dimmed.
 - **Detail pane:** what to do first, then reference. The item's header, then **Next** (the keys that fit the item now) and **Waiting for you** (the reply draft, proposed issues and suggested notes, each previewed in a few lines; the dialog that asks before posting shows all of it). Then the newest work first: the implementation, the reproduction, the plan and the triage. Then the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), a history of what was posted, and your notes.
 - **Bottom:** the latest message, then only the keys that work now, for the focused pane and the selected item (for example **a post reply** appears only when a reply draft is waiting). As many as fit the width are shown; **? keys** always opens the full list, grouped by what the keys are for.
 
-At 120 columns or wider all three panes show; narrower terminals show one at a time (**enter** goes in, **esc** comes back).
+At 120 columns or wider all three panes show, and the repos pane is only as wide as its names need. From 90 columns the items and the detail show side by side, and the repo list takes the items' place while it has the focus (**←**). Narrower terminals show one pane at a time (**enter** goes in, **esc** comes back).
 
 ### Keys
 
