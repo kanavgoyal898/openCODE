@@ -107,7 +107,7 @@ Runtime data lives in `~/.opencode/` (override with `OPENCODE_HOME`, which tests
 
 ## 7. Documentation rules
 
-- A behavior change updates the docs **in the same PR**: README for user-facing changes, `docs/ARCHITECTURE.md` for design, and this file for workflow or conventions.
+- A behavior change updates the docs **in the same PR**: README and [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for user-facing changes, `docs/ARCHITECTURE.md` for design, and this file for workflow or conventions.
 - A significant design decision gets a new ADR in `docs/adr/NNNN-title.md`, using the template in ADR 0001.
 
 ## 8. Definition of done (agent checklist)

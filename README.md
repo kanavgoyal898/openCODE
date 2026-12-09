@@ -19,8 +19,11 @@ You use it from the **terminal dashboard** (run `opencode`: a full-screen, live 
 
 > **Status: stable.** openCODE isn't published to npm yet, so you install it from a checkout of this repository. It takes about five minutes; see [Quick start](#quick-start).
 
+> **📖 The [user guide](docs/USER_GUIDE.md)** explains everything in detail: what runs on its own and what waits for you, every dashboard key and command with its options, step-by-step workflows, costs and the Claude plan usage bars, configuration, undo and reset, and troubleshooting. This README is the overview.
+
 ## Contents
 
+- [User guide](docs/USER_GUIDE.md) (the full manual)
 - [Who it's for](#who-its-for)
 - [Quick start](#quick-start)
 - [What it does](#what-it-does)
@@ -81,9 +84,9 @@ You don't need to know anything about how openCODE works inside to use it. The [
 
 5. **Review what Claude prepared.** Select an item to see its triage, plan and draft. Press **e** to edit the draft in your editor, then **a** to review and post it. openCODE shows the exact text and posts only after you press **y**.
 
-That's it. You can close the dashboard at any time with **q**; the daemon keeps watching in the background, and you'll get an OS notification when something new has been analysed.
+That's it. You can close the dashboard at any time with **q**; the daemon keeps watching in the background, and you'll get an OS notification when new items arrive.
 
-> **Tip:** Claude spend is capped at **$5 a day** by default. To lower the cap before you add a busy repository, run `opencode config set budget.dailyUsd 2`.
+> **Tip:** Claude runs only when you ask, and spend is capped at **$5 a day** by default. Change the cap with `opencode config set budget.dailyUsd 2`, or remove it with `off` (each run stays capped). `opencode cost` shows your spend and how much of your Claude plan is left.
 
 ## What it does
 
@@ -569,7 +572,7 @@ Settings live in `~/.opencode/config.json`. The file is validated on load, and m
 | `analysis.auto`                                 | `off`                       | What runs on new or updated items without you asking: `off` (nothing; you press **t**/**p**), `triage` (a cheap Haiku triage), or `plan` (triage, then a plan for relevant items). Per repo: `opencode repo set <repo> --auto …` |
 | `analysis.lazy`                                 | `false`                     | Deprecated: with `analysis.auto plan`, stop after triage (the same as `analysis.auto triage`)                                                                                                                                    |
 | `analysis.concurrency`                          | `2`                         | Claude runs in parallel                                                                                                                                                                                                          |
-| `notifications.os`                              | `true`                      | OS notifications for new analyses while no dashboard is open                                                                                                                                                                     |
+| `notifications.os`                              | `true`                      | OS notifications for new items and finished automatic analyses while no dashboard is open                                                                                                                                        |
 | `defaultFilters.*`                              | all kinds, bots excluded    | Default filters: kinds, labels, excluded labels, bots, drafts, keywords                                                                                                                                                          |
 
 Some examples:
@@ -588,11 +591,14 @@ opencode config set notifications.os false     # no OS notifications
 
 ## FAQ
 
+**Does Claude act on new issues or PRs by itself?**
+No, not by default. New items are listed and announced for free; Claude runs only when you press **t** or **p** (or run `opencode triage|plan`). `opencode config set analysis.auto triage` (or `plan`) turns automatic analysis on, for every repo or, with `opencode repo set <repo> --auto …`, for one. Even then, nothing is posted or pushed without you. See [the user guide](docs/USER_GUIDE.md#2-what-happens-on-its-own-and-what-waits-for-you).
+
 **Will openCODE ever post or push something on its own?**
 No. Every post, push, fork and pull request needs you to confirm the exact action, and each one is recorded in the audit log. The only way to skip the question is to pass `--yes` to a CLI command yourself, for scripts. See [Privacy and safety](#privacy-and-safety).
 
 **How much will it cost me?**
-It depends on how busy your repos are and which models you use. Spending is capped at $5 a day by default, triage uses the cheapest model, and repeat questions are free thanks to the cache. `opencode cost` shows today's spend at any time. See [Costs and credits](#costs-and-credits).
+It depends on how much you ask it to do and which models you use. Spending is capped at $5 a day by default (or `off`), triage uses the cheapest model, and repeat questions are free thanks to the cache. `opencode cost` shows today's spend at any time. See [Costs and credits](#costs-and-credits).
 
 **Does it work with private repositories?**
 Yes, as long as your `gh` login can read them.
@@ -622,10 +628,10 @@ openCODE 2.0 replaced it with the terminal dashboard, which does everything the 
 
 **`better-sqlite3` errors ("was compiled against a different Node.js version").** You switched Node versions after installing. Run `npm rebuild better-sqlite3`, or `npm ci`, under Node 24.
 
-**Nothing is analysed.** Check:
+**Nothing is analysed.** By default Claude runs only when you ask (**t**, **p**); set `analysis.auto` to analyse new items automatically. If you asked and nothing happened, check:
 
 - `opencode cost`: the daily budget may be used up;
-- `opencode repos`: the repo may be paused or lazy;
+- `opencode repos`: the repo may be paused;
 - `opencode status`: jobs may be queued;
 - `opencode daemon logs`: for errors.
 
@@ -767,7 +773,7 @@ To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME
 
 ### Making common changes
 
-**Add a CLI command.** Add it in `packages/cli/src/program.ts`. If it needs new data, add an RPC method first (below). Then add a case to `program.test.ts` and a line to the CLI table in this README.
+**Add a CLI command.** Add it in `packages/cli/src/program.ts`. If it needs new data, add an RPC method first (below). Then add a case to `program.test.ts`, a line to the CLI table in this README, and its entry in the [user guide](docs/USER_GUIDE.md#7-the-command-line).
 
 **Add an RPC method.**
 
@@ -785,7 +791,7 @@ To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME
 
 **Change a Claude prompt or output schema.** Prompts and zod schemas live in `packages/core/src/claude/`. Output is validated, and invalid output is retried once. Cached analyses are keyed by `packages/core/src/cache.ts`. **Bump `PROMPT_VERSION`** there whenever prompt wording or an output schema changes, or users keep getting cached results from the old prompt. Extend `CacheKeyInput` only when a new kind of input goes into the prompt.
 
-**Add a dashboard action.** Add the key in `onNormalKey` in `packages/cli/src/dashboard/App.tsx`, list it in `HELP` and the README key table, and cover it in `App.test.tsx`. Anything that posts, pushes or deletes goes through a `Confirm` dialog first.
+**Add a dashboard action.** Add the key in `onNormalKey` in `packages/cli/src/dashboard/App.tsx`, list it in `HELP`, the README key table and the user guide, and cover it in `App.test.tsx`. Anything that posts, pushes or deletes goes through a `Confirm` dialog first.
 
 **Make a design decision.** If it is significant, write an ADR in `docs/adr/NNNN-title.md` using the template in ADR 0001, and update `docs/ARCHITECTURE.md`.
 
@@ -797,7 +803,8 @@ These are product guarantees (AGENTS.md §6). Reviews and tests check them:
 2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation and reproduction runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
 3. **Credit discipline.** Check the cache before calling Claude, cap every run, respect the daily budget unless you turned it off, and use the cheapest adequate model.
 4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
-5. **Never log or persist GitHub tokens.**
+5. **Claude-suggested notes are used only after the user accepts them.**
+6. **Never log or persist GitHub tokens.**
 
 ## Contributing
 
