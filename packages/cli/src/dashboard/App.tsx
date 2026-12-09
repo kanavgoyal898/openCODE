@@ -55,6 +55,7 @@ import {
   type TriageSummary,
   type WireItem,
 } from './model.js';
+import { fitHints, footerHints, HELP_ROWS } from './keys.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
 import { initialState, reducer, type Confirm, type MemoryMode, type Pane, type PromptKind } from './state.js';
 
@@ -108,38 +109,6 @@ const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
   note: { title: 'New note', hint: 'a fact Claude should know, e.g. tests need NODE_ENV=test' },
   addRepo: { title: 'Watch a repo', hint: 'owner/name' },
 };
-
-export const HELP: [string, string][] = [
-  ['↑ ↓  j k', 'move · scroll the detail'],
-  ['← →  h l', 'switch pane (repos, items, detail)'],
-  ['tab  1  2', 'Issues / Pull requests'],
-  ['enter', 'open an item · expand Backlog and Done'],
-  ['esc', 'back · clear the filter'],
-  ['/', 'filter (e.g. is:unseen label:bug crash)'],
-  ['t', 'triage with the cheap model'],
-  ['p  P', 'plan · plan with the deep model'],
-  ['r', 'refine the plan'],
-  ['e', 'edit the draft in $EDITOR'],
-  ['a', 'review and post the draft (asks first)'],
-  ['d', 'discard the draft'],
-  ['I', 'file a proposed issue in the repo (asks first; e edits it, x discards it)'],
-  ['b', 'reproduce the bug: Claude writes and runs a failing test (asks first)'],
-  ['i', 'implement the plan in a local worktree (asks first)'],
-  ['v', 'view the implementation diff'],
-  ['T', "run the repo's tests and lint again (free)"],
-  ['w', 'review the changes with a read-only run (free if already reviewed)'],
-  ['o', 'push and open the pull request (asks first)'],
-  ['C', 'show all comments · show fewer'],
-  ['g', 'open on GitHub'],
-  ['s  x  D', 'star · ignore · done'],
-  ['U', 'mark the item unseen (or seen again)'],
-  ['Z  Y', 'undo the latest refinement · revert your latest edit of the plan (each asks first)'],
-  ['n  R', 'watch a repo · remove the selected repo'],
-  ['space  u', 'pause or resume the repo · poll now'],
-  ['m', "memory: the repo's profile and notes, and Claude's suggested notes to review"],
-  ['c', 'spend and budget'],
-  ['q', 'quit'],
-];
 
 export function Dashboard(props: DashboardProps) {
   const { exit, suspendTerminal } = useApp();
@@ -550,7 +519,8 @@ export function Dashboard(props: DashboardProps) {
   const maxScroll = Math.max(0, lines.length - innerHeight);
   const maxDialogScroll = Math.max(
     0,
-    (ui.mode.type === 'view' ? viewLines.length : ui.mode.type === 'help' ? HELP.length : 0) - innerHeight,
+    (ui.mode.type === 'view' ? viewLines.length : ui.mode.type === 'help' ? HELP_ROWS.length : 0) -
+      innerHeight,
   );
   const visiblePanes: readonly Pane[] = wide ? ['repos', 'items', 'detail'] : ['repos', 'items', 'detail'];
 
@@ -1504,11 +1474,15 @@ export function Dashboard(props: DashboardProps) {
       <Text dimColor wrap="truncate-end">
         {ui.mode.type === 'memory'
           ? '↑↓ select  y accept  e edit  x dismiss  a add repo note  A add item note  d delete  E edit profile  R rebuild profile  esc back'
-          : ui.pane === 'repos'
-            ? '↑↓ repo  → items  n watch  R remove  space pause  u poll  / filter  ? help  q quit'
-            : ui.pane === 'detail'
-              ? '↑↓ scroll  esc back  t triage  p plan  r refine  b reproduce  e edit  a post  i implement  o PR  C comments  g GitHub  ? help'
-              : '↑↓ move  tab issues/PRs  enter open  / filter  t triage  p plan  a post  s star  x ignore  ? help  q quit'}
+          : fitHints(
+              footerHints({
+                pane: ui.pane,
+                detail: detail && detail.item.id === selectedId ? detail : null,
+                hasItem: Boolean(selected),
+                hasComments: threadView?.state === 'ok' && threadView.comments.length > 0,
+              }),
+              columns,
+            )}
       </Text>
     </Box>
   );
@@ -1522,12 +1496,20 @@ export function Dashboard(props: DashboardProps) {
         height={bodyHeight}
         focused
       >
-        {HELP.slice(ui.dialogScroll, ui.dialogScroll + innerHeight).map(([k, v]) => (
-          <Text key={k} wrap="truncate-end">
-            <Text color="cyan">{k.padEnd(12)}</Text>
-            {v}
-          </Text>
-        ))}
+        {HELP_ROWS.slice(ui.dialogScroll, ui.dialogScroll + innerHeight).map((r, i) =>
+          'heading' in r ? (
+            <Text key={i} bold wrap="truncate-end">
+              {r.heading}
+            </Text>
+          ) : 'key' in r ? (
+            <Text key={i} wrap="truncate-end">
+              <Text color="cyan">{`  ${r.key}`.padEnd(14)}</Text>
+              {r.label}
+            </Text>
+          ) : (
+            <Text key={i}> </Text>
+          ),
+        )}
       </Pane>
     );
   } else if (ui.mode.type === 'view') {

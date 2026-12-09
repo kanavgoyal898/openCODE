@@ -338,15 +338,20 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug] [good first issue]');
+    // The footer offers what works for this item now: before a plan, planning; not posting.
+    let s = await ui.waitFor('enter open   p plan   t triage');
+    expect(s).toContain('? keys   q quit');
+    expect(s).not.toContain('a post reply');
 
     await ui.press('p');
     await ui.waitFor('Plan ready');
     await ui.waitFor('Comment #');
     expect(ui.screen()).toContain('I can take this.');
+    await ui.waitFor('a post reply');
 
     posted.length = 0;
     await ui.press('a');
-    const s = await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
+    s = await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
     expect(s).toContain('I can take this.');
     expect(s).toContain('y  post it');
     await ui.press('n');
@@ -676,7 +681,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.esc);
     await ui.waitFor('▾ Backlog (2)');
     await ui.press('?');
-    await ui.waitFor('review and post the draft (asks first)');
+    const help = await ui.waitFor('review and post the draft (asks first)');
+    expect(help).toContain('Move around');
+    expect(help).toContain('Reply and file issues (nothing is posted until you confirm)');
     ui.app.unmount();
   });
 

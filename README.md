@@ -363,7 +363,7 @@ flowchart TB
     detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Next: a post the reply · i implement<br/>Waiting for you: comment draft<br/>Plan · effort S · sonnet · $0.08<br/>Triage · Description · Comments"]
     repos --> items --> detail
   end
-  footer["<b>Messages and keys</b><br/>Plan ready. A draft reply is waiting for your review.<br/>↑↓ move · tab issues/PRs · t triage · p plan · a post · ? help · q quit"]
+  footer["<b>Messages and keys</b><br/>Plan ready. A draft reply is waiting for your review.<br/>↑↓ move   enter open   a post reply   i implement   tab issues/PRs   ? keys   q quit"]
   status --- panes --- footer
 ```
 
@@ -376,7 +376,7 @@ flowchart TB
 - **e** opens the draft in `$EDITOR`; your text is what gets posted.
 - **/** filters the list. You can combine free text, `#123`, `is:unseen`, `is:starred`, `is:relevant`, `label:bug`, `difficulty:easy`, `category:bug`, `author:name` and `status:analyzed`. For example, `/ is:unseen difficulty:easy` shows easy items you haven't looked at yet.
 - **If the daemon stops,** the dashboard says so and reconnects when it's back. It only starts the daemon itself when it launches, so `opencode daemon stop` in another terminal is respected.
-- **Press `?`** at any time for the full list of keys.
+- **Press `?`** at any time for the full list of keys, grouped by what they are for. The footer shows only the keys that work now for the focused pane and the selected item.
 
 | Keys          | Action                                                                                                       |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
