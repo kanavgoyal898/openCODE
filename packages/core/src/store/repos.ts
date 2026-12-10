@@ -29,7 +29,11 @@ export const RepoSettingsSchema = z
     lazy: z.boolean().optional(),
     paused: z.boolean().optional(),
     /** Check commands that win over the profile's (`""` = don't run that check). */
-    checks: z.object({ test: CheckCommand, lint: CheckCommand }).partial().strict().optional(),
+    checks: z
+      .object({ test: CheckCommand, lint: CheckCommand, setup: CheckCommand })
+      .partial()
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -59,7 +63,11 @@ export const UpdateRepoSchema = z
     // `checks` merges per command, and a command set to `null` goes back to the profile's.
     settings: nullablePatch(RepoSettingsSchema.shape).extend({
       checks: z
-        .object({ test: CheckCommand.nullable(), lint: CheckCommand.nullable() })
+        .object({
+          test: CheckCommand.nullable(),
+          lint: CheckCommand.nullable(),
+          setup: CheckCommand.nullable(),
+        })
         .partial()
         .strict()
         .nullable()

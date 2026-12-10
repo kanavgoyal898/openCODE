@@ -208,6 +208,57 @@ describe('implementItem', () => {
     }
   });
 
+  it('runs the setup step first, in the worktree, and keeps its result at the top of the checks', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    const order: string[] = [];
+    const plain = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      order.push('claude');
+      return plain(o);
+    });
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      order.push(command);
+      // An install that rewrites a tracked file: that is not part of the change.
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'src.js'), 'rewritten by the install\n');
+      return { exitCode: 0, timedOut: false, output: 'ok' };
+    });
+    const commands = implementationChecks(deps, item.id, 'implement');
+    expect(commands.map((c) => c.kind)).toEqual(['setup', 'test']);
+    const r = await implementItem(deps, item.id, { checksHash: checksHash(commands) });
+    expect(order).toEqual(['npm ci', 'claude', 'npm test']);
+    expect(r.output.checks?.map((c) => c.kind)).toEqual(['setup', 'test']);
+    expect(await implementationDiff(deps, item.id)).not.toContain('rewritten by the install');
+    // Re-checks don't run setup again, and keep its result.
+    order.length = 0;
+    const again = await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(order).toEqual(['npm test']);
+    expect(again.checks.map((c) => c.kind)).toEqual(['test']); // what ran
+    expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual([
+      'setup',
+      'test',
+    ]);
+  });
+
+  it('stops before Claude when the setup step fails, and says why', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({
+      exitCode: 1,
+      timedOut: false,
+      output: 'npm ERR! missing lockfile',
+    }));
+    const err = await implementItem(deps, item.id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImplementError);
+    expect((err as Error).message).toMatch(/`npm ci` exited 1.*nothing was spent[\s\S]*missing lockfile/);
+    expect(runner).not.toHaveBeenCalled();
+    expect(getItem(h.db, item.id).status).not.toBe('implementing');
+    expect(existsSync(deps.mirrorFor(repo).worktreePath(`impl-issue-${item.number}`))).toBe(false);
+  });
+
   it('refuses on a machine that cannot sandbox, before any spend or worktree', async () => {
     plan();
     deps.sandboxCheck = async () => ({ ok: false, reason: 'socat is not installed', fix: 'install it' });

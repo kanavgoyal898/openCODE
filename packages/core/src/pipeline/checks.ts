@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
+import { checksHash } from '../rpc/checks.js';
+import { ConflictError } from '../store/errors.js';
 
 /**
  * openCODE's own run of a repo's checks (lint, tests) in an implementation's worktree. The result
@@ -11,8 +13,11 @@ import type { ProfileCommands, RepoSettings } from '../db/schema.js';
 /** The repo's own checks, from its settings or profile. */
 export const CHECK_KINDS = ['lint', 'test'] as const;
 export type CheckKind = (typeof CHECK_KINDS)[number];
-/** Everything openCODE runs on an implementation: the repo's checks, and a confirmed reproduction's test. */
-export const CHECK_RESULT_KINDS = [...CHECK_KINDS, 'reproduction'] as const;
+/**
+ * Everything openCODE runs on an implementation: the setup step (installing dependencies, before
+ * Claude starts), the repo's checks, and a confirmed reproduction's test.
+ */
+export const CHECK_RESULT_KINDS = ['setup', ...CHECK_KINDS, 'reproduction'] as const;
 export type CheckResultKind = (typeof CHECK_RESULT_KINDS)[number];
 
 export const CheckResultSchema = z.object({
@@ -55,6 +60,66 @@ export function resolveCheckCommands(
     if (found) out.push({ kind, command: found, source: 'profile' });
   }
   return out;
+}
+
+/**
+ * The setup step, run in a fresh worktree before Claude starts so the checks and Claude's own
+ * test runs have the dependencies: a repo setting (`checks.setup`; `""` turns it off) wins over
+ * the profile's install command.
+ */
+export function resolveSetupCommand(
+  settings: Pick<RepoSettings, 'checks'>,
+  profile: ProfileCommands | null | undefined,
+): CheckCommand | null {
+  const own = settings.checks?.setup;
+  if (own !== undefined)
+    return own.trim() ? { kind: 'setup', command: own.trim(), source: 'repo setting' } : null;
+  const found = profile?.install?.trim();
+  return found ? { kind: 'setup', command: found, source: 'profile' } : null;
+}
+
+/** Refuse if what would run differs from what the user confirmed (`checksHash`). */
+export function assertChecksConfirmed(
+  repo: { owner: string; name: string },
+  commands: readonly CheckCommand[],
+  confirmed: string | undefined,
+): void {
+  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
+    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
+    throw new ConflictError(
+      `The commands for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
+    );
+  }
+}
+
+/** A setup step that didn't succeed: the run stops there, before any Claude spend. */
+export function setupFailure(r: CheckResult): string {
+  const how = r.timedOut ? 'timed out' : r.exitCode === null ? "didn't finish" : `exited ${r.exitCode}`;
+  const last = r.outputTail.trimEnd().split('\n').slice(-15).join('\n');
+  return `The setup step \`${r.command}\` ${how}, so the run stopped before Claude started (nothing was spent).${last ? `\nLast output:\n${last}` : ''}\nFix the command with \`opencode repo set <repo> --setup-cmd "<command>"\` (or "" to skip setup).`;
+}
+
+/**
+ * Run the setup step in a fresh worktree, then put its tracked files back as they were (an
+ * install may rewrite a lockfile; that is not part of the change). Throws the run's error type
+ * via `fail` when it doesn't succeed.
+ */
+export async function runSetup(
+  mirror: { git(args: readonly string[], cwd?: string): Promise<string> },
+  worktree: string,
+  setup: CheckCommand,
+  opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv },
+  fail: (message: string) => Error = (m) => new SetupError(m),
+): Promise<CheckResult[]> {
+  const [r] = await runChecks(worktree, [setup], opts);
+  if (!r || !checkPassed(r)) throw fail(setupFailure(r!));
+  await mirror.git(['checkout', '--quiet', '--', '.'], worktree);
+  return [r];
+}
+
+/** The setup step failed; the message says how and what to do. */
+export class SetupError extends Error {
+  override name = 'SetupError';
 }
 
 /** Runs one shell command; the seam a sandbox (or a test) replaces. */

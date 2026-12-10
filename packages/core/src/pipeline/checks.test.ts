@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
+  resolveSetupCommand,
   hostExecutor,
   OUTPUT_TAIL,
   resolveCheckCommands,
@@ -14,6 +15,22 @@ import {
 const profile = { install: 'npm ci', build: 'npm run build', test: 'npm test', lint: 'npm run lint' };
 const dir = mkdtempSync(join(tmpdir(), 'oc-checks-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('resolveSetupCommand', () => {
+  const profile = { install: 'npm ci', build: null, test: 'npm test', lint: null };
+  it('uses the repo\'s setting, else the profile\'s install command; "" turns it off', () => {
+    expect(resolveSetupCommand({}, profile)).toEqual({ kind: 'setup', command: 'npm ci', source: 'profile' });
+    expect(resolveSetupCommand({ checks: { setup: ' pnpm i ' } }, profile)).toEqual({
+      kind: 'setup',
+      command: 'pnpm i',
+      source: 'repo setting',
+    });
+    expect(resolveSetupCommand({ checks: { setup: '' } }, profile)).toBeNull();
+    expect(resolveSetupCommand({}, null)).toBeNull();
+    // Setup is never one of the checks that run after a change.
+    expect(resolveCheckCommands({}, profile).map((c) => c.kind)).toEqual(['test']);
+  });
+});
 
 describe('resolveCheckCommands', () => {
   it("uses the profile's lint and test commands, lint first", () => {

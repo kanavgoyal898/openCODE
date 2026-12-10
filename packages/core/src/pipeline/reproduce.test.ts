@@ -19,7 +19,8 @@ import { saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { spendForItem } from '../store/events.js';
 import { updateItem, upsertItem, type Item } from '../store/items.js';
 import { addNote, addSuggestedNotes } from '../store/notes.js';
-import { createRepo, type Repo } from '../store/repos.js';
+import { createRepo, updateRepo, type Repo } from '../store/repos.js';
+import { checksHash } from '../rpc/checks.js';
 import type { AnalysisDeps } from './analyze.js';
 import type { CommandExecutor } from './checks.js';
 import { latestReproduction, reproduceItem, ReproduceError } from './reproduce.js';
@@ -107,6 +108,37 @@ afterEach(() => h.close());
 
 const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') =>
   saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
+
+describe('reproduceItem setup step', () => {
+  it('runs setup before Claude and keeps its result; a failure stops before any spend', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    const order: string[] = [];
+    exec.mockImplementation(async (command) => {
+      order.push(command);
+      return command === 'npm ci'
+        ? { exitCode: 0, timedOut: false, output: 'installed' }
+        : { exitCode: 1, timedOut: false, output: 'TypeError: boom\n' };
+    });
+    const r = await reproduceItem(deps, item.id, {
+      checksHash: checksHash([{ kind: 'setup', command: 'npm ci' }]),
+    });
+    expect(order[0]).toBe('npm ci');
+    expect(r.record.setup).toMatchObject({ kind: 'setup', command: 'npm ci', exitCode: 0 });
+    expect(r.analysis.outputMd).toContain('Setup: `npm ci`');
+
+    runner.mockClear();
+    exec.mockResolvedValue({ exitCode: 2, timedOut: false, output: 'ERR! no lockfile' });
+    await expect(reproduceItem(deps, item.id, { force: true })).rejects.toThrow(
+      /`npm ci` exited 2[\s\S]*no lockfile/,
+    );
+    expect(runner).not.toHaveBeenCalled();
+    // A setup step changed since it was confirmed is refused.
+    await expect(reproduceItem(deps, item.id, { force: true, checksHash: checksHash([]) })).rejects.toThrow(
+      /changed since you confirmed/,
+    );
+  });
+});
 
 describe('reproduceItem in the sandbox', () => {
   it('refuses on a machine that cannot sandbox, before any spend, with the fix', async () => {

@@ -23,7 +23,14 @@ import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
-import { CHECK_TIMEOUT_MS, resolveCheckCommands, tail } from './checks.js';
+import {
+  assertChecksConfirmed,
+  CHECK_TIMEOUT_MS,
+  resolveCheckCommands,
+  resolveSetupCommand,
+  runSetup,
+  tail,
+} from './checks.js';
 
 /** The reproduction can't run (no plan, a PR, a closed issue, …); the message says what to do. */
 export class ReproduceError extends Error {
@@ -63,7 +70,12 @@ export function latestReproduction(deps: Pick<AnalysisDeps, 'db'>, itemId: numbe
 export async function reproduceItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep'; force?: boolean } = {},
+  opts: {
+    tier?: 'plan' | 'deep';
+    force?: boolean;
+    /** `checksHash` of the setup step the user confirmed; the run is refused if it changed. */
+    checksHash?: string;
+  } = {},
 ): Promise<ReproduceResult> {
   const { db } = deps;
   const item = getItem(db, itemId);
@@ -89,6 +101,8 @@ export async function reproduceItem(
   const memory = { profileRevision: profile?.revision ?? null, noteIds: activeNotes.map((n) => n.id) };
   const testCommand =
     resolveCheckCommands(repo.settings, profile?.commands).find((c) => c.kind === 'test')?.command ?? null;
+  const setup = resolveSetupCommand(repo.settings, profile?.commands);
+  assertChecksConfirmed(repo, setup ? [setup] : [], opts.checksHash);
   const inputHash = sha256(
     JSON.stringify({
       v: REPRODUCE_PROMPT_VERSION,
@@ -98,6 +112,8 @@ export async function reproduceItem(
       notes,
       profile: profile ? [profile.commitSha, profile.revision] : null,
       testCommand,
+      // Only when there is one, so reproductions of repos without setup keep their cache.
+      ...(setup ? { setup: setup.command } : {}),
     }),
   );
   if (!opts.force) {
@@ -120,6 +136,10 @@ export async function reproduceItem(
     sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const exec = sandbox.exec;
+    // Setup first, in the same sandbox; a failure stops before any Claude spend.
+    const setupResults = setup
+      ? await runSetup(mirror, worktree, setup, { exec, env }, (m) => new ReproduceError(m))
+      : [];
     let result;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -198,14 +218,22 @@ export async function reproduceItem(
       verdict = reproductionVerdict(output, r);
     }
 
-    const record: ReproduceRecord = { ...output, verdict, baseSha, run, diff, memory };
+    const record: ReproduceRecord = {
+      ...output,
+      verdict,
+      baseSha,
+      run,
+      diff,
+      memory,
+      ...(setupResults[0] ? { setup: setupResults[0] } : {}),
+    };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
       stage: 'reproduce',
       inputHash,
       model,
       output: record,
-      outputMd: renderReproduceMd({ verdict, output, run }),
+      outputMd: renderReproduceMd({ verdict, output, run, setup: setupResults[0] ?? null }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,
       inputTokens: result.usage.inputTokens,

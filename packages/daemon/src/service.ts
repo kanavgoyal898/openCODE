@@ -886,14 +886,15 @@ export class DaemonService {
             itemId: Id,
             tier: z.enum(['plan', 'deep']).default('plan'),
             force: z.boolean().default(false),
+            checksHash: ChecksHash,
           })
           .strict(),
-        ({ itemId, tier, force }) =>
+        ({ itemId, tier, force, checksHash }) =>
           // Tier and force are part of the key: a request never gets another request's result.
           this.analysisJob(`reproduce-${tier}${force ? '-force' : ''}`, itemId, 'user', async () => {
             const { repoId } = getItem(db, itemId);
             try {
-              return await reproduceItem(this.analysisDeps, itemId, { tier, force });
+              return await reproduceItem(this.analysisDeps, itemId, { tier, force, checksHash });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId });
             }
@@ -922,7 +923,7 @@ export class DaemonService {
       // Exactly what `implement.run` or `implement.check` will run for this item (the repo's checks
       // and a reproduction's test): what the confirmations show and pin with `checksHash`.
       'implement.checks': h(
-        z.object({ itemId: Id, purpose: z.enum(['implement', 'check']) }).strict(),
+        z.object({ itemId: Id, purpose: z.enum(['implement', 'check', 'reproduce']) }).strict(),
         ({ itemId, purpose }) => ({
           commands: implementationChecks(this.analysisDeps, itemId, purpose),
           fixRounds: this.analysisDeps.config.implement.fixRounds,

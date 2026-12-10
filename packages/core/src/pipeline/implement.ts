@@ -37,18 +37,20 @@ import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, type Item } from '../store/items.js';
 import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
-import { getRepo, type Repo } from '../store/repos.js';
+import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
 import {
+  assertChecksConfirmed,
   checkPassed,
   CheckResultSchema,
   resolveCheckCommands,
+  resolveSetupCommand,
   runChecks,
+  runSetup,
   type CheckCommand,
   type CheckResult,
 } from './checks.js';
-import { checksHash } from '../rpc/checks.js';
 import { planReproductionId, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
@@ -174,29 +176,27 @@ function usableReproduction(deps: AnalysisDeps, item: Item) {
 export function implementationChecks(
   deps: AnalysisDeps,
   itemId: number,
-  purpose: 'implement' | 'check',
+  purpose: 'implement' | 'check' | 'reproduce',
 ): CheckCommand[] {
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
+  const profileCommands = getProfile(deps.db, repo.id)?.commands;
+  // A reproduction runs only the setup step itself (the test is Claude's, found during the run);
+  // an implementation runs setup first; re-checks run in a worktree that already has it.
+  const setup = purpose === 'check' ? null : resolveSetupCommand(repo.settings, profileCommands);
+  if (purpose === 'reproduce') return setup ? [setup] : [];
   const repro =
     purpose === 'implement'
       ? usableReproduction(deps, item)?.record
       : currentImplementation(deps, itemId)?.record.reproduction;
   return [
-    ...resolveCheckCommands(repo.settings, getProfile(deps.db, repo.id)?.commands),
+    ...(setup ? [setup] : []),
+    ...resolveCheckCommands(repo.settings, profileCommands),
     ...(repro ? [reproductionCheck(repro)] : []),
   ];
 }
 
-/** Refuse if what would run differs from what the user confirmed (`checksHash`). */
-function assertConfirmed(repo: Repo, commands: readonly CheckCommand[], confirmed: string | undefined): void {
-  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
-    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
-    throw new ConflictError(
-      `The checks for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
-    );
-  }
-}
+const assertConfirmed = assertChecksConfirmed;
 
 const reproductionCheck = (r: { command: string }): CheckCommand => ({
   kind: 'reproduction',
@@ -300,6 +300,13 @@ export async function implementItem(
     // Claude, the checks and the fix rounds share one credential-free, sandboxed environment.
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const { exec, policy } = sandbox;
+    // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
+    // failed setup stops here, before any Claude spend.
+    const setupCommand = commands.find((c) => c.kind === 'setup');
+    const setupResults = setupCommand
+      ? await runSetup(mirror, worktree, setupCommand, { exec, env }, (m) => new ImplementError(m))
+      : [];
+    const checkCommands = commands.filter((c) => c.kind !== 'setup');
     let result: ClaudeRunResult<ImplementOutput>;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -359,7 +366,10 @@ export async function implementItem(
     };
     let commitSha = await headSha();
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
-    const check = async () => (commitSha ? runChecks(worktree, commands, { exec, env }) : []);
+    const check = async () =>
+      commitSha
+        ? [...setupResults, ...(await runChecks(worktree, checkCommands, { exec, env }))]
+        : setupResults;
     let checks = await check();
 
     let review: ImplementRecord['review'] = null;
@@ -710,10 +720,12 @@ export async function recheckImplementation(
   });
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   try {
-    const checks = await runChecks(cur.record.worktree, commands, {
+    const fresh = await runChecks(cur.record.worktree, commands, {
       exec: sandbox.exec,
       env: { ...implementRunEnv(process.env, ghConfig), ...sandbox.env },
-    });
+    }); // The setup step ran when the worktree was made; its result stays at the top.
+    const checks = [...(cur.record.checks ?? []).filter((c) => c.kind === 'setup'), ...fresh];
+
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
     const fixStopped = allPass ? null : cur.record.fixStopped;
@@ -747,7 +759,7 @@ export async function recheckImplementation(
       itemId: item.id,
       detail: { analysisId: analysis.id, checks: summarizeChecks(checks) },
     });
-    return { analysis, checks };
+    return { analysis, checks: fresh }; // what ran now; the record keeps setup's result too
   } finally {
     rmSync(ghConfig, { recursive: true, force: true });
     sandbox.cleanup();
