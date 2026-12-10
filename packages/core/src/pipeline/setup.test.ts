@@ -1,0 +1,209 @@
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasDeceptiveChars } from '../rpc/drafts.js';
+import { defaultConfig } from '../config.js';
+import { RepoMirror } from '../repos/mirror.js';
+import { prepareSandbox, probeSandbox } from '../sandbox/run.js';
+import { hostExecutor, runSetup, type CheckCommand, type CommandExecutor } from './checks.js';
+
+// runSetup against a real mirror and worktree, with the real executor: the restore script runs.
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
+
+let base: string;
+let mirror: RepoMirror;
+let wt: string;
+let dirs: { stageDir: string; saveDir: string };
+
+beforeEach(async () => {
+  base = mkdtempSync(join(tmpdir(), 'opencode-setup-'));
+  const src = join(base, 'src');
+  execFileSync('git', ['init', '-q', '-b', 'main', src]);
+  git(src, 'config', 'uploadpack.allowFilter', 'true');
+  writeFileSync(join(src, 'README.md'), 'v1\n');
+  writeFileSync(join(src, 'package-lock.json'), '{}\n');
+  writeFileSync(join(src, 'run.sh'), '#!/bin/sh\n');
+  chmodSync(join(src, 'run.sh'), 0o755);
+  symlinkSync('README.md', join(src, 'docs'));
+  mkdirSync(join(src, 'gen'));
+  writeFileSync(join(src, 'gen', 'a.ts'), 'a\n');
+  git(src, 'add', '.');
+  git(src, 'commit', '-qm', 'init');
+  mirror = new RepoMirror({ owner: 'o', name: 'r' }, { reposDir: join(base, 'repos'), url: `file://${src}` });
+  await mirror.sync();
+  wt = await mirror.worktree('impl-issue-1', 'main');
+  dirs = { stageDir: mkdtempSync(join(base, 'stage-')), saveDir: join(base, 'saved') };
+});
+
+const setup = (source: CheckCommand['source'] = 'repo setting'): CheckCommand => ({
+  kind: 'setup',
+  command: 'npm ci',
+  source,
+});
+/** An executor whose setup command runs `install` in the worktree; the script runs for real. */
+const installing =
+  (install: () => void, exitCode = 0): CommandExecutor =>
+  async (command, o) => {
+    if (command !== 'npm ci') return hostExecutor(command, o);
+    install();
+    return { exitCode, timedOut: false, output: exitCode ? 'boom\u001b]52;c;x\u0007\rfake' : '' };
+  };
+const run = (install: () => void, more: { keep?: boolean; exitCode?: number; fail?: boolean } = {}) =>
+  runSetup(
+    mirror,
+    wt,
+    setup(),
+    { exec: installing(install, more.exitCode), env: process.env, ...dirs },
+    more.fail === false ? undefined : (m) => new Error(m),
+    more.keep ?? false,
+  );
+const read = (p: string) => readFileSync(join(wt, p), 'utf8');
+
+describe('runSetup', () => {
+  it('puts back what the install rewrote, with its mode and symlinks, and excludes what it created', async () => {
+    await run(() => {
+      writeFileSync(join(wt, 'package-lock.json'), '{"rewritten":true}\n');
+      writeFileSync(join(wt, 'run.sh'), 'changed');
+      chmodSync(join(wt, 'run.sh'), 0o644);
+      rmSync(join(wt, 'docs'));
+      writeFileSync(join(wt, 'docs'), 'not a link any more');
+      mkdirSync(join(wt, 'vendor'));
+      writeFileSync(join(wt, 'vendor', 'lib.js'), 'x');
+    });
+    expect(read('package-lock.json')).toBe('{}\n');
+    expect(read('run.sh')).toBe('#!/bin/sh\n');
+    expect(statSync(join(wt, 'run.sh')).mode & 0o111).not.toBe(0);
+    expect(readlinkSync(join(wt, 'docs'))).toBe('README.md');
+    expect(await mirror.git(['status', '--porcelain'], wt)).toBe(''); // vendor/ excluded
+  });
+
+  it("keeps the user's edits, new files and deletions as they were", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    writeFileSync(join(wt, 'config.local.js'), 'mine');
+    rmSync(join(wt, 'gen', 'a.ts'));
+    await run(() => {
+      writeFileSync(join(wt, 'README.md'), 'install output');
+      writeFileSync(join(wt, 'config.local.js'), 'generated');
+      writeFileSync(join(wt, 'gen', 'a.ts'), 'a\n');
+    });
+    expect(read('README.md')).toBe('the user edit');
+    expect(read('config.local.js')).toBe('mine');
+    expect(existsSync(join(wt, 'gen', 'a.ts'))).toBe(false);
+  });
+
+  it("recreates a removed folder to put the user's edit back, and saves it when it can't", async () => {
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    await run(() => rmSync(join(wt, 'gen'), { recursive: true }));
+    expect(read('gen/a.ts')).toBe('the user edit');
+    // A folder where the file was: it can't go back, so it is saved and the user told.
+    const err = await run(() => {
+      rmSync(join(wt, 'gen', 'a.ts'));
+      mkdirSync(join(wt, 'gen', 'a.ts'));
+    }).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts\. Your versions are saved in (\S+)\.$/);
+    const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
+    expect(saved.startsWith(dirs.saveDir)).toBe(true);
+    expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
+  });
+
+  it('never writes through a symlink the install put in place of a folder', async () => {
+    const outside = mkdtempSync(join(base, 'outside-'));
+    writeFileSync(join(outside, 'a.ts'), 'safe');
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    const err = await run(() => {
+      rmSync(join(wt, 'gen'), { recursive: true });
+      symlinkSync(outside, join(wt, 'gen'));
+    }).catch((e: unknown) => e as Error);
+    expect(readFileSync(join(outside, 'a.ts'), 'utf8')).toBe('safe');
+    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts/);
+    expect(lstatSync(join(wt, 'gen')).isSymbolicLink()).toBe(true); // left for the user to see
+  });
+
+  it('after a dependency change, keeps the lockfile update and other rewrites go back', async () => {
+    await run(
+      () => {
+        writeFileSync(join(wt, 'package-lock.json'), '{"foo":1}\n');
+        writeFileSync(join(wt, 'README.md'), 'install output');
+      },
+      { keep: true },
+    );
+    expect(read('package-lock.json')).toBe('{"foo":1}\n');
+    expect(read('README.md')).toBe('v1\n');
+  });
+
+  it("stops the run only for the user's own command, with its output made safe to print", async () => {
+    const err = await run(() => {}, { exitCode: 1 }).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/`npm ci` exited 1/);
+    expect(hasDeceptiveChars(err!.message)).toBe(false);
+    expect(err?.message).not.toContain('\r');
+    // A later install (no `fail`) never throws; the result says how it went.
+    expect((await run(() => {}, { exitCode: 1, fail: false })).exitCode).toBe(1);
+  });
+
+  it("refuses to run the install when it can't keep a copy of the user's changes first", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const install = vi.fn();
+    const broken: CommandExecutor = async (command, o) =>
+      command === 'npm ci'
+        ? (install(), { exitCode: 0, timedOut: false, output: '' })
+        : { ...(await hostExecutor('exit 3', o)) };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: broken, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't keep a copy of your uncommitted changes/);
+    expect(install).not.toHaveBeenCalled();
+    expect(read('README.md')).toBe('the user edit');
+  });
+});
+
+// The same restore through the real OS sandbox, where this machine has one (skipped otherwise).
+const canSandbox = (await probeSandbox()).ok;
+
+describe.runIf(canSandbox)('runSetup in the real sandbox', () => {
+  it('puts files back from inside the sandbox, and the OS refuses writes through a planted link', async () => {
+    const outside = mkdtempSync(join(base, 'outside-'));
+    writeFileSync(join(outside, 'a.ts'), 'safe');
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const sb = prepareSandbox({ config: defaultConfig() }, true, { worktree: wt, repoRoot: mirror.root });
+    try {
+      const install = `echo rewritten > package-lock.json; echo output > README.md; rm -rf gen; ln -s '${outside}' gen; echo escaped > gen/a.ts; true`;
+      const err = await runSetup(
+        mirror,
+        wt,
+        { kind: 'setup', command: install, source: 'repo setting' },
+        { exec: sb.exec, env: { ...process.env, ...sb.env }, ...sb.setupDirs },
+        (m) => new Error(m),
+      ).catch((e: unknown) => e as Error);
+      // gen/ is a link out of the worktree now: its file can't go back, and the user is told.
+      expect(err?.message).toMatch(/couldn't undo it: gen\/a\.ts/);
+      expect(readFileSync(join(outside, 'a.ts'), 'utf8')).toBe('safe'); // the sandbox held
+      // Everything else went back, from inside the sandbox.
+      expect(read('package-lock.json')).toBe('{}\n');
+      expect(read('README.md')).toBe('the user edit');
+    } finally {
+      sb.cleanup();
+    }
+  }, 60_000);
+});

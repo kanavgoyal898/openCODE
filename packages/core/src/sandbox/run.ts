@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { checkClaudeCli, MIN_CLAUDE_SANDBOX_VERSION } from '../claude/runner.js';
 import type { Config } from '../config.js';
 import { opencodeHome } from '../paths.js';
-import { hostExecutor, spawnCommand, type CommandExecutor } from '../pipeline/checks.js';
+import { hostExecutor, spawnCommand, type CommandExecutor, type SetupDirs } from '../pipeline/checks.js';
 import { sandboxAvailability, type SandboxAvailability } from './detect.js';
 import { sandboxEnv, sandboxPolicy, srtSettings, type SandboxPolicy } from './policy.js';
 
@@ -115,6 +115,8 @@ export interface RunSandbox {
   exec: CommandExecutor;
   /** Added to the run's environment (package caches, TMPDIR). */
   env: Record<string, string>;
+  /** Where the setup step stages and saves files (`runSetup`). */
+  setupDirs: SetupDirs;
   /** Remove the run's temp folder. */
   cleanup(): void;
 }
@@ -133,7 +135,17 @@ export function prepareSandbox(
   enabled: boolean,
   at: { worktree: string; repoRoot: string },
 ): RunSandbox {
-  if (!enabled) return { exec: deps.exec ?? hostExecutor, env: {}, cleanup: () => {} };
+  // Edits a setup step couldn't put back are kept here, in openCODE's cache for the repo.
+  const saveDir = join(at.repoRoot, 'cache', 'saved-edits');
+  if (!enabled) {
+    const stageDir = mkdtempSync(join(tmpdir(), 'opencode-stage-'));
+    return {
+      exec: deps.exec ?? hostExecutor,
+      env: {},
+      setupDirs: { stageDir, saveDir },
+      cleanup: () => rmSync(stageDir, { recursive: true, force: true }),
+    };
+  }
   const tmpDir = real(mkdtempSync(join(tmpdir(), 'opencode-run-')));
   const built = sandboxPolicy(deps.config.sandbox, {
     worktree: real(at.worktree),
@@ -163,6 +175,7 @@ export function prepareSandbox(
     // Never `deps.exec` here: with the sandbox on, the repository's code runs only in it.
     exec: (deps.sandboxExec ?? sandboxExecutor)(policy),
     env: sandboxEnv(policy, process.env),
+    setupDirs: { stageDir: tmpDir, saveDir },
     cleanup: () => {
       rmSync(tmpDir, { recursive: true, force: true });
       rmSync(settingsDir, { recursive: true, force: true });

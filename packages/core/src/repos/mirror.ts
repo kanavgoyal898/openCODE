@@ -240,6 +240,38 @@ export class RepoMirror {
     appendFileSync(file, `${lines.join('\n')}\n`);
   }
 
+  /**
+   * Write the worktree's HEAD version of `paths` under `dest` (a private folder), keeping modes
+   * and symlinks. A temporary index in `dest`, so the worktree's own index is never touched; the
+   * content comes from the object store, never from the worktree's files.
+   */
+  async exportHead(worktree: string, paths: readonly string[], dest: string): Promise<void> {
+    const sha = (await this.git(['rev-parse', 'HEAD'], worktree)).trim();
+    mkdirSync(dest, { recursive: true });
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: join(dest, '.opencode-index') };
+    const bare = [...CRED_ARGS, '--git-dir', this.gitDir];
+    await run(this.gitBin, [...bare, 'read-tree', sha], { env });
+    // A path HEAD doesn't have is left out (git says so and goes on); the restore reports it.
+    await run(this.gitBin, [...bare, '--work-tree', dest, 'checkout-index', '-z', '--stdin'], {
+      env,
+      input: paths.join('\0'),
+    }).catch(() => {});
+  }
+
+  /** The paths setup steps excluded in this worktree (relative, as git listed them). */
+  excludedPaths(worktree: string): string[] {
+    const file = this.excludesFile(worktree);
+    if (!existsSync(file)) return [];
+    const text = readFileSync(file, 'utf8');
+    const at = text.indexOf(`${SETUP_MARK}\n`);
+    if (at < 0) return [];
+    return text
+      .slice(at + SETUP_MARK.length + 1)
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => l.slice(1).replace(/\\(.)/g, '$1'));
+  }
+
   /** Stop excluding the paths a setup step excluded that `which` picks (its own lines only). */
   includeAgain(worktree: string, which: (path: string) => boolean): void {
     const file = this.excludesFile(worktree);

@@ -1,3 +1,4 @@
+import { isRestoreScript } from '../sandbox/restore-script.js';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -41,7 +42,7 @@ import {
   implementationChecks,
   recheckImplementation,
 } from './implement.js';
-import type { CommandExecutor } from './checks.js';
+import { hostExecutor, type CommandExecutor } from './checks.js';
 import { SelfReviewOutputSchema, type SelfReviewOutput } from '../claude/review-prompt.js';
 import { reviewImplementation } from './implement.js';
 import { checksHash } from '../rpc/checks.js';
@@ -125,7 +126,9 @@ beforeEach(() => {
     runner,
     sandboxCheck: async () => ({ ok: true }),
     // No real sandbox in tests: its executor is whatever the test put in `exec`.
-    sandboxExec: () => (command, o) => deps.exec!(command, o),
+    // The setup step's restore script runs for real; everything else goes to the test's fake.
+    sandboxExec: () => (command, o) =>
+      isRestoreScript(command) ? hostExecutor(command, o) : deps.exec!(command, o),
   };
 });
 afterEach(() => h.close());

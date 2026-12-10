@@ -138,7 +138,13 @@ export async function reproduceItem(
     const exec = sandbox.exec;
     // Setup first, in the same sandbox; a failure stops before any Claude spend.
     const setupResult = setup
-      ? await runSetup(mirror, worktree, setup, { exec, env }, (m) => new ReproduceError(m))
+      ? await runSetup(
+          mirror,
+          worktree,
+          setup,
+          { exec, env, ...sandbox.setupDirs },
+          (m) => new ReproduceError(m),
+        )
       : null;
     let result;
     try {

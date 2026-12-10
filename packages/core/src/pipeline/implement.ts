@@ -303,12 +303,18 @@ export async function implementItem(
     sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
     // Claude, the checks and the fix rounds share one credential-free, sandboxed environment.
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
-    const { exec, policy } = sandbox;
+    const { exec, policy, setupDirs } = sandbox;
     // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
     // failed setup the user chose stops here, before any Claude spend.
     const setupCommand = commands.find((c) => c.kind === 'setup');
     let setup = setupCommand
-      ? await runSetup(mirror, worktree, setupCommand, { exec, env }, (m) => new ImplementError(m))
+      ? await runSetup(
+          mirror,
+          worktree,
+          setupCommand,
+          { exec, env, ...setupDirs },
+          (m) => new ImplementError(m),
+        )
       : null;
     const checkCommands = commands.filter((c) => c.kind !== 'setup');
     let result: ClaudeRunResult<ImplementOutput>;
@@ -379,7 +385,14 @@ export async function implementItem(
       if (setupCommand && (reinstall || depsChanged)) {
         // After a dependency change, the lockfile update belongs to the change: kept, and folded
         // into the commit. A reinstall only to undo a discarded round keeps nothing.
-        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, depsChanged);
+        setup = await runSetup(
+          mirror,
+          worktree,
+          setupCommand,
+          { exec, env, ...setupDirs },
+          undefined,
+          depsChanged,
+        );
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
@@ -749,7 +762,7 @@ export async function recheckImplementation(
           mirror,
           cur.record.worktree,
           setupCommand,
-          { exec: sandbox.exec, env },
+          { exec: sandbox.exec, env, ...sandbox.setupDirs },
           (m) => new ImplementError(m),
           await dependenciesChanged(mirror, cur.record.worktree, cur.record.commitSha ?? cur.record.baseSha),
         )

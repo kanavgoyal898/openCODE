@@ -1,24 +1,12 @@
 import { spawn } from 'node:child_process';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
 import { checksHash } from '../rpc/checks.js';
 import { showDeceptiveChars } from '../rpc/drafts.js';
+import { restoreCommand, restoreResult, writeRestoreScript } from '../sandbox/restore-script.js';
 import { ConflictError } from '../store/errors.js';
 
 /**
@@ -173,16 +161,40 @@ export async function dependenciesChanged(
 /** What `runSetup` needs from the mirror. */
 export interface SetupMirror {
   git(args: readonly string[], cwd?: string, input?: string): Promise<string>;
+  /** Write the worktree's HEAD version of these paths under `dest` (modes and symlinks kept). */
+  exportHead(worktree: string, paths: readonly string[], dest: string): Promise<void>;
   /** Keep these untracked paths out of everything openCODE commits in the worktree. */
   excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void>;
   /** Stop excluding the paths an earlier setup excluded that `which` picks. */
   includeAgain(worktree: string, which: (path: string) => boolean): void;
 }
 
+/** Where `runSetup` keeps things: a folder its executor may write, and one for saved edits. */
+export interface SetupDirs {
+  /** Writable by the (sandboxed) executor; temporary. */
+  stageDir: string;
+  /** Lasting, in openCODE's cache for the repo: edits that couldn't be put back are kept here. */
+  saveDir: string;
+}
+
+const SNAPSHOT_RESULT = z.object({ snap: z.string(), copied: z.array(z.number().int()) });
+const RESTORE_RESULT = z.object({
+  lost: z.array(z.string()),
+  unrestored: z.array(z.string()),
+  saved: z.string().optional(),
+});
+const RESTORE_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
  * Run the setup step in the worktree. What the install changes is never part of the change:
- * tracked files it rewrote (a lockfile) are put back, and files it created that git doesn't
- * ignore (a `vendor/` or `.venv/`) are kept out of openCODE's commits.
+ * tracked files it rewrote (a lockfile) are put back, the user's own edits, new files and
+ * deletions stay as they were, and files it created that git doesn't ignore (a `vendor/` or
+ * `.venv/`) are kept out of openCODE's commits.
+ *
+ * Putting files back happens through the same executor as the setup (`restore-script.ts`): with
+ * the sandbox on, the OS keeps those writes in the worktree, whatever the repository's code left
+ * behind. openCODE itself only lists paths with git and exports HEAD's versions into a private
+ * folder; it never reads or writes the worktree's files.
  *
  * A failure stops the run (throws via `fail`) only for a command the user chose (a repo
  * setting). The profile's install command is Claude's reading of the README, and may not work
@@ -193,7 +205,7 @@ export async function runSetup(
   mirror: SetupMirror,
   worktree: string,
   setup: CheckCommand,
-  opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv },
+  opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv } & SetupDirs,
   /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
   fail?: (message: string) => Error,
   /**
@@ -202,124 +214,85 @@ export async function runSetup(
    */
   keepTracked = false,
 ): Promise<CheckResult> {
+  const stop = fail ?? ((m: string) => new Error(m));
   // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
   const list = async (args: string[]) =>
     (await mirror.git([...args, '-z'], worktree)).split('\0').filter(Boolean);
   const untracked = () => list(['ls-files', '--others', '--exclude-standard', '--directory']);
   const modified = () => list(['diff', '--name-only']);
   const [untrackedBefore, modifiedBefore] = [new Set(await untracked()), new Set(await modified())];
-  // Edits already there (the user's, before a re-check) are put back as they were, not as HEAD has them.
-  // The repository's code runs in between and may swap a path for a symlink: only regular files
-  // inside the worktree are read or written, never through a link (this runs outside the sandbox).
-  // That covers files the user created (untracked) and deletions too.
-  const edited = new Map<string, Buffer>();
-  for (const p of [...modifiedBefore, ...(await list(['ls-files', '--others', '--exclude-standard']))]) {
-    const content = readInside(worktree, p);
-    if (content) edited.set(p, content);
-  }
+  // The user's edits and new files, and their deletions: all kept as they were.
+  const userFiles = [...modifiedBefore, ...(await list(['ls-files', '--others', '--exclude-standard']))];
   const deletedBefore = await list(['diff', '--name-only', '--diff-filter=D']);
-  const [r] = await runChecks(worktree, [setup], opts);
-  const keep = (p: string) => keepTracked && isDependencyFile(p);
-  {
+
+  const { dir, script } = writeRestoreScript();
+  try {
+    const runScript = async <T>(op: 'snapshot' | 'restore', manifest: object, schema: z.ZodType<T>) => {
+      const file = join(dir, `${op}.json`);
+      writeFileSync(file, JSON.stringify(manifest), { mode: 0o600 });
+      const r = await opts.exec(restoreCommand(script, op, file), {
+        cwd: worktree,
+        env: opts.env,
+        timeoutMs: RESTORE_TIMEOUT_MS,
+      });
+      const parsed = schema.safeParse(restoreResult(r.output));
+      return parsed.success ? parsed.data : null;
+    };
+    const snapshot = userFiles.length
+      ? await runScript('snapshot', { stage: opts.stageDir, paths: userFiles }, SNAPSHOT_RESULT)
+      : null;
+    if (userFiles.length && !snapshot) {
+      throw stop(
+        "openCODE couldn't keep a copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.",
+      );
+    }
+
+    const [r] = await runChecks(worktree, [setup], opts);
+    const keep = (p: string) => keepTracked && isDependencyFile(p);
     const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
-    if (rewritten.length) {
-      // On stdin, NUL-separated: an install can rewrite more files than fit on a command line.
-      await mirror.git(
-        ['checkout', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'],
-        worktree,
-        rewritten.map((p) => `:(literal)${p}`).join('\0'),
+    const headDir = join(dir, 'head');
+    if (rewritten.length) await mirror.exportHead(worktree, rewritten, headDir);
+    const entries = [
+      ...rewritten.map((p) => ({ kind: 'head', path: p, file: join(headDir, p) })),
+      ...userFiles.flatMap((p, i) =>
+        keep(p) || !snapshot?.copied.includes(i) ? [] : [{ kind: 'user', path: p, i }],
+      ),
+      ...deletedBefore.flatMap((p) => (keep(p) ? [] : [{ kind: 'delete', path: p }])),
+    ];
+    if (entries.length) {
+      const done = await runScript(
+        'restore',
+        { entries, snap: snapshot?.snap ?? '', saveRoot: opts.saveDir },
+        RESTORE_RESULT,
       );
+      if (!done) {
+        throw stop(
+          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were.${snapshot ? ` A copy of your uncommitted changes is in ${snapshot.snap} until the run ends.` : ''}`,
+        );
+      }
+      const name = (ps: string[]) => ps.map((p) => showDeceptiveChars(p)).join(', ');
+      if (done.lost.length) {
+        throw stop(
+          `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost)}. Your versions are saved in ${done.saved ?? 'nowhere (saving them failed too)'}.`,
+        );
+      }
+      if (done.unrestored.length) {
+        throw stop(
+          `The setup step changed committed files, and openCODE couldn't undo it: ${name(done.unrestored)}. Restore them with \`git checkout -- <file>\` in the worktree.`,
+        );
+      }
     }
-    const lost: string[] = [];
-    for (const [p, content] of edited) {
-      if (keep(p)) continue;
-      if (!readInside(worktree, p)?.equals(content) && !writeInside(worktree, p, content)) lost.push(p);
-    }
-    // A file the user deleted stays deleted, even if the install wrote it back.
-    for (const p of deletedBefore) if (!keep(p)) removeInside(worktree, p);
-    if (lost.length) {
-      // Never lose the user's work silently: keep it where they can find it, and say so.
-      const saved = mkdtempSync(join(tmpdir(), 'opencode-edits-'));
-      for (const p of lost) writeFileSync(join(saved, encodeURIComponent(p)), edited.get(p)!);
-      throw (fail ?? ((m: string) => new Error(m)))(
-        `The setup step replaced files you had edited, and openCODE couldn't put them back: ${lost.map((p) => showDeceptiveChars(p)).join(', ')}. Your versions are saved in ${saved}.`,
-      );
-    }
-  }
-  // After a dependency change, a lockfile the install made is part of the change, even a new one.
-  if (keepTracked) mirror.includeAgain(worktree, isDependencyFile);
-  await mirror.excludeFromCommits(
-    worktree,
-    (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
-  );
-  if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
-  return r!;
-}
-
-/** Whether `p`'s folder really is inside `worktree` (no symlinked folder on the way). */
-function folderInside(worktree: string, p: string): boolean {
-  try {
-    const root = realpathSync(worktree);
-    const dir = realpathSync(dirname(join(worktree, p)));
-    return dir === root || dir.startsWith(root + sep);
-  } catch {
-    return false;
-  }
-}
-
-/** A regular file's content inside the worktree, never through a symlink; null otherwise. */
-function readInside(worktree: string, p: string): Buffer | null {
-  if (!folderInside(worktree, p)) return null;
-  let fd: number | undefined;
-  try {
-    fd = openSync(join(worktree, p), constants.O_RDONLY | constants.O_NOFOLLOW);
-    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
-  } catch {
-    return null; // deleted, a symlink, or unreadable: nothing to keep
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-/**
- * Write a regular file inside the worktree, creating missing folders; a symlink in its place is
- * removed, never followed. False when it can't (a folder is a symlink or a file, or the path is a
- * folder now).
- */
-function writeInside(worktree: string, p: string, content: Buffer): boolean {
-  try {
-    let dir = worktree;
-    for (const part of p.split('/').slice(0, -1)) {
-      dir = join(dir, part);
-      const st = lstatSync(dir, { throwIfNoEntry: false });
-      if (!st) mkdirSync(dir);
-      else if (!st.isDirectory()) return false; // a symlink or a file where a folder was
-    }
-    if (!folderInside(worktree, p)) return false;
-    const path = join(worktree, p);
-    const st = lstatSync(path, { throwIfNoEntry: false });
-    if (st?.isSymbolicLink()) unlinkSync(path);
-    else if (st && !st.isFile()) return false;
-    const fd = openSync(
-      path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+    // After a dependency change, a lockfile the install made is part of the change, even a new one.
+    if (keepTracked) mirror.includeAgain(worktree, isDependencyFile);
+    await mirror.excludeFromCommits(
+      worktree,
+      (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
-    try {
-      writeFileSync(fd, content);
-    } finally {
-      closeSync(fd);
-    }
-    return true;
-  } catch {
-    return false;
+    if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
+    return r!;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-}
-
-/** Remove a file (or a symlink, never followed) inside the worktree, if one is there. */
-function removeInside(worktree: string, p: string): void {
-  if (!folderInside(worktree, p)) return;
-  const st = lstatSync(join(worktree, p), { throwIfNoEntry: false });
-  if (st && !st.isDirectory()) unlinkSync(join(worktree, p));
 }
 
 /** Runs one shell command; the seam a sandbox (or a test) replaces. */
