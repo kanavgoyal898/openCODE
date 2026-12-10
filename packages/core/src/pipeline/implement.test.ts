@@ -357,6 +357,29 @@ describe('implementItem', () => {
     expect(order.filter((c) => c === 'npm test')).toHaveLength(3);
   });
 
+  it('tries a failed reinstall again in the next fix round', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 1 } };
+    let round = 0;
+    edit = (cwd) => {
+      round++;
+      writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${round}\n`);
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    const order: string[] = [];
+    let installs = 0;
+    let tests = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      order.push(command);
+      // The first reinstall (the second install) fails, as a registry hiccup would.
+      const fail = command === 'npm ci' ? ++installs === 2 : ++tests === 1;
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    await implementItem(deps, item.id);
+    expect(order).toEqual(['npm ci', 'npm ci', 'npm test', 'npm ci', 'npm test']);
+  });
+
   it('a re-check after the user changed a dependency keeps the lockfile update', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });

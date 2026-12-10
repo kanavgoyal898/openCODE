@@ -1,5 +1,5 @@
 import { hasDeceptiveChars } from '../rpc/drafts.js';
-import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -180,6 +180,10 @@ describe('runSetup', () => {
         args[0] === 'ls-files' ? untracked.join('\0') : args[0] === 'diff' ? modified.join('\0') : '',
       ),
       excludeFromCommits: async (_w: string, paths: readonly string[]) => void excluded.push(...paths),
+      includedAgain: [] as string[],
+      includeAgain(_w: string, which: (p: string) => boolean) {
+        this.includedAgain.push(...['package-lock.json', 'vendor/'].filter(which));
+      },
     };
   };
   const setup = (source: 'repo setting' | 'profile') => ({
@@ -199,7 +203,11 @@ describe('runSetup', () => {
     expect(r.exitCode).toBe(0);
     expect(m.excluded).toEqual(['vendor/', 'caf\u00e9/']); // not what was there before
     // Only the file the install rewrote is put back; the user's edit to src.js stays.
-    expect(m.git).toHaveBeenCalledWith(['checkout', '--quiet', '--', ':(literal)package-lock.json'], dir);
+    expect(m.git).toHaveBeenCalledWith(
+      ['checkout', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'],
+      dir,
+      ':(literal)package-lock.json',
+    );
     expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(1);
   });
 
@@ -224,6 +232,44 @@ describe('runSetup', () => {
     expect(readFileSync(join(dir, 'package-lock.json'), 'utf8')).toBe('{"foo":1}');
     expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
     rmSync(join(dir, 'package-lock.json'));
+  });
+
+  it("recreates a removed folder to put the user's edit back, and keeps it safe when it can't", async () => {
+    const m = fakeMirror();
+    m.setModified(['gen/a.ts']);
+    mkdirSync(join(dir, 'gen'));
+    writeFileSync(join(dir, 'gen', 'a.ts'), 'the user edit');
+    const removeFolder = vi.fn(async () => {
+      rmSync(join(dir, 'gen'), { recursive: true });
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(m, dir, setup('repo setting'), { exec: removeFolder, env: {} });
+    expect(readFileSync(join(dir, 'gen', 'a.ts'), 'utf8')).toBe('the user edit');
+    // A folder where the file was: it can't go back, so it is saved and the user told.
+    const folderInstead = vi.fn(async () => {
+      rmSync(join(dir, 'gen', 'a.ts'));
+      mkdirSync(join(dir, 'gen', 'a.ts'));
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const err = await runSetup(m, dir, setup('repo setting'), { exec: folderInstead, env: {} }).catch(
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts\. Your versions are saved in (\S+)\.$/);
+    const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
+    expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
+    rmSync(join(dir, 'gen'), { recursive: true });
+  });
+
+  it('after a dependency change, a lockfile the install created is part of the change', async () => {
+    const m = fakeMirror();
+    m.setModified([]);
+    const exec = vi.fn(async () => {
+      m.setUntracked(['notes.txt', 'package-lock.json', 'vendor/']);
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, undefined, true);
+    expect(m.excluded).toEqual(['vendor/']);
+    expect(m.includedAgain).toEqual(['package-lock.json']); // excluded by an earlier install: not now
   });
 
   it('never reads or writes through a symlink the install put in place', async () => {

@@ -12,6 +12,9 @@ import { devNull, homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
+/** Separates the copy of the user's global ignore file from setup's lines in an excludes file. */
+const SETUP_MARK = '# openCODE: paths a setup step created';
+
 /**
  * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
  *
@@ -231,10 +234,26 @@ export class RepoMirror {
     if (!safe.length) return;
     mkdirSync(dirname(file), { recursive: true });
     // `core.excludesFile` replaces the user's global ignore file: start from a copy of it.
-    if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n`);
+    if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n${SETUP_MARK}\n`);
     // Anchored, with gitignore's special characters escaped: each line matches that path only.
     const lines = safe.map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
     appendFileSync(file, `${lines.join('\n')}\n`);
+  }
+
+  /** Stop excluding the paths a setup step excluded that `which` picks (its own lines only). */
+  includeAgain(worktree: string, which: (path: string) => boolean): void {
+    const file = this.excludesFile(worktree);
+    if (!existsSync(file)) return;
+    const text = readFileSync(file, 'utf8');
+    const at = text.indexOf(`${SETUP_MARK}\n`);
+    if (at < 0) return;
+    const head = text.slice(0, at + SETUP_MARK.length + 1);
+    // Each line is an anchored, escaped path: compare the path itself.
+    const kept = text
+      .slice(head.length)
+      .split('\n')
+      .filter((l) => l && !which(l.slice(1).replace(/\\(.)/g, '$1')));
+    writeFileSync(file, `${head}${kept.map((l) => `${l}\n`).join('')}`);
   }
 
   /** The user's global ignore file's content (git's default location when none is set). */

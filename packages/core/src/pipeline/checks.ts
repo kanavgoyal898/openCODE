@@ -4,12 +4,15 @@ import {
   constants,
   fstatSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
@@ -148,7 +151,7 @@ const DEPENDENCY_FILES = new Set([
 ]);
 
 /** Whether a path is a dependency manifest or lockfile. */
-const isDependencyFile = (p: string) =>
+export const isDependencyFile = (p: string) =>
   DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p);
 
 /** Whether the worktree's dependency files differ from `base` (committed or not). */
@@ -166,9 +169,11 @@ export async function dependenciesChanged(
 
 /** What `runSetup` needs from the mirror. */
 export interface SetupMirror {
-  git(args: readonly string[], cwd?: string): Promise<string>;
+  git(args: readonly string[], cwd?: string, input?: string): Promise<string>;
   /** Keep these untracked paths out of everything openCODE commits in the worktree. */
   excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void>;
+  /** Stop excluding the paths an earlier setup excluded that `which` picks. */
+  includeAgain(worktree: string, which: (path: string) => boolean): void;
 }
 
 /**
@@ -213,16 +218,32 @@ export async function runSetup(
   {
     const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
     if (rewritten.length) {
-      await mirror.git(['checkout', '--quiet', '--', ...rewritten.map((p) => `:(literal)${p}`)], worktree);
+      // On stdin, NUL-separated: an install can rewrite more files than fit on a command line.
+      await mirror.git(
+        ['checkout', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'],
+        worktree,
+        rewritten.map((p) => `:(literal)${p}`).join('\0'),
+      );
     }
+    const lost: string[] = [];
     for (const [p, content] of edited) {
       if (keep(p)) continue;
-      if (!readInside(worktree, p)?.equals(content)) writeInside(worktree, p, content);
+      if (!readInside(worktree, p)?.equals(content) && !writeInside(worktree, p, content)) lost.push(p);
+    }
+    if (lost.length) {
+      // Never lose the user's work silently: keep it where they can find it, and say so.
+      const saved = mkdtempSync(join(tmpdir(), 'opencode-edits-'));
+      for (const p of lost) writeFileSync(join(saved, encodeURIComponent(p)), edited.get(p)!);
+      throw (fail ?? ((m: string) => new Error(m)))(
+        `The setup step replaced files you had edited, and openCODE couldn't put them back: ${lost.map((p) => showDeceptiveChars(p)).join(', ')}. Your versions are saved in ${saved}.`,
+      );
     }
   }
+  // After a dependency change, a lockfile the install made is part of the change, even a new one.
+  if (keepTracked) mirror.includeAgain(worktree, isDependencyFile);
   await mirror.excludeFromCommits(
     worktree,
-    (await untracked()).filter((p) => !untrackedBefore.has(p)),
+    (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
   );
   if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
   return r!;
@@ -253,19 +274,37 @@ function readInside(worktree: string, p: string): Buffer | null {
   }
 }
 
-/** Write a regular file inside the worktree; a symlink in its place is removed, never followed. */
-function writeInside(worktree: string, p: string, content: Buffer): void {
-  if (!folderInside(worktree, p)) return;
-  const path = join(worktree, p);
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(path);
-  const fd = openSync(
-    path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
-  );
+/**
+ * Write a regular file inside the worktree, creating missing folders; a symlink in its place is
+ * removed, never followed. False when it can't (a folder is a symlink or a file, or the path is a
+ * folder now).
+ */
+function writeInside(worktree: string, p: string, content: Buffer): boolean {
   try {
-    writeFileSync(fd, content);
-  } finally {
-    closeSync(fd);
+    let dir = worktree;
+    for (const part of p.split('/').slice(0, -1)) {
+      dir = join(dir, part);
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (!st) mkdirSync(dir);
+      else if (!st.isDirectory()) return false; // a symlink or a file where a folder was
+    }
+    if (!folderInside(worktree, p)) return false;
+    const path = join(worktree, p);
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) unlinkSync(path);
+    else if (st && !st.isFile()) return false;
+    const fd = openSync(
+      path,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+    );
+    try {
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 

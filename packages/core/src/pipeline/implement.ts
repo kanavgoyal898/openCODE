@@ -370,17 +370,19 @@ export async function implementItem(
     };
     let commitSha = await headSha();
     let installedAt = baseSha; // the commit whose dependency files the last install saw
+    let reinstall = false; // a discarded fix round may have left its own dependencies installed
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
     const check = async () => {
       if (!commitSha) return [];
       // Claude changed what the install reads (a new dependency) since the last install: again.
-      if (setupCommand && (await dependenciesChanged(mirror, worktree, installedAt))) {
+      if (setupCommand && (reinstall || (await dependenciesChanged(mirror, worktree, installedAt)))) {
         // The lockfile update it makes belongs to the change: kept, and folded into the commit.
         setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, true);
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
-        installedAt = commitSha ?? baseSha;
+        // A failed install is tried again next time, rather than counted as done.
+        if (checkPassed(setup)) [installedAt, reinstall] = [commitSha ?? baseSha, false];
       }
       return runChecks(worktree, checkCommands, { exec, env });
     };
@@ -423,6 +425,7 @@ export async function implementItem(
       const restore = async () => {
         await mirror.git(['reset', '--quiet', '--hard', previous], worktree);
         await mirror.git(['clean', '--quiet', '-ffd'], worktree);
+        reinstall = true;
       };
       let fix: ClaudeRunResult<ImplementOutput>;
       try {

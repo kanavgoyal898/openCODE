@@ -20,4 +20,5 @@ Reproductions and implementations start in a fresh worktree with no dependencies
 - Runs start with dependencies, so reproductions fail for the right reason and fewer Claude turns go to installing.
 - Existing repos whose profile has an install command get a setup step after upgrading. A failure there is only a warning.
 - Limit: an edit Claude makes inside a path the install created, and the repo doesn't ignore (generated code, a vendored tree), is not committed. An earlier attempt to detect such edits by modification time also committed build caches and bytecode and was dropped. The fix is for the repo to ignore those paths, or for the user to commit by hand.
-- A repo without a lockfile gets none from the install in the change; a new lockfile is an untracked path like any other.
+- A repo without a lockfile gets none from the first install. After Claude changes a dependency, the reinstall's lockfile is part of the change, even a new one.
+- If the install replaces a file the user had edited and openCODE can't put it back (a folder is there now), the run stops and says where the user's version was saved.

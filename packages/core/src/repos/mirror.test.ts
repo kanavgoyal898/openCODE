@@ -176,6 +176,18 @@ describe('RepoMirror', () => {
     expect(await mirror.git(['status', '--porcelain'], wt)).toContain('odd[1].txt');
   });
 
+  it('includes a path again on request, leaving the rest excluded', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-10', 'main');
+    writeFileSync(join(wt, 'package-lock.json'), '{}');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'x'), 'x');
+    await mirror.excludeFromCommits(wt, ['package-lock.json', 'vendor/']);
+    expect(await mirror.git(['status', '--porcelain'], wt)).toBe('');
+    mirror.includeAgain(wt, (p) => p === 'package-lock.json');
+    expect((await mirror.git(['status', '--porcelain'], wt)).trim()).toBe('?? package-lock.json');
+  });
+
   it("commits on top of the base: a run's own commit of excluded paths is undone", async () => {
     await mirror.sync();
     const wt = await mirror.worktree('impl-issue-9', 'main');
