@@ -66,6 +66,7 @@ const KEY = {
   enter: '\r',
   esc: '\x1b',
   tab: '\t',
+  backspace: '\x7f',
   pageDown: '\x1b[6~',
 };
 
@@ -123,7 +124,11 @@ function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promi
       await new Promise((r) => setTimeout(r, 25));
     }
   };
-  return { app, screen, waitFor, press, openUrl, stdout };
+  /** Every key at once, with no time to render in between: a paste, or a slow machine. */
+  const burst = (...keys: string[]) => {
+    for (const k of keys) stdin.press(k);
+  };
+  return { app, screen, waitFor, press, burst, openUrl, stdout };
 }
 
 /** Watch the fixture repo and wait for its first poll (2 issues and 1 PR land in the backlog). */
@@ -415,8 +420,11 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('I');
     s = await ui.waitFor('Title: Missing test for parse()');
     expect(s).toContain('Proposed issue 1 of 1');
-    await ui.press('x');
+    // Safety: a "y" typed with the "x" never answers the discard dialog that "x" opens.
+    ui.burst('x', 'y');
     await ui.waitFor(/Discard draft #\d+ for octo\/repo#1\?/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).toMatch(/Discard draft #\d+ for octo\/repo#1\?/); // still asking
     await ui.press('y');
     await ui.waitFor(/Discarded draft #\d+/);
     expect(posted).toHaveLength(1);
@@ -682,6 +690,38 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     // The repo list takes the items' place while it has the focus.
     await ui.press(KEY.left);
     await ui.waitFor(/Repos[\s\S]*p {2}plan this item/);
+    ui.app.unmount();
+  });
+
+  it('handles keys typed faster than the screen redraws against what they were typed into', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    // Regression: the first letters went to the list (here "l" would do nothing and "a" would
+    // ask to post), because the prompt wasn't on screen yet.
+    // Each letter also builds on the one before (backspace included), not on a stale value.
+    ui.burst('/', ...'label:bugs', KEY.backspace, KEY.enter);
+    await ui.waitFor(/filter: label:bug[\s\S]*Crash on/);
+    await ui.press(KEY.esc);
+
+    // Safety: a "y" typed ahead never answers a confirmation that wasn't on screen yet.
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    posted.length = 0;
+    ui.burst('a', 'y');
+    await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(posted).toHaveLength(0);
+    // Nor do keys typed ahead inside it: scrolling and "y" in one burst approve nothing.
+    ui.burst(' ', ' ', 'y');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(posted).toHaveLength(0);
+    expect(ui.screen()).toContain('Post this comment publicly'); // still asking
+    await ui.press('y');
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
     ui.app.unmount();
   });
 

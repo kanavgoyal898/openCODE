@@ -7,7 +7,7 @@ import {
   showDeceptiveChars,
 } from '@opencode/core/rpc';
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
 import { issueEditText, parseIssueEdit } from '../issue-draft.js';
 import { limitLines, limitsCompact, revertMessage, spendOf, usd, type WireClaudeLimits } from '../format.js';
@@ -59,7 +59,15 @@ import {
 import { fitHints, footerHints, HELP_ROWS } from './keys.js';
 import { paneLayout, repoBadges } from './layout.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
-import { initialState, reducer, type Confirm, type MemoryMode, type Pane, type PromptKind } from './state.js';
+import {
+  initialState,
+  reducer,
+  type Action,
+  type Confirm,
+  type MemoryMode,
+  type Pane,
+  type PromptKind,
+} from './state.js';
 
 export interface DashboardProps {
   connect: () => Promise<Conn>;
@@ -104,7 +112,26 @@ const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
 export function Dashboard(props: DashboardProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns, rows: termRows } = useWindowSize();
-  const [ui, dispatch] = useReducer(reducer, initialState);
+  const [ui, setUi] = useState(initialState);
+  /**
+   * The state after every action sent so far. `ui` catches up on the next render; until it does,
+   * keys wait in `typeAhead` (see `useInput` below), so none is handled against a stale screen.
+   */
+  const latest = useRef(ui);
+  const typeAhead = useRef<[string, Key][]>([]);
+  const dispatch = useCallback((a: Action) => {
+    const next = reducer(latest.current, a);
+    if (next === latest.current) return;
+    // A confirmation is answered only with keys pressed once it is on screen: anything typed
+    // ahead (a "y" right after "a", a paste) is dropped, never replayed into the dialog.
+    // That holds for a confirmation opened from another one (x on "File this issue?" asks to discard).
+    if (next.mode.type === 'confirm' && next.mode !== latest.current.mode) typeAhead.current = [];
+    latest.current = next;
+    setUi(next);
+  }, []);
+  /** False from handling a key until the render after it: keys can change more than `ui`. */
+  const rendered = useRef(true);
+  const [, forceRender] = useState(0);
   const [conn, setConn] = useState<Conn | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
   const [connError, setConnError] = useState<string | null>(null);
@@ -1387,7 +1414,39 @@ export function Dashboard(props: DashboardProps) {
     }
   };
 
+  // A key that arrives before the screen shows the last action (typing or pasting fast, or a
+  // slow machine) waits and is handled after the next render, against what is on screen.
+  // One key per render, so each sees the screen the one before it produced.
+  const handleKey = (input: string, key: Key) => {
+    rendered.current = false;
+    onKey(input, key);
+    forceRender((n) => n + 1);
+  };
   useInput((input, key) => {
+    const behind = !rendered.current || ui !== latest.current || typeAhead.current.length > 0;
+    // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
+    // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
+    // dropped (at worst one scroll step), never replayed.
+    if (latest.current.mode.type === 'confirm') {
+      if (!behind) handleKey(input, key);
+      return;
+    }
+    if (behind) {
+      typeAhead.current.push([input, key]);
+      return;
+    }
+    handleKey(input, key);
+  });
+  useEffect(() => {
+    rendered.current = true;
+    if (ui.mode.type === 'confirm') typeAhead.current = [];
+    if (typeAhead.current.length && ui === latest.current) {
+      const [input, key] = typeAhead.current.shift()!;
+      handleKey(input, key);
+    }
+  });
+
+  function onKey(input: string, key: Key) {
     const m = ui.mode;
     if (m.type === 'prompt') {
       if (key.escape) return dispatch({ type: 'mode', mode: m.note ? m.note.back : { type: 'normal' } });
@@ -1439,7 +1498,7 @@ export function Dashboard(props: DashboardProps) {
       return;
     }
     onNormalKey(input, key);
-  });
+  }
 
   // ------------------------------------------------------------ render
 
