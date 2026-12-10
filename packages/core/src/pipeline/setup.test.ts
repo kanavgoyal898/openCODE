@@ -300,7 +300,54 @@ describe('runSetup', () => {
     ).catch((e: unknown) => e as Error);
     const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
     expect(copies.startsWith(dirs.saveDir)).toBe(true);
-    expect(readFileSync(join(copies, 'index.txt'), 'utf8')).toBe('0\tREADME.md\n');
+    expect(readFileSync(`${copies}.txt`, 'utf8')).toBe('0\tREADME.md\n');
+    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
+  });
+
+  it('never writes its list of copies through a link planted in the snapshot', async () => {
+    const outside = join(mkdtempSync(join(base, 'outside-')), 'target');
+    writeFileSync(outside, 'safe');
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const dead: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') {
+        for (const d of readdirSync(dirs.stageDir).filter((n) => n.startsWith('snap-'))) {
+          symlinkSync(outside, join(dirs.stageDir, d, 'index.txt'));
+        }
+        writeFileSync(join(wt, 'README.md'), 'install output');
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      if (command.includes(' restore ')) return { exitCode: null, timedOut: true, output: '' };
+      return hostExecutor(command, o);
+    };
+    await runSetup(mirror, wt, setup(), { exec: dead, env: process.env, ...dirs }, undefined);
+    expect(readFileSync(outside, 'utf8')).toBe('safe');
+  });
+
+  it('reports every path when the save folder was made by someone else first', async () => {
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    const racing: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') {
+        rmSync(join(wt, 'gen', 'a.ts'));
+        mkdirSync(join(wt, 'gen', 'a.ts'));
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      if (command.includes(' restore ')) {
+        // The manifest is readable to what the setup left running: it makes the folder first.
+        const manifest = /'([^']*restore\.json)'$/.exec(command)![1]!;
+        mkdirSync((JSON.parse(readFileSync(manifest, 'utf8')) as { saveTo: string }).saveTo);
+      }
+      return hostExecutor(command, o);
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: racing, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts\./);
+    expect(err?.message).not.toMatch(/Your versions are saved/); // not the planted folder
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
     expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
   });
 

@@ -230,6 +230,7 @@ const RESTORE_RESULT = z.object({
   untrustedCount: z.number().int(),
   unrestored: z.array(z.string()),
   unrestoredCount: z.number().int(),
+  saved: z.boolean().optional(),
 });
 const RESTORE_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -381,13 +382,36 @@ export async function runSetup(
     ];
     if (entries.length) {
       const saveTo = join(opts.stageDir, `edits-${randomUUID()}`);
+      const keepCopies = (snap: string) => {
+        const moved = keepSaved(snap, opts);
+        if (!moved || !('to' in moved)) return '';
+        // The list goes beside the folder, not in it: the folder came from the stage and may hold
+        // a planted link. Created new, never through a link; a failure only leaves it out.
+        const list = `${moved.to}.txt`;
+        const lines = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
+        let fd: number | undefined;
+        try {
+          fd = openSync(
+            list,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+            0o600,
+          );
+          writeFileSync(fd, `${lines.join('\n')}\n`);
+        } catch {
+          return ` Copies of your uncommitted files from before the setup step are in ${moved.to}.`;
+        } finally {
+          if (fd !== undefined) closeSync(fd);
+        }
+        return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them).`;
+      };
       const done = await runScript(
         'restore',
         { entries, snap: snapshot?.snap ?? '', saveTo },
         RESTORE_RESULT,
       );
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
-      const kept = keepSaved(saveTo, opts);
+      // A folder the script says it couldn't make is someone else's: left where it is.
+      const kept = !done || done.saved !== false ? keepSaved(saveTo, opts) : null;
       const saved = kept && 'to' in kept ? kept.to : null;
       const savedNote = saved ? ` Your versions are saved in ${saved}.` : '';
       if (kept && 'error' in kept) {
@@ -397,17 +421,12 @@ export async function runSetup(
       }
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
+      // The restore may not have run, or couldn't save what it lost: keep the snapshot's copies
+      // too, which the stage's removal would otherwise delete.
+      const copiesNote = snapshot && (!done || done.saved === false) ? keepCopies(snapshot.snap) : '';
       if (!done) {
-        // The restore may not have run at all: keep the snapshot's copies too, which the stage's
-        // removal would otherwise delete. index.txt (written out of the sandbox's reach) names them.
-        const snap = snapshot ? keepSaved(snapshot.snap, opts) : null;
-        const copies = snap && 'to' in snap ? snap.to : null;
-        if (copies) {
-          const index = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
-          writeFileSync(join(copies, 'index.txt'), `${index.join('\n')}\n`);
-        }
         problem(
-          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copies ? ` Copies of your uncommitted files from before the setup step are in ${copies} (index.txt lists them).` : ''}`,
+          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copiesNote}`,
         );
       } else {
         if (done.lostCount) {
@@ -415,7 +434,7 @@ export async function runSetup(
             ? ` The setup step changed openCODE's copy of ${done.untrustedCount === done.lostCount ? 'them' : `${done.untrustedCount} of them`}, so ${done.untrustedCount === done.lostCount ? 'they were' : 'those were'} not written back.`
             : '';
           problem(
-            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${savedNote}${changed}`,
+            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${savedNote}${changed}${copiesNote}`,
           );
         }
         if (done.unrestoredCount) {

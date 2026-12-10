@@ -150,10 +150,17 @@ if (op === 'snapshot') {
   }
   // Lost edits are saved in the stage, in a folder openCODE named, so it finds them even if
   // this result is lost; openCODE moves them out of the sandbox's reach.
+  // A folder already there isn't this script's (its name was readable): saved is then false, and
+  // the result still reports every path.
   if (lost.some((e) => !e.untrusted)) {
     const dir = m.saveTo;
-    fs.mkdirSync(dir);
-    for (const e of lost) {
+    try {
+      fs.mkdirSync(dir);
+      result.saved = true;
+    } catch {
+      result.saved = false;
+    }
+    for (const e of result.saved ? lost : []) {
       if (e.untrusted) continue;
       try {
         fs.copyFileSync(path.join(m.snap, String(e.i)), path.join(dir, encodeURIComponent(e.path)));
