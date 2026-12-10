@@ -202,8 +202,6 @@ export function implementationChecks(
   ];
 }
 
-const assertConfirmed = assertChecksConfirmed;
-
 const reproductionCheck = (r: { command: string }): CheckCommand => ({
   kind: 'reproduction',
   command: r.command,
@@ -272,7 +270,7 @@ export async function implementItem(
   const profile = getProfile(db, repo.id);
   const repro = usableReproduction(deps, item);
   const commands = implementationChecks(deps, itemId, 'implement');
-  assertConfirmed(repo, commands, opts.checksHash);
+  assertChecksConfirmed(repo, commands, opts.checksHash);
   // Before any spend: a machine that can't sandbox is refused, with the fix (ADR 0014).
   const sandboxed = await assertSandboxReady(deps);
 
@@ -376,7 +374,11 @@ export async function implementItem(
       if (!commitSha) return [];
       // Claude changed what the install reads (a new dependency): install again first.
       if (setupCommand && (await dependenciesChanged(mirror, worktree, baseSha))) {
-        setup = await runSetup(mirror, worktree, setupCommand, { exec, env });
+        // The lockfile update it makes belongs to the change: kept, and folded into the commit.
+        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, true);
+        const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
+        await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
+        commitSha = await headSha();
       }
       return runChecks(worktree, checkCommands, { exec, env });
     };
@@ -717,7 +719,7 @@ export async function recheckImplementation(
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
   const commands = implementationChecks(deps, itemId, 'check');
-  assertConfirmed(repo, commands, opts.checksHash);
+  assertChecksConfirmed(repo, commands, opts.checksHash);
   if (!commands.some((c) => c.kind !== 'setup')) {
     throw new ImplementError(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
@@ -741,7 +743,7 @@ export async function recheckImplementation(
           { exec: sandbox.exec, env },
           (m) => new ImplementError(m),
         )
-      : cur.record.setup;
+      : null; // setup is off now: an old result would describe something that no longer runs
     const checks = await runChecks(
       cur.record.worktree,
       commands.filter((c) => c.kind !== 'setup'),

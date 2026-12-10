@@ -265,6 +265,19 @@ describe('implementItem', () => {
     expect(ran).toEqual(['npm ci']); // the checks never ran
   });
 
+  it('re-checks forget an old setup result once setup is turned off', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    await implementItem(deps, item.id);
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: '', test: 'npm test' } } });
+    await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(currentImplementation(deps, item.id)?.record.setup).toBeNull();
+  });
+
   it('re-checks run the checks anyway after a failed profile setup, and return it first', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
@@ -305,13 +318,21 @@ describe('implementItem', () => {
       writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
       writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
     };
+    writeFileSync(join(src, 'package-lock.json'), '{}\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'lockfile');
     const order: string[] = [];
-    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
       order.push(command);
+      // Each install rewrites the lockfile; only the one after the dependency change counts.
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'package-lock.json'), `{"n":${order.length}}\n`);
       return { exitCode: 0, timedOut: false, output: '' };
     });
-    await implementItem(deps, item.id);
+    const r = await implementItem(deps, item.id);
     expect(order).toEqual(['npm ci', 'npm ci', 'npm test']);
+    const committed = (f: string) => git(r.output.worktree, 'show', `${r.output.commitSha}:${f}`);
+    expect(committed('package-lock.json')).toBe('{"n":2}'); // the reinstall's update, in the commit
+    expect(committed('package.json')).toContain('left-pad');
   });
 
   it('goes on without a failed setup taken from the profile, and records it', async () => {

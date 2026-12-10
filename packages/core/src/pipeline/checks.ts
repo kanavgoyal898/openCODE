@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
@@ -141,8 +143,8 @@ export async function dependenciesChanged(
   base: string,
 ): Promise<boolean> {
   const changed = [
-    ...(await mirror.git(['diff', '--name-only', base], worktree)).split('\n'),
-    ...(await mirror.git(['ls-files', '--others', '--exclude-standard'], worktree)).split('\n'),
+    ...(await mirror.git(['diff', '--name-only', '-z', base], worktree)).split('\0'),
+    ...(await mirror.git(['ls-files', '--others', '--exclude-standard', '-z'], worktree)).split('\0'),
   ];
   return changed.some(
     (p) => DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p),
@@ -173,6 +175,11 @@ export async function runSetup(
   opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv },
   /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
   fail?: (message: string) => Error,
+  /**
+   * Keep what the install changes in tracked files: a reinstall after the change added a
+   * dependency, whose lockfile update belongs to the change.
+   */
+  keepTracked = false,
 ): Promise<CheckResult> {
   // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
   const list = async (args: string[]) =>
@@ -180,12 +187,31 @@ export async function runSetup(
   const untracked = () => list(['ls-files', '--others', '--exclude-standard', '--directory']);
   const modified = () => list(['diff', '--name-only']);
   const [untrackedBefore, modifiedBefore] = [new Set(await untracked()), new Set(await modified())];
+  // Edits already there (the user's, before a re-check) are put back as they were, not as HEAD has them.
+  const edited = new Map<string, Buffer>();
+  for (const p of modifiedBefore) {
+    try {
+      edited.set(p, readFileSync(join(worktree, p)));
+    } catch {
+      // deleted: nothing to keep
+    }
+  }
   const [r] = await runChecks(worktree, [setup], opts);
-  // Only what the install changed is put back: edits already there (the user's, before a
-  // re-check) stay as they are.
-  const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p));
-  if (rewritten.length) {
-    await mirror.git(['checkout', '--quiet', '--', ...rewritten.map((p) => `:(literal)${p}`)], worktree);
+  if (!keepTracked) {
+    const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p));
+    if (rewritten.length) {
+      await mirror.git(['checkout', '--quiet', '--', ...rewritten.map((p) => `:(literal)${p}`)], worktree);
+    }
+    for (const [p, content] of edited) {
+      const now = (() => {
+        try {
+          return readFileSync(join(worktree, p));
+        } catch {
+          return null;
+        }
+      })();
+      if (!now?.equals(content)) writeFileSync(join(worktree, p), content);
+    }
   }
   await mirror.excludeFromCommits(
     worktree,

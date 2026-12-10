@@ -1,5 +1,5 @@
 import { hasDeceptiveChars } from '../rpc/drafts.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -201,6 +201,21 @@ describe('runSetup', () => {
     // Only the file the install rewrote is put back; the user's edit to src.js stays.
     expect(m.git).toHaveBeenCalledWith(['checkout', '--quiet', '--', ':(literal)package-lock.json'], dir);
     expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(1);
+  });
+
+  it("puts the user's own edits back as they were when the install rewrites them", async () => {
+    const m = fakeMirror();
+    writeFileSync(join(dir, 'src.js'), 'the user edit');
+    const exec = vi.fn(async () => {
+      writeFileSync(join(dir, 'src.js'), 'the install rewrote it');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(m, dir, setup('repo setting'), { exec, env: {} });
+    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
+    // A reinstall after a dependency change keeps what the install changed.
+    await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, undefined, true);
+    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the install rewrote it');
+    expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(0);
   });
 
   it("stops the run only for the user's own command, with its output made safe to print", async () => {
