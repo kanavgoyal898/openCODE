@@ -430,6 +430,20 @@ describe('detail pane', () => {
     expect(long).toContain('… 2 more lines, shown in full before anything is posted');
   });
 
+  it('warns about files Claude wrote that no commit has, made safe to show', () => {
+    const impl = { branch: 'opencode/issue-12', worktree: '/w', commitSha: 'abcdef1234', summary: 'Done' };
+    const paths = ['vendor/a.js', 'vendor/b\x1b[2J.js', 'gen/c.ts', 'gen/d.ts'];
+    const line = detailLines({ ...base, impl: { ...impl, uncommittedWrites: paths } }, NOW).find((l) =>
+      l.text.startsWith('not committed'),
+    );
+    expect(line?.tone).toBe('warn');
+    expect(line?.text).toContain('vendor/a.js');
+    expect(line?.text).toContain('and 1 more');
+    expect(line?.text).not.toContain('\x1b');
+    const none = detailLines({ ...base, impl }, NOW).map((l) => l.text);
+    expect(none.some((t) => t.startsWith('not committed'))).toBe(false);
+  });
+
   it("shows the checks openCODE ran, with a failure's last output lines made safe", () => {
     const impl = { branch: 'opencode/issue-12', worktree: '/w', commitSha: 'abcdef1234', summary: 'Done' };
     const check = (kind: string, exitCode: number | null, outputTail = '') => ({

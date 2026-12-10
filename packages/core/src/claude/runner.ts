@@ -121,6 +121,11 @@ export interface ClaudeRunResult<T> {
   attempts: number;
   /** The Claude plan's usage, if the CLI reported it (subscription plans do). */
   limits?: ClaudeLimits;
+  /**
+   * Files Claude's own file tools wrote (Write, Edit, MultiEdit, NotebookEdit), as the tools were
+   * given them (absolute paths). Files written by commands it ran are not seen.
+   */
+  filesWritten?: string[];
 }
 
 export class ClaudeCliError extends Error {
@@ -216,6 +221,7 @@ interface RawRun {
   /** A line openCODE had to read was too large to keep. */
   tooLarge: boolean;
   limits: ClaudeLimits | undefined;
+  filesWritten: string[];
   stderr: string;
   timedOut: boolean;
 }
@@ -226,6 +232,11 @@ export const MAX_KEPT_LINE = 64 * 1024 * 1024;
 /** Transcript messages: the bulk of the stream, never needed, so never buffered. */
 const TRANSCRIPT = /^\s*\{\s*"type"\s*:\s*"(system|assistant|user|stream_event)"/;
 const HEAD = 48;
+/** A file tool's call in an assistant line, up to its path (compact JSON, the CLI's key order). */
+const FILE_TOOL_CALL =
+  /"name":"(?:Write|Edit|MultiEdit|NotebookEdit)","input":\{"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
+/** How much of an assistant line is kept for that scan: enough for a call, never the content. */
+const SCAN_WINDOW = 4096;
 
 /**
  * Reads `--output-format stream-json` incrementally. It keeps the result envelope (whose keys
@@ -236,6 +247,9 @@ export class ClaudeStreamReader {
   resultLine: string | null = null;
   limits: ClaudeLimits | undefined;
   tooLarge = false;
+  /** Paths given to Claude's file-writing tools, found while assistant lines stream past. */
+  readonly filesWritten = new Set<string>();
+  private scan: string | null = null;
   private head = '';
   private decided = false;
   private kept: string[] | null = null;
@@ -263,6 +277,7 @@ export class ClaudeStreamReader {
       if (this.head.length >= HEAD) this.decide();
       return;
     }
+    if (this.scan !== null) this.scanMore(text);
     if (!this.kept) return;
     this.keptSize += text.length;
     if (this.keptSize > MAX_KEPT_LINE) {
@@ -278,12 +293,29 @@ export class ClaudeStreamReader {
     const t = this.head.trimStart();
     this.kept = t.startsWith('{') && !TRANSCRIPT.test(t) ? [this.head] : null;
     this.keptSize = this.head.length;
+    // Assistant lines are scanned for file-writing tool calls as they pass, never kept whole.
+    this.scan = TRANSCRIPT.exec(t)?.[1] === 'assistant' ? '' : null;
+    if (this.scan !== null) this.scanMore(this.head);
+  }
+
+  /** Look for tool calls in the window plus `text`; keep only the window's tail for the next. */
+  private scanMore(text: string) {
+    const window = this.scan + text;
+    for (const m of window.matchAll(FILE_TOOL_CALL)) {
+      try {
+        this.filesWritten.add(JSON.parse(`"${m[1]}"`) as string);
+      } catch {
+        // not a whole JSON string: ignored
+      }
+    }
+    this.scan = window.slice(-SCAN_WINDOW);
   }
 
   private endLine() {
     if (!this.decided && this.head) this.decide();
     const line = this.kept?.join('');
     this.head = '';
+    this.scan = null;
     this.decided = false;
     this.kept = null;
     this.keptSize = 0;
@@ -337,7 +369,15 @@ function spawnClaude(
       clearTimeout(timer);
       reader.end();
       const { resultLine, tooLarge, limits } = reader;
-      resolve({ code, resultLine, tooLarge, limits, stderr, timedOut });
+      resolve({
+        code,
+        resultLine,
+        tooLarge,
+        limits,
+        filesWritten: [...reader.filesWritten],
+        stderr,
+        timedOut,
+      });
     });
     // A child that exits early (auth failure, crash) closes stdin: ignore EPIPE, the exit
     // code / missing envelope is reported instead of crashing the process.
@@ -398,6 +438,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
   let prompt = opts.prompt;
   let sessionId: string | null = null;
   let limits: ClaudeLimits | undefined;
+  const filesWritten = new Set<string>();
 
   for (;;) {
     attempts++;
@@ -412,6 +453,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     });
     const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
     limits = raw.limits ?? limits;
+    for (const f of raw.filesWritten) filesWritten.add(f);
     let res: Envelope;
     try {
       res = parseEnvelope(raw);
@@ -449,6 +491,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       permissionDenials: res.permission_denials.length,
       attempts,
       ...(limits ? { limits } : {}),
+      filesWritten: [...filesWritten],
     };
     if (!opts.schema) return { ...base, data: undefined };
 

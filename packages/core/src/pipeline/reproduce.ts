@@ -30,6 +30,7 @@ import {
   resolveSetupCommand,
   runSetup,
   tail,
+  writesKeptOut,
 } from './checks.js';
 
 /** The reproduction can't run (no plan, a PR, a closed issue, …); the message says what to do. */
@@ -232,6 +233,7 @@ export async function reproduceItem(
       diff,
       memory,
       ...(setupResult ? { setup: setupResult } : {}),
+      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), result.filesWritten ?? []),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -239,7 +241,13 @@ export async function reproduceItem(
       inputHash,
       model,
       output: record,
-      outputMd: renderReproduceMd({ verdict, output, run, setup: setupResult }),
+      outputMd: renderReproduceMd({
+        verdict,
+        output,
+        run,
+        setup: setupResult,
+        uncommittedWrites: record.uncommittedWrites,
+      }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,
       inputTokens: result.usage.inputTokens,

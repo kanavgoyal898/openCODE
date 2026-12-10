@@ -271,6 +271,37 @@ describe('ClaudeStreamReader', () => {
     }
   });
 
+  it("finds the paths Claude's file tools wrote, however the stream is chunked", () => {
+    const call = (name: string, input: object) =>
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 't', name, input }] },
+      });
+    const stream =
+      [
+        call('Read', { file_path: '/wt/read-only.ts' }),
+        call('Write', { file_path: '/wt/vendor/new "quoted".js', content: 'x'.repeat(200_000) }),
+        call('Edit', { file_path: '/wt/src/a.ts', old_string: 'a', new_string: 'b' }),
+        call('NotebookEdit', { notebook_path: '/wt/n.ipynb', new_source: '' }),
+        JSON.stringify({
+          type: 'user',
+          message: { content: '"name":"Write","input":{"file_path":"/not/a/call"' },
+        }),
+        envelope,
+      ].join('\n') + '\n';
+    for (const size of [1, 5, 47, 4096, stream.length]) {
+      const r = new ClaudeStreamReader();
+      for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
+      r.end();
+      expect([...r.filesWritten].sort()).toEqual([
+        '/wt/n.ipynb',
+        '/wt/src/a.ts',
+        '/wt/vendor/new "quoted".js',
+      ]);
+      expect(r.resultLine).toBe(envelope);
+    }
+  });
+
   it('reads a last line with no newline, and says when a line it needs is too large', () => {
     const r = new ClaudeStreamReader();
     r.push(envelope);

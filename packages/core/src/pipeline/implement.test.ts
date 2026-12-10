@@ -402,6 +402,32 @@ describe('implementItem', () => {
     expect(readFileSync(join(r.output.worktree, 'package-lock.json'), 'utf8')).toBe('{"installed":true}\n');
   });
 
+  it('reports files Claude wrote inside a folder the setup step created, which no commit has', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') {
+        mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+        writeFileSync(join(o.cwd, 'vendor', 'lib.js'), 'installed');
+      }
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'vendor', 'patch.js'), 'by Claude');
+      return {
+        ...(await first(o)),
+        filesWritten: [join(o.cwd, 'vendor', 'patch.js'), join(o.cwd, 'src.js')],
+      };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/patch.js']);
+    expect(r.analysis.outputMd).toContain('## Not committed');
+    expect(r.analysis.outputMd).toContain('`vendor/patch.js`');
+    expect(git(r.output.worktree, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor/patch.js');
+  });
+
   it('goes on without a failed setup taken from the profile, and records it', async () => {
     plan();
     // A profile's install command is Claude's reading of the README: it may not work here.

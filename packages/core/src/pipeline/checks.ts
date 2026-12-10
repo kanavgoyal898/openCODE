@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
@@ -156,6 +156,38 @@ export async function dependenciesChanged(
     ...(await mirror.git(['ls-files', '--others', '--exclude-standard', '-z'], worktree)).split('\0'),
   ];
   return changed.some(isDependencyFile);
+}
+
+/**
+ * Of the files Claude's tools wrote (absolute paths), those under a path a setup step excluded
+ * from commits (worktree-relative): they exist in the worktree but no commit or diff has them.
+ */
+export function writesKeptOut(
+  worktree: string,
+  excluded: readonly string[],
+  files: Iterable<string>,
+): string[] {
+  if (!excluded.length) return [];
+  let real = worktree;
+  try {
+    real = realpathSync(worktree);
+  } catch {
+    // gone: the spelling given is all there is
+  }
+  const roots = [...new Set([resolve(worktree), real])];
+  const under = (p: string) =>
+    excluded.some((e) => (e.endsWith('/') ? p.startsWith(e) : p === e || p.startsWith(`${e}/`)));
+  const out = new Set<string>();
+  for (const f of files) {
+    for (const root of roots) {
+      const rel = relative(root, resolve(root, f));
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+      const p = rel.split(sep).join('/');
+      if (under(p)) out.add(p);
+      break;
+    }
+  }
+  return [...out].sort();
 }
 
 /** What `runSetup` needs from the mirror. */

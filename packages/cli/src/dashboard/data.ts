@@ -81,6 +81,8 @@ export interface Implementation {
     timedOut: boolean;
     outputTail: string;
   }[];
+  /** Files Claude wrote under paths the setup step keeps out of commits; absent on older records. */
+  uncommittedWrites?: string[];
   /** The latest setup step (installing dependencies); absent on older records. */
   setup?: {
     kind: string;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CheckResultSchema } from '../pipeline/checks.js';
 import { fence, MemoryUsedSchema, SuggestedNotesSchema } from './analysis-prompts.js';
+import { uncommittedSection } from './implement-prompt.js';
 import { codeSpan } from './profile-prompt.js';
 
 /** Bump when the prompt or schema below changes, so cached reproductions are not reused. */
@@ -118,6 +119,8 @@ export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
   baseSha: z.string(),
   /** The setup step openCODE ran before Claude started (absent when there was none). */
   setup: CheckResultSchema.optional(),
+  /** Files Claude wrote under paths the setup step kept out of the diff (older records have none). */
+  uncommittedWrites: z.array(z.string()).default([]),
   /** openCODE's own run of `command`: the real result, not Claude's account of it. */
   run: z
     .object({
@@ -190,6 +193,7 @@ export function renderReproduceMd(r: {
   run: { exitCode: number | null; timedOut: boolean; outputTail: string; signalSeen?: boolean } | null;
   /** The setup step that ran first, if any. */
   setup?: { command: string; exitCode: number | null; timedOut: boolean } | null;
+  uncommittedWrites?: readonly string[];
 }): string {
   const lines = [`# Reproduction: ${VERDICT_TITLE[r.verdict]}`, '', r.output.observed];
   if (r.verdict === 'unconfirmed') lines.push('', `Not confirmed: ${unconfirmedReason(r.output, r.run)}.`);
@@ -216,6 +220,7 @@ export function renderReproduceMd(r: {
     lines.push('', '## Files');
     for (const f of r.output.testFiles) lines.push(`- ${codeSpan(f.path)}: ${f.what}`);
   }
+  lines.push(...uncommittedSection(r.uncommittedWrites));
   if (r.run?.outputTail.trim()) {
     // The output comes from the repo's code: a fence longer than any backtick run in it can't be closed early.
     const longest = Math.max(0, ...(r.run.outputTail.match(/`+/g) ?? []).map((m) => m.length));

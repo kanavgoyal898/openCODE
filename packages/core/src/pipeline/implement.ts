@@ -46,6 +46,7 @@ import {
   CheckResultSchema,
   resolveCheckCommands,
   dependenciesChanged,
+  writesKeptOut,
   resolveSetupCommand,
   runChecks,
   runSetup,
@@ -77,6 +78,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
    * the dependency files changed or the checks were re-run. Null when there is none.
    */
   setup: CheckResultSchema.nullable().default(null),
+  /** Files Claude wrote under paths the setup step kept out of commits (older records have none). */
+  uncommittedWrites: z.array(z.string()).default([]),
   /** Fix rounds after failing checks: what each cost and how the checks ended up. */
   fixRounds: z
     .array(
@@ -364,6 +367,8 @@ export async function implementItem(
     });
     reservation.release(); // the spend is counted; the checks below can take a while
     let out = result.data as ImplementOutput;
+    // What Claude's file tools wrote, across the run and its fix rounds (for `uncommittedWrites`).
+    const written = new Set(result.filesWritten ?? []);
     let { sessionId } = result;
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
@@ -497,6 +502,7 @@ export async function implementItem(
         output: tokens.output + fix.usage.outputTokens,
       };
       sessionId = fix.sessionId;
+      for (const f of fix.filesWritten ?? []) written.add(f);
       const changed =
         (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim() !== previous ||
         (await mirror.git(['status', '--porcelain'], worktree)).trim() !== '';
@@ -616,6 +622,7 @@ export async function implementItem(
       planMd: plan.outputMd,
       reproduction,
       memory,
+      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), written),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,

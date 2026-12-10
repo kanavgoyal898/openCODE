@@ -113,6 +113,28 @@ const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') 
   saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
 
 describe('reproduceItem setup step', () => {
+  it('reports a test Claude wrote inside a folder the setup step created, which the diff leaves out', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    exec.mockImplementation(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'tests', 'fixtures'), { recursive: true });
+      return command === 'npm ci'
+        ? { exitCode: 0, timedOut: false, output: '' }
+        : { exitCode: 1, timedOut: false, output: 'TypeError: boom\n' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'tests', 'fixtures', 'repro.test.js'), 'run(null)\n');
+      return { ...(await first(o)), filesWritten: [join(o.cwd, 'tests', 'fixtures', 'repro.test.js')] };
+    });
+    const r = await reproduceItem(deps, item.id, {
+      checksHash: checksHash([{ kind: 'setup', command: 'npm ci' }]),
+    });
+    expect(r.record.uncommittedWrites).toEqual(['tests/fixtures/repro.test.js']);
+    expect(r.analysis.outputMd).toContain('## Not committed');
+    expect(r.record.diff).not.toContain('tests/fixtures/repro.test.js');
+  });
+
   it('runs setup before Claude and keeps its result; a failure stops before any spend', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });

@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   isDependencyFile,
+  writesKeptOut,
   resolveSetupCommand,
   hostExecutor,
   OUTPUT_TAIL,
@@ -186,5 +187,25 @@ describe('isDependencyFile', () => {
     for (const p of ['src/index.ts', 'requirements/notes.md', 'my-requirements.txt']) {
       expect(isDependencyFile(p)).toBe(false);
     }
+  });
+});
+
+describe('writesKeptOut', () => {
+  it('lists what Claude wrote under an excluded path, however the worktree is spelled', () => {
+    const excluded = ['vendor/', 'gen/out.ts', 'odd[1]/'];
+    const files = [
+      '/wt/vendor/a.js',
+      '/wt/vendor/a.js',
+      '/wt/src/b.ts',
+      '/wt/gen/out.ts',
+      '/wt/gen/out.tsx',
+      '/elsewhere/vendor/c.js',
+      '/wt/odd[1]/d',
+    ];
+    expect(writesKeptOut('/wt', excluded, files)).toEqual(['gen/out.ts', 'odd[1]/d', 'vendor/a.js']);
+    expect(writesKeptOut('/wt', [], files)).toEqual([]);
+    // macOS spells temp folders two ways: Claude may report either.
+    const real = realpathSync(dir);
+    expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')])).toEqual(['vendor/x']);
   });
 });
