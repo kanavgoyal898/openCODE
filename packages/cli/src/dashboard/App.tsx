@@ -270,7 +270,7 @@ export function Dashboard(props: DashboardProps) {
         ? (ownerRepos(repoRow.owner).find((r) => r.id === lastRepoId.current) ?? ownerRepos(repoRow.owner)[0])
         : undefined;
   if (repoRow?.type === 'repo') lastRepoId.current = repoRow.repo.id;
-  /** Repo keys (space, u, R) in the Repositories pane need the cursor on a repo, not an owner. */
+  /** Repo keys (space, u, R, m) in the Repositories pane need the cursor on a repo, not an owner. */
   const repoUnderCursor = ui.pane !== 'repos' || repoRow?.type === 'repo';
   const repoId = repo?.id;
   const filter = useMemo(() => parseFilter(ui.filter), [ui.filter]);
@@ -788,6 +788,8 @@ export function Dashboard(props: DashboardProps) {
   // ------------------------------------------------------------ memory view
 
   const openMemory = () => {
+    if (!repoUnderCursor)
+      return toast("Select a repository: enter shows or hides this owner's repositories.");
     const r = ui.pane === 'repos' || !selected ? repo : repos.find((x) => x.id === selected.repoId);
     if (!r) return toast('Select a repo first.');
     const item = ui.pane === 'repos' ? undefined : selected;

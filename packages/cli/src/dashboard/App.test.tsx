@@ -703,6 +703,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const repos = await after.call<{ settings: { paused?: boolean } }[]>('repos.list');
     after.close();
     expect(repos.every((r) => !r.settings.paused)).toBe(true);
+    // Nor does the memory view open for a repo the cursor isn't on.
+    await ui.press('m');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(ui.screen()).not.toContain('Memory ·');
     // A refresh (here: another repo changes) keeps the cursor on the owner's row.
     const other = await daemon.control.connect();
     const zed = (await other.call<{ id: number; owner: string }[]>('repos.list')).find(
