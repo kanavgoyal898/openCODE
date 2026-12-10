@@ -20,8 +20,20 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-// Lists in the result are capped: it travels in the command's output, which is cut at its tail.
+// Lists in the result are capped, in entries and in characters: it travels in the command's
+// output, which is cut at its tail (16 KB).
 const MAX_LISTED = 50;
+const MAX_LISTED_CHARS = 4000;
+const listed = (paths) => {
+  const out = [];
+  let chars = 0;
+  for (const p of paths) {
+    if (out.length === MAX_LISTED || chars + p.length > MAX_LISTED_CHARS) break;
+    out.push(p);
+    chars += p.length;
+  }
+  return out;
+};
 const [op, manifestFile] = process.argv.slice(2);
 const m = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
 const safe = (p) =>
@@ -42,6 +54,17 @@ const folders = (rel) => {
     if (!st) fs.mkdirSync(cur);
     else if (!st.isDirectory()) throw new Error('not a folder: ' + cur);
   }
+};
+// Whether every folder above rel is a real folder: never a symlink, which would send a read or
+// a delete somewhere else.
+const realFolders = (rel) => {
+  let cur = '.';
+  for (const part of rel.split('/').slice(0, -1)) {
+    cur += '/' + part;
+    const st = lst(cur);
+    if (!st || !st.isDirectory()) return false;
+  }
+  return true;
 };
 // Put a new file at rel: whatever is there (a file or a link, never a folder) is removed first.
 const place = (rel, write) => {
@@ -78,13 +101,15 @@ if (op === 'snapshot') {
     try {
       if (!safe(e.path)) throw new Error('unsafe path');
       if (e.kind === 'delete') {
+        if (!realFolders(e.path)) continue; // no such file in the worktree
         const st = lst(e.path);
         if (st && !st.isDirectory()) fs.unlinkSync(e.path);
         continue;
       }
       if (e.kind === 'user') {
         const st = lst(e.path);
-        if (st && st.isFile() && sha(e.path) === e.sha) continue; // as the user left it
+        // As the user left it. Behind a link it isn't: place() then refuses, and the copy is saved.
+        if (realFolders(e.path) && st && st.isFile() && sha(e.path) === e.sha) continue;
         const src = path.join(m.snap, String(e.i));
         if (!e.sha || !lst(src) || sha(src) !== e.sha) {
           e.untrusted = true; // the copy was changed or removed since: never written back
@@ -107,22 +132,22 @@ if (op === 'snapshot') {
       else if (e.kind === 'head') unrestored.push(e.path);
     }
   }
-  // Lost edits are saved beside the snapshot; openCODE moves them out of the sandbox's reach.
+  // Lost edits are saved in the stage, in a folder openCODE named, so it finds them even if
+  // this result is lost; openCODE moves them out of the sandbox's reach.
   if (lost.some((e) => !e.untrusted)) {
-    fs.mkdirSync(m.saveRoot, { recursive: true });
-    const dir = fs.mkdtempSync(path.join(m.saveRoot, 'edits-'));
+    const dir = m.saveTo;
+    fs.mkdirSync(dir);
     for (const e of lost) {
       if (e.untrusted) continue;
       try {
         fs.copyFileSync(path.join(m.snap, String(e.i)), path.join(dir, encodeURIComponent(e.path)));
       } catch {}
     }
-    result.saved = dir;
   }
-  result.lost = lost.slice(0, MAX_LISTED).map((e) => e.path);
+  result.lost = listed(lost.map((e) => e.path));
   result.lostCount = lost.length;
   result.untrustedCount = lost.filter((e) => e.untrusted).length;
-  result.unrestored = unrestored.slice(0, MAX_LISTED);
+  result.unrestored = listed(unrestored);
   result.unrestoredCount = unrestored.length;
 }
 process.stdout.write('\n${RESULT_MARK}' + JSON.stringify(result) + '\n');

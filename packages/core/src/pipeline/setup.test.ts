@@ -173,6 +173,73 @@ describe('runSetup', () => {
     expect(lstatSync(join(wt, 'gen')).isSymbolicLink()).toBe(true); // left for the user to see
   });
 
+  it('never deletes or trusts a file through a symlink the install put in place of its folder', async () => {
+    const outside = mkdtempSync(join(base, 'outside-'));
+    writeFileSync(join(outside, 'a.ts'), 'not the worktree');
+    rmSync(join(wt, 'gen', 'a.ts')); // the user deleted it
+    await run(() => {
+      rmSync(join(wt, 'gen'), { recursive: true });
+      symlinkSync(outside, join(wt, 'gen'));
+    }).catch(() => {});
+    expect(readFileSync(join(outside, 'a.ts'), 'utf8')).toBe('not the worktree');
+
+    // The user's edit, and a link to a folder with the same content: not as the user left it.
+    rmSync(join(wt, 'gen'), { recursive: true, force: true });
+    mkdirSync(join(wt, 'gen'));
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    writeFileSync(join(outside, 'a.ts'), 'the user edit');
+    const err = await run(() => {
+      rmSync(join(wt, 'gen'), { recursive: true });
+      symlinkSync(outside, join(wt, 'gen'));
+    }).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts/);
+  });
+
+  it("saves the user's edits even when the restore's result is lost", async () => {
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    const cut: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') {
+        rmSync(join(wt, 'gen', 'a.ts'));
+        mkdirSync(join(wt, 'gen', 'a.ts'));
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      const r = await hostExecutor(command, o);
+      return command.includes(' restore ') ? { ...r, output: 'cut' } : r; // the result line lost
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: cut, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't check .* saved in (\S+)\.$/);
+    const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
+    expect(saved.startsWith(dirs.saveDir)).toBe(true);
+    expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
+  });
+
+  it('keeps its result short enough to read with many long paths', async () => {
+    const src = join(base, 'src');
+    mkdirSync(join(src, 'long'));
+    const names = Array.from({ length: 60 }, (_, i) => `${'x'.repeat(200)}-${i}.txt`);
+    for (const n of names) writeFileSync(join(src, 'long', n), 'v\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'long');
+    await mirror.sync();
+    wt = await mirror.worktree('impl-issue-2', 'main');
+    const r = await run(
+      () => {
+        for (const n of names) {
+          rmSync(join(wt, 'long', n));
+          mkdirSync(join(wt, 'long', n));
+        }
+      },
+      { fail: false },
+    );
+    expect(r.outputTail).toMatch(/couldn't undo it: long\/x+-\d+\.txt.* and \d+ more\./);
+  });
+
   it('after a dependency change, keeps the lockfile update and other rewrites go back', async () => {
     await run(
       () => {

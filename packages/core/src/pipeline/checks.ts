@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
@@ -230,7 +230,6 @@ const RESTORE_RESULT = z.object({
   untrustedCount: z.number().int(),
   unrestored: z.array(z.string()),
   unrestoredCount: z.number().int(),
-  saved: z.string().optional(),
 });
 const RESTORE_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -259,11 +258,11 @@ function snapshotHashes(snapshot: { snap: string; digest: string }, stageDir: st
 }
 
 /**
- * Move a folder of saved edits out of the stage (sandbox-writable) into `saveDir`. Only a real
- * folder directly in the stage is moved: its name comes from the sandboxed script's output.
+ * Move the folder of saved edits out of the stage (sandbox-writable) into `saveDir`. openCODE
+ * chose its name, so it is found even when the script's result was lost (a cut output, a
+ * timeout); the stage is removed after the run. Only a real folder is moved.
  */
 function keepSaved(saved: string, dirs: SetupDirs): string | null {
-  if (dirname(saved) !== resolve(dirs.stageDir) || !basename(saved).startsWith('edits-')) return null;
   if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
   mkdirSync(dirs.saveDir, { recursive: true });
   const to = join(dirs.saveDir, basename(saved));
@@ -381,26 +380,28 @@ export async function runSetup(
       ...deletedBefore.flatMap((p) => (keep(p) ? [] : [{ kind: 'delete', path: p }])),
     ];
     if (entries.length) {
+      const saveTo = join(opts.stageDir, `edits-${randomUUID()}`);
       const done = await runScript(
         'restore',
-        { entries, snap: snapshot?.snap ?? '', saveRoot: opts.stageDir },
+        { entries, snap: snapshot?.snap ?? '', saveTo },
         RESTORE_RESULT,
       );
+      // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
+      const saved = keepSaved(saveTo, opts);
+      const savedNote = saved ? ` Your versions are saved in ${saved}.` : '';
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       if (!done) {
         problem(
-          "The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at `git status` in the worktree before you commit.",
+          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}`,
         );
       } else {
-        // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
-        const saved = done.saved ? keepSaved(done.saved, opts) : null;
         if (done.lostCount) {
           const changed = done.untrustedCount
             ? ` The setup step changed openCODE's copy of ${done.untrustedCount === done.lostCount ? 'them' : `${done.untrustedCount} of them`}, so ${done.untrustedCount === done.lostCount ? 'they were' : 'those were'} not written back.`
             : '';
           problem(
-            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${saved ? ` Your versions are saved in ${saved}.` : ''}${changed}`,
+            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${savedNote}${changed}`,
           );
         }
         if (done.unrestoredCount) {
