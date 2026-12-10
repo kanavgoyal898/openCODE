@@ -258,11 +258,17 @@ export function Dashboard(props: DashboardProps) {
   const repoRow = tree[Math.min(ui.repoIndex, Math.max(0, tree.length - 1))];
   // On an owner's row the items pane keeps the repo the cursor was last on.
   const lastRepoId = useRef<number | undefined>(undefined);
+  const ownerRepos = (owner: string) =>
+    repos
+      .filter((r) => r.owner.toLowerCase() === owner.toLowerCase())
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  // The last repo only if it is one of this owner's; otherwise the owner's first.
   const repo =
     repoRow?.type === 'repo'
       ? repoRow.repo
-      : (repos.find((r) => r.id === lastRepoId.current) ??
-        repos.find((r) => r.owner.toLowerCase() === repoRow?.owner.toLowerCase()));
+      : repoRow
+        ? (ownerRepos(repoRow.owner).find((r) => r.id === lastRepoId.current) ?? ownerRepos(repoRow.owner)[0])
+        : undefined;
   if (repoRow?.type === 'repo') lastRepoId.current = repoRow.repo.id;
   /** Repo keys (space, u, R) in the Repositories pane need the cursor on a repo, not an owner. */
   const repoUnderCursor = ui.pane !== 'repos' || repoRow?.type === 'repo';
@@ -362,17 +368,29 @@ export function Dashboard(props: DashboardProps) {
   }, [selectedId]);
   // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
   // (the next space or R would act on it).
-  const followingRepo = useRef<number | undefined>(undefined);
+  // The cursor's target is the repo or the owner's row it is on, so a refresh or a fold keeps it there.
+  const followingRepo = useRef<{ repoId: number } | { owner: string } | undefined>(undefined);
   useEffect(() => {
-    const id = followingRepo.current;
-    if (id === undefined) return;
-    const r = repos.find((x) => x.id === id);
-    const index = r ? repoRowIndex(tree, r) : -1;
+    const f = followingRepo.current;
+    if (f === undefined) return;
+    let index: number;
+    if ('repoId' in f) {
+      const r = repos.find((x) => x.id === f.repoId);
+      index = r ? repoRowIndex(tree, r) : -1;
+    } else {
+      const o = f.owner.toLowerCase();
+      index = tree.findIndex((t) => t.type === 'owner' && t.owner.toLowerCase() === o);
+      // The owner may be down to one repo, now a row of its own.
+      if (index < 0) index = tree.findIndex((t) => t.type === 'repo' && t.repo.owner.toLowerCase() === o);
+    }
     if (index >= 0) dispatch({ type: 'selectRepo', index, max: tree.length });
   }, [tree]);
+  // Keyed on what the cursor is on (an owner's row or a repo), not on every new repo object.
+  const followKey = repoRow?.type === 'owner' ? `o:${repoRow.owner}` : `r:${repoId}`;
   useEffect(() => {
-    followingRepo.current = repoId;
-  }, [repoId]);
+    followingRepo.current =
+      repoRow?.type === 'owner' ? { owner: repoRow.owner } : repoId === undefined ? undefined : { repoId };
+  }, [followKey]);
 
   useEffect(() => {
     if (selectedId === undefined) return setDetail(null);

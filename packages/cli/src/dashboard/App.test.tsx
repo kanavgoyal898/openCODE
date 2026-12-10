@@ -703,8 +703,24 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const repos = await after.call<{ settings: { paused?: boolean } }[]>('repos.list');
     after.close();
     expect(repos.every((r) => !r.settings.paused)).toBe(true);
+    // A refresh (here: another repo changes) keeps the cursor on the owner's row.
+    const other = await daemon.control.connect();
+    const zed = (await other.call<{ id: number; owner: string }[]>('repos.list')).find(
+      (r) => r.owner === 'zed',
+    )!;
+    await other.call('repos.update', { id: zed.id, patch: { settings: { lazy: true } } });
+    other.close();
+    await new Promise((r) => setTimeout(r, 300));
+    // From another owner's repo onto the folded owner: its own first repo is shown, not the last one.
+    await ui.press(KEY.down);
+    await ui.waitFor(/zed\/tool {2}· {2}polled/);
+    await ui.press(KEY.up);
+    await ui.waitFor(/octo\/api {2}· {2}polled/);
+    // Unfolding keeps the cursor on the owner: enter again folds it.
     await ui.press(KEY.enter);
     await ui.waitFor('▾ octo (2)');
+    await ui.press(KEY.enter);
+    await ui.waitFor('▸ octo (2)');
     ui.app.unmount();
   });
 
