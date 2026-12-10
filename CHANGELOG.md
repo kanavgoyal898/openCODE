@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.1](https://github.com/kanavgoyal898/openCODE/compare/v3.5.0...v3.5.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **cli:** handle keys typed faster than the dashboard redraws ([#83](https://github.com/kanavgoyal898/openCODE/issues/83)) ([147f553](https://github.com/kanavgoyal898/openCODE/commit/147f553eb55ecea15c12a3bad5ba847d53b13902))
+
 ## [3.5.0](https://github.com/kanavgoyal898/openCODE/compare/v3.4.0...v3.5.0) (2026-12-09)
 
 
