@@ -142,7 +142,11 @@ It restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
 
 ### Upgrade
 
-Run the install command again; it always fetches the latest release. Then restart the daemon:
+```bash
+opencode update            # asks before installing; --yes for scripts, --check to only look
+```
+
+`opencode update` asks GitHub for the latest release (one anonymous request, no token sent). If it is newer than yours, it shows the exact `npm install -g …` command and asks before running it, then restarts the daemon if it is running (through launchd or systemd if you installed the login service). If openCODE runs from a git checkout, it tells you to update with git instead. By hand, the same thing is:
 
 ```bash
 npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
@@ -369,6 +373,7 @@ Every command talks to the daemon and starts it if needed. Add `--help` to any c
 | Command                                      | What it does                                             |
 | -------------------------------------------- | -------------------------------------------------------- |
 | `opencode status [--json]`                   | Daemon version, queue, today's spend, Claude plan usage  |
+| `opencode update [--check] [--yes]`          | Install the latest release and restart the daemon        |
 | `opencode daemon start` / `stop` / `restart` | Control the daemon (`stop` lets running analyses finish) |
 | `opencode daemon status`                     | Is it running, and is its version compatible?            |
 | `opencode daemon logs [-n 40]`               | The end of the daemon log                                |

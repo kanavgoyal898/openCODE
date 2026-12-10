@@ -1,8 +1,13 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  compareVersions,
+  fetchLatestVersion,
+  releasePackageUrl,
   memoryUsed,
   planReproductionId,
   ReproduceRecordSchema,
@@ -83,7 +88,29 @@ export interface CliOptions {
   serviceHost?: ServiceHost;
   /** Injected for tests (default: the Ink dashboard, loaded on first use). */
   dashboard?: (control: DaemonControl) => Promise<void>;
+  /** Injected for tests (default: GitHub's latest release and `npm install -g`). */
+  updater?: Updater;
 }
+
+/** How `opencode update` finds and installs a release. */
+export interface Updater {
+  /** The latest released version, e.g. `3.6.0`. */
+  latest(): Promise<string>;
+  /** Install a release package globally. */
+  install(url: string): Promise<void>;
+  /** Running from a git checkout (not an installed package): npm must not install over it. */
+  fromSource: boolean;
+}
+
+const defaultUpdater = (): Updater => ({
+  latest: () => fetchLatestVersion(),
+  install: async (url) => {
+    await execFileAsync('npm', ['install', '-g', url], { maxBuffer: 16 * 1024 * 1024 });
+  },
+  fromSource: !fileURLToPath(import.meta.url)
+    .split(sep)
+    .includes('node_modules'),
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -666,6 +693,35 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     }
     throw new UsageError(`The daemon service did not come up; see ${control.outFile}`);
   };
+  program
+    .command('update')
+    .description('install the latest openCODE release and restart the daemon')
+    .option('--check', 'only say whether a newer version is out')
+    .option('-y, --yes', 'install without asking')
+    .action(async (o: { check?: boolean; yes?: boolean }) => {
+      const u = opts.updater ?? defaultUpdater();
+      const latest = await u.latest();
+      if (compareVersions(latest, opts.version) <= 0)
+        return out(`openCODE ${opts.version} is the latest version.`);
+      out(`openCODE ${latest} is out (you have ${opts.version}).`);
+      if (o.check) return;
+      if (u.fromSource)
+        throw new UsageError(
+          'This openCODE runs from a git checkout; update it with `git pull && npm ci && npm run build`.',
+        );
+      const url = releasePackageUrl(latest);
+      out(`This runs: npm install -g ${url}`);
+      await confirm(`Install openCODE ${latest}?`, o.yes, 'install an update');
+      out('Installing…');
+      await u.install(url);
+      out(`Installed openCODE ${latest}.`);
+      // The running daemon still has the old code: restart it so the dashboard and CLI match.
+      if (!(await control.probe())) return;
+      await control.stop();
+      if (isServiceInstalled(serviceHost()))
+        return out(`Restarted the daemon service (pid ${await startSupervised()}).`);
+      out(`Restarted the daemon (pid ${(await control.start()).pid}).`);
+    });
   daemon
     .command('start')
     .description('start the daemon in the background')
