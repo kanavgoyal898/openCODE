@@ -1713,6 +1713,11 @@ export function Dashboard(props: DashboardProps) {
                   {r.settings.paused ? '‖' : ' '}
                   {repoLabelText(t)}
                 </Text>
+                {/* Without room for the details panel, the counts stay on the row. */}
+                {panelHeight === 0 && c?.unseen ? <Text color="yellow">{` ${c.unseen} new`}</Text> : null}
+                {panelHeight === 0 && c?.suggestedNotes ? (
+                  <Text color="magenta">{` ${c.suggestedNotes} notes`}</Text>
+                ) : null}
               </Text>
             );
           })

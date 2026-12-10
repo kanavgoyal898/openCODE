@@ -764,6 +764,15 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('keeps the counts on the repo row when the terminal is too short for the details panel', async () => {
+    await addRepo();
+    daemon.h.db.update(items).set({ seen: false, status: 'new' }).run(); // new work, not looked at
+    const ui = mount({ columns: 140, rows: 20 });
+    const s = await ui.waitFor(/octo\/repo +\d+ new/);
+    expect(s).not.toContain('stars');
+    ui.app.unmount();
+  });
+
   it('shows the items and the detail side by side on a medium terminal', async () => {
     await addRepo();
     const ui = mount({ columns: 100, rows: 30 });
