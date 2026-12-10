@@ -1786,9 +1786,12 @@ export function Dashboard(props: DashboardProps) {
     const tabs = (
       <Text>
         {KINDS.map((k, n) => (
-          <Text key={k} bold={k === ui.kind} underline={k === ui.kind} dimColor={k !== ui.kind}>
+          // The gap between tabs stays outside the underline, so it marks only the tab's own words.
+          <Text key={k}>
             {n ? '   ' : ''}
-            {KIND_LABEL[k]} {counts?.[k]?.open ?? ''}
+            <Text bold={k === ui.kind} underline={k === ui.kind} dimColor={k !== ui.kind}>
+              {[KIND_LABEL[k], counts?.[k]?.open].filter((x) => x !== undefined).join(' ')}
+            </Text>
           </Text>
         ))}
         {ui.filter ? <Text color="yellow"> filter: {ui.filter}</Text> : null}
