@@ -171,11 +171,15 @@ describe('runSetup', () => {
   const fakeMirror = () => {
     const excluded: string[] = [];
     let untracked = ['notes.txt'];
+    let modified = ['src.js']; // the user's own uncommitted edit
     return {
       excluded,
       setUntracked: (u: string[]) => (untracked = u),
-      git: vi.fn(async (args: readonly string[]) => (args[0] === 'ls-files' ? untracked.join('\n') : '')),
-      excludeFromCommits: (_w: string, paths: readonly string[]) => excluded.push(...paths),
+      setModified: (m: string[]) => (modified = m),
+      git: vi.fn(async (args: readonly string[]) =>
+        args[0] === 'ls-files' ? untracked.join('\0') : args[0] === 'diff' ? modified.join('\0') : '',
+      ),
+      excludeFromCommits: async (_w: string, paths: readonly string[]) => void excluded.push(...paths),
     };
   };
   const setup = (source: 'repo setting' | 'profile') => ({
@@ -187,13 +191,16 @@ describe('runSetup', () => {
   it('keeps what the install created out of commits, and puts tracked files back', async () => {
     const m = fakeMirror();
     const exec = vi.fn(async () => {
-      m.setUntracked(['notes.txt', 'vendor/', 'package-lock.json']);
+      m.setUntracked(['notes.txt', 'vendor/', 'caf\u00e9/']);
+      m.setModified(['src.js', 'package-lock.json']);
       return { exitCode: 0, timedOut: false, output: '' };
     });
     const r = await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, (msg) => new Error(msg));
     expect(r.exitCode).toBe(0);
-    expect(m.excluded).toEqual(['vendor/', 'package-lock.json']); // not what was there before
-    expect(m.git).toHaveBeenCalledWith(['checkout', '--quiet', '--', '.'], dir);
+    expect(m.excluded).toEqual(['vendor/', 'caf\u00e9/']); // not what was there before
+    // Only the file the install rewrote is put back; the user's edit to src.js stays.
+    expect(m.git).toHaveBeenCalledWith(['checkout', '--quiet', '--', ':(literal)package-lock.json'], dir);
+    expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(1);
   });
 
   it("stops the run only for the user's own command, with its output made safe to print", async () => {

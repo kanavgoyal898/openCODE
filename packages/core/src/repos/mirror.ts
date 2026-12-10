@@ -6,8 +6,9 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
-import { devNull } from 'node:os';
+import { devNull, homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
@@ -222,13 +223,29 @@ export class RepoMirror {
    * Keep these untracked paths (relative to the worktree, as git lists them) out of everything
    * openCODE's git sees in it: commits, status and diffs. Used for what a setup step installs.
    */
-  excludeFromCommits(worktree: string, paths: readonly string[]): void {
+  async excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void> {
     if (!paths.length) return;
     const file = this.excludesFile(worktree);
     mkdirSync(dirname(file), { recursive: true });
+    // `core.excludesFile` replaces the user's global ignore file: start from a copy of it.
+    if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n`);
     // Anchored, with gitignore's special characters escaped: each line matches that path only.
     const lines = paths.map((p) => `/${p.replace(/[\\*?[\]!#]/g, (c) => `\\${c}`)}`);
     appendFileSync(file, `${lines.join('\n')}\n`);
+  }
+
+  /** The user's global ignore file's content (git's default location when none is set). */
+  private async globalExcludes(): Promise<string> {
+    const set = await run(this.gitBin, ['config', '--global', '--path', '--get', 'core.excludesFile']).catch(
+      () => '',
+    );
+    const xdg = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
+    const path = set.trim() || join(xdg, 'git', 'ignore');
+    try {
+      return readFileSync(path, 'utf8');
+    } catch {
+      return '';
+    }
   }
 
   /** Run `fn` while holding this mirror's lock. */

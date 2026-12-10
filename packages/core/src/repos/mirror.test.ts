@@ -145,7 +145,22 @@ describe('RepoMirror', () => {
     mkdirSync(join(wt, 'vendor'));
     writeFileSync(join(wt, 'vendor', 'lib.js'), 'x');
     writeFileSync(join(wt, 'odd[1].txt'), 'x');
-    mirror.excludeFromCommits(wt, ['vendor/', 'odd[1].txt']);
+    // The user's global ignore file keeps applying alongside the excludes.
+    const home = mkdtempSync(join(tmpdir(), 'oc-home-'));
+    mkdirSync(join(home, 'git'));
+    writeFileSync(join(home, 'git', 'ignore'), '.idea/\n');
+    mkdirSync(join(wt, '.idea'));
+    writeFileSync(join(wt, '.idea', 'x.xml'), 'x');
+    const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+    process.env.HOME = home;
+    process.env.XDG_CONFIG_HOME = home;
+    try {
+      await mirror.excludeFromCommits(wt, ['vendor/', 'odd[1].txt']);
+    } finally {
+      process.env.HOME = saved.HOME;
+      if (saved.XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved.XDG_CONFIG_HOME;
+    }
     expect(await mirror.git(['status', '--porcelain'], wt)).toBe(''); // what openCODE's own git sees
     writeFileSync(join(wt, 'real.txt'), 'x');
     await mirror.commitAll(wt, 'work');

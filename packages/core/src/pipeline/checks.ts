@@ -153,7 +153,7 @@ export async function dependenciesChanged(
 export interface SetupMirror {
   git(args: readonly string[], cwd?: string): Promise<string>;
   /** Keep these untracked paths out of everything openCODE commits in the worktree. */
-  excludeFromCommits(worktree: string, paths: readonly string[]): void;
+  excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void>;
 }
 
 /**
@@ -174,16 +174,22 @@ export async function runSetup(
   /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
   fail?: (message: string) => Error,
 ): Promise<CheckResult> {
-  const untracked = async () =>
-    (await mirror.git(['ls-files', '--others', '--exclude-standard', '--directory'], worktree))
-      .split('\n')
-      .filter(Boolean);
-  const before = new Set(await untracked());
+  // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
+  const list = async (args: string[]) =>
+    (await mirror.git([...args, '-z'], worktree)).split('\0').filter(Boolean);
+  const untracked = () => list(['ls-files', '--others', '--exclude-standard', '--directory']);
+  const modified = () => list(['diff', '--name-only']);
+  const [untrackedBefore, modifiedBefore] = [new Set(await untracked()), new Set(await modified())];
   const [r] = await runChecks(worktree, [setup], opts);
-  await mirror.git(['checkout', '--quiet', '--', '.'], worktree);
-  mirror.excludeFromCommits(
+  // Only what the install changed is put back: edits already there (the user's, before a
+  // re-check) stay as they are.
+  const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p));
+  if (rewritten.length) {
+    await mirror.git(['checkout', '--quiet', '--', ...rewritten.map((p) => `:(literal)${p}`)], worktree);
+  }
+  await mirror.excludeFromCommits(
     worktree,
-    (await untracked()).filter((p) => !before.has(p)),
+    (await untracked()).filter((p) => !untrackedBefore.has(p)),
   );
   if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
   return r!;
