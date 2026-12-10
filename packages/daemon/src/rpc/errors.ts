@@ -24,7 +24,6 @@ const CODES: Record<string, number> = {
   OpenPrError: RpcErrorCode.Failed,
   WorktreeTamperedError: RpcErrorCode.Failed,
   SandboxUnavailableError: RpcErrorCode.Failed,
-  SetupError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

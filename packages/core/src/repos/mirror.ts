@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -10,7 +11,19 @@ import {
 } from 'node:fs';
 import { devNull, homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { z } from 'zod';
 import { run } from '../util/exec.js';
+
+/** What setup steps left in a worktree (beside its excludes file). */
+const SetupRecordSchema = z.object({
+  /** Untracked paths the installs created, kept out of commits. */
+  paths: z.array(z.string()),
+  /** When the last setup finished (ms since epoch). */
+  stamp: z.number(),
+  /** Files under those paths changed after a setup: committed after all. */
+  included: z.array(z.string()),
+});
+type SetupRecord = z.infer<typeof SetupRecordSchema>;
 
 /**
  * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
@@ -224,19 +237,60 @@ export class RepoMirror {
    * openCODE's git sees in it: commits, status and diffs. Used for what a setup step installs.
    */
   async excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void> {
-    if (!paths.length) return;
     const file = this.excludesFile(worktree);
+    const safe = paths.filter((p) => !/[\r\n]/.test(p));
+    const record = this.setupRecord(worktree);
+    if (!safe.length && !record) return;
+    // When this setup finished: a file under an excluded path that changes later is Claude's (or
+    // the user's) work, not the install's, and is committed after all (see `commitAll`).
     mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      `${file}.json`,
+      JSON.stringify({
+        paths: [...(record?.paths ?? []), ...safe],
+        stamp: Date.now(),
+        included: record?.included ?? [],
+      } satisfies SetupRecord),
+    );
+    if (!safe.length) return;
     // `core.excludesFile` replaces the user's global ignore file: start from a copy of it.
     if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n`);
     // Anchored, with gitignore's special characters escaped: each line matches that path only.
     // A line break can't be written in an ignore file (it would start a new pattern, maybe one
     // matching everything): such paths stay visible rather than hiding what they'd match.
-    const lines = paths
-      .filter((p) => !/[\r\n]/.test(p))
-      .map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
-    if (!lines.length) return;
+    const lines = safe.map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
     appendFileSync(file, `${lines.join('\n')}\n`);
+  }
+
+  private setupRecord(worktree: string): SetupRecord | null {
+    try {
+      return SetupRecordSchema.parse(JSON.parse(readFileSync(`${this.excludesFile(worktree)}.json`, 'utf8')));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Files under the excluded paths changed since the last setup finished, plus those found so
+   * before: they are commits' content, not the install's. Remembered, so a later setup (which
+   * moves the stamp) doesn't drop them from the next commit.
+   */
+  private changedSinceSetup(worktree: string): string[] {
+    const record = this.setupRecord(worktree);
+    if (!record) return [];
+    const found = new Set(record.included);
+    const walk = (rel: string) => {
+      const st = lstatSync(join(worktree, rel), { throwIfNoEntry: false });
+      if (!st) return;
+      if (st.isDirectory()) for (const name of readdirSync(join(worktree, rel))) walk(`${rel}/${name}`);
+      else if (st.mtimeMs > record.stamp) found.add(rel);
+    };
+    for (const p of record.paths) walk(p.replace(/\/+$/, ''));
+    const included = [...found];
+    if (included.length > record.included.length) {
+      writeFileSync(`${this.excludesFile(worktree)}.json`, JSON.stringify({ ...record, included }));
+    }
+    return included.filter((p) => existsSync(join(worktree, p)));
   }
 
   /** The user's global ignore file's content (git's default location when none is set). */
@@ -355,7 +409,9 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
-      rmSync(this.excludesFile(path), { force: true }); // a fresh start: nothing installed yet
+      // A fresh start: nothing installed yet.
+      for (const f of [this.excludesFile(path), `${this.excludesFile(path)}.json`])
+        rmSync(f, { force: true });
       if (existsSync(join(path, '.git'))) await this.dropNestedRepos(path).catch(() => {});
       // A worktree whose .git was tampered with is thrown away and created again, never reused.
       if (existsSync(path) && !this.worktreeIntact(path)) {
@@ -389,11 +445,17 @@ export class RepoMirror {
    * Commit everything in a worktree (local only; never pushed here). Returns the new HEAD sha,
    * or null when there was nothing to commit. Uses the user's git identity, else openCODE's.
    */
-  async commitAll(path: string, message: string): Promise<string | null> {
+  async commitAll(path: string, message: string, opts: { base?: string } = {}): Promise<string | null> {
     return this.locked(async () => {
+      // One commit on top of `base` for everything in the worktree, whatever was staged or
+      // committed in between (a run's own `git commit`), so the excludes decide every path.
+      if (opts.base) await this.git(['reset', '--quiet', '--mixed', opts.base], path);
       const gitlinks = await this.dropNestedRepos(path);
       // A tracked submodule's pointer is never changed here, whatever was put in its folder.
       await this.git(['add', '--all', '--', '.', ...gitlinks.map((p) => `:(exclude,literal)${p}`)], path);
+      const changed = this.changedSinceSetup(path);
+      if (changed.length)
+        await this.git(['add', '--force', '--', ...changed.map((p) => `:(literal)${p}`)], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
       if (!staged.trim()) return null;
       const name = await this.git(['config', 'user.name'], path).catch(() => '');
@@ -460,7 +522,8 @@ export class RepoMirror {
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
     await this.locked(async () => {
-      rmSync(this.excludesFile(path), { force: true });
+      for (const f of [this.excludesFile(path), `${this.excludesFile(path)}.json`])
+        rmSync(f, { force: true });
       if (!existsSync(path)) return;
       // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
       if (!this.worktreeIntact(path)) {

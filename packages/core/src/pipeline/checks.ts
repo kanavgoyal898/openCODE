@@ -195,11 +195,6 @@ export async function runSetup(
   return r!;
 }
 
-/** The setup step failed; the message says how and what to do. */
-export class SetupError extends Error {
-  override name = 'SetupError';
-}
-
 /** Runs one shell command; the seam a sandbox (or a test) replaces. */
 export type CommandExecutor = (
   command: string,

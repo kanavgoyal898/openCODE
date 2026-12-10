@@ -187,7 +187,7 @@ export async function reproduceItem(
 
     // Keep the test as a diff, taken before our own run so build output and caches it may write
     // don't crowd it out. The worktree itself is removed below.
-    await mirror.commitAll(worktree, `Reproduce ${ref}`);
+    await mirror.commitAll(worktree, `Reproduce ${ref}`, { base: baseSha });
     const fullDiff = await mirror.worktreeDiff(worktree, baseSha);
     const diff =
       fullDiff.length > DIFF_LIMIT

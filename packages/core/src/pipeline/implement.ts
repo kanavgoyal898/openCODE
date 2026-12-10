@@ -364,7 +364,7 @@ export async function implementItem(
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
     const commitMessage = (o: ImplementOutput) => `${o.prTitle}\n\n${o.summary}\n\nRefs ${ref}`;
-    await mirror.commitAll(worktree, commitMessage(out));
+    await mirror.commitAll(worktree, commitMessage(out), { base: baseSha });
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
     const headSha = async () => {
       const head = (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim();
@@ -491,8 +491,7 @@ export async function implementItem(
       }
       try {
         // One commit for the whole change, whatever Claude committed itself in between.
-        await mirror.git(['reset', '--quiet', '--soft', baseSha], worktree);
-        await mirror.commitAll(worktree, commitMessage(fix.data as ImplementOutput));
+        await mirror.commitAll(worktree, commitMessage(fix.data as ImplementOutput), { base: baseSha });
         commitSha = await headSha();
       } catch (err) {
         await restore().catch(() => {});

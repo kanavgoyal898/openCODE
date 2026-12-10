@@ -234,7 +234,7 @@ describe('implementItem', () => {
     // Never claimed for the pushed commit: setup ran before the change.
     expect(r.prDraft?.body ?? '').not.toContain('npm ci');
     expect(await implementationDiff(deps, item.id)).not.toContain('rewritten by the install');
-    // Re-checks don't run setup again, and keep its result.
+    // Re-checks install again first, then check.
     order.length = 0;
     const again = await recheckImplementation(deps, item.id, {
       checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
@@ -244,7 +244,7 @@ describe('implementItem', () => {
     expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
   });
 
-  it('re-checks: a failed profile setup is returned as it is, a failed --setup-cmd stops first', async () => {
+  it('re-checks stop before the checks when the --setup-cmd fails', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
     deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
@@ -263,6 +263,38 @@ describe('implementItem', () => {
       });
     await expect(recheck()).rejects.toThrow(/setup step `npm ci` exited 1/);
     expect(ran).toEqual(['npm ci']); // the checks never ran
+  });
+
+  it('re-checks run the checks anyway after a failed profile setup, and return it first', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    saveGeneratedProfile(
+      h.db,
+      {
+        repoId: repo.id,
+        commitSha: 'a'.repeat(40),
+        profileMd: '# p',
+        commands: { install: 'sudo make install', build: null, test: null, lint: null },
+        claudeSessionId: null,
+        model: 'sonnet',
+        costUsd: 0,
+      },
+      { force: true },
+    );
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command) => ({
+      exitCode: command.startsWith('sudo') ? 1 : 0,
+      timedOut: false,
+      output: '',
+    }));
+    await implementItem(deps, item.id);
+    const again = await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(again.checks.map((c) => [c.kind, c.exitCode])).toEqual([
+      ['setup', 1],
+      ['test', 0],
+    ]);
   });
 
   it('installs again before checking when Claude changed a dependency file', async () => {

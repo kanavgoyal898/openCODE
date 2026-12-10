@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -174,6 +174,37 @@ describe('RepoMirror', () => {
     await mirror.worktree('impl-issue-8', 'main');
     writeFileSync(join(wt, 'odd[1].txt'), 'x');
     expect(await mirror.git(['status', '--porcelain'], wt)).toContain('odd[1].txt');
+  });
+
+  it("commits on top of the base: a run's own commit of excluded paths is undone, its later edits kept", async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-9', 'main');
+    const base = git(wt, 'rev-parse', 'HEAD');
+    // What setup installed: older than the setup's stamp.
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'lib.js'), 'installed');
+    writeFileSync(join(wt, 'vendor', 'gen.js'), 'generated');
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(wt, 'vendor', 'lib.js'), past, past);
+    utimesSync(join(wt, 'vendor', 'gen.js'), past, past);
+    await mirror.excludeFromCommits(wt, ['vendor/']);
+    // The run edits a generated file, then commits everything itself (sandbox off).
+    writeFileSync(join(wt, 'vendor', 'gen.js'), 'edited by the run');
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(join(wt, 'vendor', 'gen.js'), future, future);
+    writeFileSync(join(wt, 'src.js'), 'change');
+    git(wt, 'add', '--all', '--force');
+    git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'self');
+    await mirror.commitAll(wt, 'work', { base });
+    const files = git(wt, 'diff', '--name-only', `${base}..HEAD`).split('\n');
+    expect(files.sort()).toEqual(['src.js', 'vendor/gen.js']);
+    // A later setup moves the stamp; the edit stays part of the next commit.
+    await mirror.excludeFromCommits(wt, []);
+    await mirror.commitAll(wt, 'again', { base });
+    expect(git(wt, 'diff', '--name-only', `${base}..HEAD`).split('\n').sort()).toEqual([
+      'src.js',
+      'vendor/gen.js',
+    ]);
   });
 
   it('removes a tampered worktree that git itself would refuse to remove', async () => {
