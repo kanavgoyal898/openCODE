@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { runSetup } from '../pipeline/checks.js';
 import { RepoMirror, WorktreeTamperedError } from './mirror.js';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -137,6 +138,87 @@ describe('RepoMirror', () => {
     expect(tree).toContain('a/b/a-b.txt');
     expect(tree.match(/^160000 commit (\w+)\tvendored$/m)?.[1]).toBe(head); // the pointer didn't move
     expect(tree.split('\n').filter((l) => l.startsWith('160000'))).toHaveLength(1);
+  });
+
+  it('keeps excluded paths out of commits and status, until the worktree starts over', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-8', 'main');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'lib.js'), 'x');
+    writeFileSync(join(wt, 'odd[1].txt'), 'x');
+    // The user's global ignore file keeps applying alongside the excludes.
+    const home = mkdtempSync(join(tmpdir(), 'oc-home-'));
+    mkdirSync(join(home, 'git'));
+    writeFileSync(join(home, 'git', 'ignore'), '.idea/\n');
+    mkdirSync(join(wt, '.idea'));
+    writeFileSync(join(wt, '.idea', 'x.xml'), 'x');
+    const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+    process.env.HOME = home;
+    process.env.XDG_CONFIG_HOME = home;
+    try {
+      await mirror.excludeFromCommits(wt, ['vendor/', 'odd[1].txt']);
+    } finally {
+      process.env.HOME = saved.HOME;
+      if (saved.XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved.XDG_CONFIG_HOME;
+    }
+    expect(await mirror.git(['status', '--porcelain'], wt)).toBe(''); // what openCODE's own git sees
+    // A name with a line break can't be an ignore line: it stays visible, and hides nothing else.
+    writeFileSync(join(wt, 'x\n*'), 'x');
+    writeFileSync(join(wt, 'trailing '), 'x');
+    await mirror.excludeFromCommits(wt, ['x\n*', 'trailing ']);
+    expect(await mirror.git(['status', '--porcelain', '-z'], wt)).toBe('?? x\n*\0');
+    rmSync(join(wt, 'x\n*'));
+    writeFileSync(join(wt, 'real.txt'), 'x');
+    await mirror.commitAll(wt, 'work');
+    expect(git(wt, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor');
+    await mirror.worktree('impl-issue-8', 'main');
+    writeFileSync(join(wt, 'odd[1].txt'), 'x');
+    expect(await mirror.git(['status', '--porcelain'], wt)).toContain('odd[1].txt');
+  });
+
+  it("a setup step keeps the user's new files and deletions as they were", async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-11', 'main');
+    const tracked = git(wt, 'ls-files').split('\n')[0]!;
+    const before = readFileSync(join(wt, tracked));
+    rmSync(join(wt, tracked)); // the user deleted it
+    writeFileSync(join(wt, 'config.local.js'), 'mine'); // and created this
+    const exec = async () => {
+      writeFileSync(join(wt, tracked), before); // the install writes both back
+      writeFileSync(join(wt, 'config.local.js'), 'generated');
+      return { exitCode: 0, timedOut: false, output: '' };
+    };
+    await runSetup(mirror, wt, { kind: 'setup', command: 'x', source: 'repo setting' }, { exec, env: {} });
+    expect(existsSync(join(wt, tracked))).toBe(false);
+    expect(readFileSync(join(wt, 'config.local.js'), 'utf8')).toBe('mine');
+  });
+
+  it('includes a path again on request, leaving the rest excluded', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-10', 'main');
+    writeFileSync(join(wt, 'package-lock.json'), '{}');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'x'), 'x');
+    await mirror.excludeFromCommits(wt, ['package-lock.json', 'vendor/']);
+    expect(await mirror.git(['status', '--porcelain'], wt)).toBe('');
+    mirror.includeAgain(wt, (p) => p === 'package-lock.json');
+    expect((await mirror.git(['status', '--porcelain'], wt)).trim()).toBe('?? package-lock.json');
+  });
+
+  it("commits on top of the base: a run's own commit of excluded paths is undone", async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-9', 'main');
+    const base = git(wt, 'rev-parse', 'HEAD');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'lib.js'), 'installed');
+    await mirror.excludeFromCommits(wt, ['vendor/']);
+    // The run commits everything itself (possible only with the sandbox off).
+    writeFileSync(join(wt, 'src.js'), 'change');
+    git(wt, 'add', '--all', '--force');
+    git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'self');
+    await mirror.commitAll(wt, 'work', { base });
+    expect(git(wt, 'diff', '--name-only', `${base}..HEAD`)).toBe('src.js');
   });
 
   it('removes a tampered worktree that git itself would refuse to remove', async () => {

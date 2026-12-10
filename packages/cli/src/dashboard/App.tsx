@@ -1,5 +1,6 @@
 import {
   checksHash,
+  failedCheckKinds,
   draftBodyHash,
   draftText,
   RpcError,
@@ -10,7 +11,15 @@ import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
 import { issueEditText, parseIssueEdit } from '../issue-draft.js';
-import { limitLines, limitsCompact, revertMessage, spendOf, usd, type WireClaudeLimits } from '../format.js';
+import {
+  limitLines,
+  limitsCompact,
+  revertMessage,
+  sandboxNote,
+  spendOf,
+  usd,
+  type WireClaudeLimits,
+} from '../format.js';
 import {
   loadActive,
   loadDetail,
@@ -785,6 +794,7 @@ export function Dashboard(props: DashboardProps) {
           }>('reproduce.run', {
             itemId: c.itemId,
             force: variant === 'force',
+            checksHash: c.checksHash,
           });
           const verdict = reproductionVerdictText(r.record);
           return verdict
@@ -797,9 +807,13 @@ export function Dashboard(props: DashboardProps) {
             'implement.check',
             { itemId: c.itemId, checksHash: c.checksHash },
           );
-          const failed = checks.filter((k) => k.exitCode !== 0).map((k) => k.kind);
+          const failed = failedCheckKinds(checks);
           if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
-          return `All checks passed (${checks.map((k) => k.kind).join(', ')}).`;
+          const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
+          return `All checks passed (${checks
+            .filter((k) => k.exitCode === 0)
+            .map((k) => k.kind)
+            .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
         });
       case 'openPr':
         return act(`Opening a pull request for ${c.ref}`, async (conn) => {
@@ -1319,6 +1333,7 @@ export function Dashboard(props: DashboardProps) {
           commands: { kind: string; command: string }[];
           fixRounds: number;
         }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
+        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
         dispatch({
           type: 'mode',
           mode: {
@@ -1333,6 +1348,7 @@ export function Dashboard(props: DashboardProps) {
               checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
               fixRounds,
+              sandboxed: config.sandbox.enabled,
             },
           },
         });
@@ -1345,18 +1361,29 @@ export function Dashboard(props: DashboardProps) {
       const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!plan?.outputMd?.trim())
         return toast('Plan this issue first (p): the reproduction follows the plan.');
-      return dispatch({
-        type: 'mode',
-        mode: {
-          type: 'confirm',
-          confirm: {
-            type: 'reproduce',
-            itemId: d.item.id,
-            ref: itemRef(d.item),
-            repo: `${d.repo.owner}/${d.repo.name}`,
-            again: Boolean(reproductionOf(d)),
+      // The dialog shows the setup step that runs first, so fetch it (and pin it) first.
+      return void act('Preparing', async (c) => {
+        const { commands: setup } = await c.call<{ commands: { kind: string; command: string }[] }>(
+          'implement.checks',
+          { itemId: d.item.id, purpose: 'reproduce' },
+        );
+        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
+        dispatch({
+          type: 'mode',
+          mode: {
+            type: 'confirm',
+            confirm: {
+              type: 'reproduce',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              repo: `${d.repo.owner}/${d.repo.name}`,
+              again: Boolean(reproductionOf(d)),
+              setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(setup),
+              sandboxed: config.sandbox.enabled,
+            },
           },
-        },
+        });
       });
     }
     if (input === 'T') {
@@ -1369,7 +1396,7 @@ export function Dashboard(props: DashboardProps) {
           commands: { kind: string; command: string }[];
           fixRounds: number;
         }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
-        if (!checks.length) {
+        if (!checks.some((k) => k.kind !== 'setup')) {
           throw new Error(
             `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
           );
@@ -1384,6 +1411,7 @@ export function Dashboard(props: DashboardProps) {
               ref: itemRef(d.item),
               checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
+              sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
             },
           },
         });
@@ -2049,11 +2077,13 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         title: `${c.restart ? 'Start over: implement' : 'Implement'} the approved plan for ${c.ref}?`,
         lines: [
           `Claude will edit files and run commands (including ${c.repo}'s own build and test scripts) in a separate git worktree on your machine, then commit the result locally on ${c.branch}. Nothing is pushed or posted.`,
+          sandboxNote(c.sandboxed),
           '',
-          ...(c.checks.length
+          ...setupLines(c.checks),
+          ...(c.checks.some((k) => !k.startsWith('setup: '))
             ? [
                 'Afterwards openCODE runs these checks itself:',
-                ...c.checks.map((k) => `  ${k}`),
+                ...c.checks.filter((k) => !k.startsWith('setup: ')).map((k) => `  ${k}`),
                 ...(c.fixRounds
                   ? [
                       `If one fails, Claude gets its output and tries to fix it (up to ${c.fixRounds} round${c.fixRounds === 1 ? '' : 's'}, same cost cap).`,
@@ -2072,7 +2102,9 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         title: `${c.again ? 'Reproduce again' : 'Reproduce'} ${c.ref} before fixing it?`,
         lines: [
           `Claude gets the approved plan (not the issue text), writes the smallest failing test it can, and runs it, in a throwaway worktree on your machine. That runs ${c.repo}'s own code. Nothing is fixed, pushed or posted.`,
+          sandboxNote(c.sandboxed),
           '',
+          ...setupLines(c.setup),
           "openCODE then runs Claude's command again itself: it counts as reproduced only if it fails with the error Claude named.",
           'The worktree is removed afterwards; the test is kept with the result. Capped at budget.perRunUsd.',
           ...(c.again
@@ -2090,9 +2122,11 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
       return {
         title: `Run these checks on the implementation of ${c.ref}?`,
         lines: [
-          ...c.checks.map((k) => `  ${k}`),
+          ...setupLines(c.checks),
+          ...c.checks.filter((k) => !k.startsWith('setup: ')).map((k) => `  ${k}`),
           '',
           'They run in its worktree on your machine, with no GitHub credentials. No Claude, no cost.',
+          sandboxNote(c.sandboxed),
         ],
         keys: 'y  run them      n  cancel',
       };
@@ -2197,4 +2231,16 @@ function ConfirmView(props: {
       )}
     </Box>
   );
+}
+
+/** The setup step in a confirmation: what openCODE runs first, before Claude starts. */
+function setupLines(commands: readonly string[]): string[] {
+  const setup = commands.filter((k) => k.startsWith('setup: '));
+  return setup.length
+    ? [
+        'First openCODE installs the dependencies (if this fails, nothing is spent on Claude):',
+        ...setup.map((k) => `  ${k}`),
+        '',
+      ]
+    : [];
 }

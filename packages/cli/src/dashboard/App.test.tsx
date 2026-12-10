@@ -349,7 +349,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('Plan ready');
     await ui.waitFor('b  reproduce the bug first'); // the detail pane has the plan now
     await ui.press('b');
-    await ui.waitFor('Reproduce octo/repo#1 before fixing it?');
+    const dialog = await ui.waitFor('Reproduce octo/repo#1 before fixing it?');
+    expect(dialog).toContain('Sandboxed: writes only inside the worktree');
+    expect(dialog).not.toContain('installs the dependencies'); // no setup step known here
     await ui.press('n'); // cancelled: nothing runs
     await ui.waitFor('tab issues/PRs');
     expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Reproduce the problem'))).toBe(false);
@@ -484,7 +486,11 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const [repo] = await c.call<{ id: number }[]>('repos.list');
     await c.call('repos.update', {
       id: repo!.id,
-      patch: { settings: { checks: { test: 'test -f README.md', lint: 'echo 2 style problems; exit 2' } } },
+      patch: {
+        settings: {
+          checks: { setup: 'true', test: 'test -f README.md', lint: 'echo 2 style problems; exit 2' },
+        },
+      },
     });
     const ui = mount();
     await ui.waitFor('▸ Backlog (2)');
@@ -497,6 +503,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const dialog = await ui.waitFor('Afterwards openCODE runs these checks itself:');
     expect(dialog).toContain('lint: echo 2 style problems; exit 2');
     expect(dialog).toContain('test: test -f README.md');
+    // Setup runs first, and the dialog says what the run can reach.
+    expect(dialog).toContain('First openCODE installs the dependencies');
+    expect(dialog).toContain('setup: true');
+    expect(dialog).toContain('Sandboxed: writes only inside the worktree');
     await ui.press('y');
     await ui.waitFor('Implemented on opencode/issue-1');
     await ui.waitFor('checks failed');
@@ -513,8 +523,11 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const ask = await ui.waitFor('Run these checks on the implementation of octo/repo#1?');
     expect(ask).toContain('test: test -f README.md');
     expect(ask).not.toContain('lint: echo');
+    // The install that runs first is named as such, and so is the sandbox.
+    expect(ask).toContain('First openCODE installs the dependencies');
+    expect(ask).toMatch(/sandbox/i);
     await ui.press('y');
-    await ui.waitFor('All checks passed (test).');
+    await ui.waitFor('All checks passed (setup, test).');
     // The check results changed, so the review is fresh (they are part of what it saw)…
     await ui.press('w');
     await ui.waitFor('Self-review: ready ($0.05). See the detail pane.');

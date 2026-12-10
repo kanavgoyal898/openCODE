@@ -81,6 +81,14 @@ export interface Implementation {
     timedOut: boolean;
     outputTail: string;
   }[];
+  /** The latest setup step (installing dependencies); absent on older records. */
+  setup?: {
+    kind: string;
+    command: string;
+    exitCode: number | null;
+    timedOut: boolean;
+    outputTail: string;
+  } | null;
   fixRounds?: { round: number; costUsd: number; reason?: 'checks' | 'review' }[];
   fixStopped?: string | null;
   review?: {

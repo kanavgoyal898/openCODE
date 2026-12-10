@@ -25,7 +25,7 @@ import {
   type runClaude,
   hostExecutor,
 } from '@opencode/core';
-import { draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
+import { checksHash, draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapError } from './rpc/errors.js';
 import { RpcServer } from './rpc/server.js';
@@ -964,27 +964,48 @@ describe('handlers', () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();
     const item = listItems(h.db).find((i) => i.number === 1)!;
-    await expect(call('reproduce.run', { itemId: item.id })).rejects.toMatchObject({
+    // What a client does: fetch the setup step it shows, and pin it.
+    const pin = async () =>
+      checksHash(
+        (
+          (await call('implement.checks', { itemId: item.id, purpose: 'reproduce' })) as {
+            commands: { kind: string; command: string }[];
+          }
+        ).commands,
+      );
+    await expect(call('reproduce.run', { itemId: item.id, checksHash: await pin() })).rejects.toMatchObject({
       name: 'ReproduceError',
     });
     await call('analyze.plan', { itemId: item.id });
     events = [];
-    const r = (await call('reproduce.run', { itemId: item.id })) as {
+    const r = (await call('reproduce.run', { itemId: item.id, checksHash: await pin() })) as {
       record: { verdict: string; run: { exitCode: number } };
       cached: boolean;
     };
     expect(r.record).toMatchObject({ verdict: 'confirmed', run: { exitCode: 3 } }); // really ran
     expect(events).toContainEqual(['item.changed', { itemId: item.id, repoId: item.repoId }]);
-    expect(((await call('reproduce.run', { itemId: item.id })) as { cached: boolean }).cached).toBe(true);
-    expect(() => call('reproduce.run', { itemId: item.id, restart: true })).toThrow(); // strict params
+    expect(
+      ((await call('reproduce.run', { itemId: item.id, checksHash: await pin() })) as { cached: boolean })
+        .cached,
+    ).toBe(true);
+    expect(() => call('reproduce.run', { itemId: item.id, checksHash: 'x', restart: true })).toThrow(); // strict params
     // Regression: a forced or deep request at the same time is its own job, not the other's result.
     const reproRuns = () => runner.mock.calls.filter(([o]) => o.schema === ReproduceOutputSchema).length;
     const before = reproRuns();
+    const hash = await pin();
     await Promise.all([
-      call('reproduce.run', { itemId: item.id, force: true }),
-      call('reproduce.run', { itemId: item.id, tier: 'deep', force: true }),
+      call('reproduce.run', { itemId: item.id, checksHash: hash, force: true }),
+      call('reproduce.run', { itemId: item.id, checksHash: hash, tier: 'deep', force: true }),
     ]);
     expect(reproRuns()).toBe(before + 2);
+    // A setup step that changed since the user confirmed it is refused, and a pin is required.
+    await call('repos.update', { id: item.repoId, patch: { settings: { checks: { setup: 'npm ci' } } } });
+    await expect(
+      call('reproduce.run', { itemId: item.id, checksHash: hash, force: true }),
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+    });
+    expect(() => call('reproduce.run', { itemId: item.id })).toThrow();
   });
 
   it('maps errors over real RPC: invalid params, not found', async () => {

@@ -1,7 +1,19 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { devNull } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, homedir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
+
+/** Separates the copy of the user's global ignore file from setup's lines in an excludes file. */
+const SETUP_MARK = '# openCODE: paths a setup step created';
 
 /**
  * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
@@ -109,7 +121,15 @@ export class RepoMirror {
         return Promise.reject(err);
       }
     }
-    const base = cwd ? ['-C', cwd, ...NO_REPO_COMMANDS] : ['--git-dir', this.gitDir];
+    const excludes = cwd ? this.excludesFile(cwd) : null;
+    const base = cwd
+      ? [
+          '-C',
+          cwd,
+          ...NO_REPO_COMMANDS,
+          ...(excludes && existsSync(excludes) ? ['-c', `core.excludesFile=${excludes}`] : []),
+        ]
+      : ['--git-dir', this.gitDir];
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
@@ -195,6 +215,59 @@ export class RepoMirror {
       if (!nested.map(drop).includes(true)) break;
     }
     return gitlinks;
+  }
+
+  /** Per-worktree ignore list, outside the worktree (a sandboxed run can't change it). */
+  private excludesFile(worktree: string): string {
+    return join(this.root, 'excludes', basename(resolve(worktree)));
+  }
+
+  /**
+   * Keep these untracked paths (relative to the worktree, as git lists them) out of everything
+   * openCODE's git sees in it: commits, status and diffs. Used for what a setup step installs.
+   */
+  async excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void> {
+    const file = this.excludesFile(worktree);
+    // A line break can't be written in an ignore file (it would start a new pattern, maybe one
+    // matching everything): such paths stay visible rather than hiding what they'd match.
+    const safe = paths.filter((p) => !/[\r\n]/.test(p));
+    if (!safe.length) return;
+    mkdirSync(dirname(file), { recursive: true });
+    // `core.excludesFile` replaces the user's global ignore file: start from a copy of it.
+    if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n${SETUP_MARK}\n`);
+    // Anchored, with gitignore's special characters escaped: each line matches that path only.
+    const lines = safe.map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
+    appendFileSync(file, `${lines.join('\n')}\n`);
+  }
+
+  /** Stop excluding the paths a setup step excluded that `which` picks (its own lines only). */
+  includeAgain(worktree: string, which: (path: string) => boolean): void {
+    const file = this.excludesFile(worktree);
+    if (!existsSync(file)) return;
+    const text = readFileSync(file, 'utf8');
+    const at = text.indexOf(`${SETUP_MARK}\n`);
+    if (at < 0) return;
+    const head = text.slice(0, at + SETUP_MARK.length + 1);
+    // Each line is an anchored, escaped path: compare the path itself.
+    const kept = text
+      .slice(head.length)
+      .split('\n')
+      .filter((l) => l && !which(l.slice(1).replace(/\\(.)/g, '$1')));
+    writeFileSync(file, `${head}${kept.map((l) => `${l}\n`).join('')}`);
+  }
+
+  /** The user's global ignore file's content (git's default location when none is set). */
+  private async globalExcludes(): Promise<string> {
+    const set = await run(this.gitBin, ['config', '--global', '--path', '--get', 'core.excludesFile']).catch(
+      () => '',
+    );
+    const xdg = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
+    const path = set.trim() || join(xdg, 'git', 'ignore');
+    try {
+      return readFileSync(path, 'utf8');
+    } catch {
+      return '';
+    }
   }
 
   /** Run `fn` while holding this mirror's lock. */
@@ -299,6 +372,8 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
+      // A fresh start: nothing installed yet.
+      rmSync(this.excludesFile(path), { force: true });
       if (existsSync(join(path, '.git'))) await this.dropNestedRepos(path).catch(() => {});
       // A worktree whose .git was tampered with is thrown away and created again, never reused.
       if (existsSync(path) && !this.worktreeIntact(path)) {
@@ -332,8 +407,11 @@ export class RepoMirror {
    * Commit everything in a worktree (local only; never pushed here). Returns the new HEAD sha,
    * or null when there was nothing to commit. Uses the user's git identity, else openCODE's.
    */
-  async commitAll(path: string, message: string): Promise<string | null> {
+  async commitAll(path: string, message: string, opts: { base?: string } = {}): Promise<string | null> {
     return this.locked(async () => {
+      // One commit on top of `base` for everything in the worktree, whatever was staged or
+      // committed in between (a run's own `git commit`), so the excludes decide every path.
+      if (opts.base) await this.git(['reset', '--quiet', '--mixed', opts.base], path);
       const gitlinks = await this.dropNestedRepos(path);
       // A tracked submodule's pointer is never changed here, whatever was put in its folder.
       await this.git(['add', '--all', '--', '.', ...gitlinks.map((p) => `:(exclude,literal)${p}`)], path);
@@ -403,6 +481,7 @@ export class RepoMirror {
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
     await this.locked(async () => {
+      rmSync(this.excludesFile(path), { force: true });
       if (!existsSync(path)) return;
       // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
       if (!this.worktreeIntact(path)) {

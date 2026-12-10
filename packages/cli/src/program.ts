@@ -25,6 +25,7 @@ import {
 } from '@opencode/core';
 import {
   checksHash,
+  failedCheckKinds,
   draftBodyHash,
   draftText,
   PROTOCOL_VERSION,
@@ -57,6 +58,7 @@ import {
   limitLines,
   type WireClaudeLimits,
   type Styles,
+  sandboxNote,
 } from './format.js';
 import type { Io } from './io.js';
 import { issueEditText, parseIssueEdit } from './issue-draft.js';
@@ -944,6 +946,10 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       '--lint-cmd <command>',
       'lint command openCODE runs after implementing ("" = none, "auto" = the profile\'s)',
     )
+    .option(
+      '--setup-cmd <command>',
+      'setup command (installs dependencies) openCODE runs in the sandbox before a reproduction or implementation ("" = none, "auto" = the profile\'s install command)',
+    )
     .action(async (ref: string, o: Record<string, unknown>) => {
       const repo = await repoByRef(ref);
       const settings: Record<string, unknown> = {};
@@ -961,6 +967,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       for (const [kind, v] of [
         ['test', o.testCmd],
         ['lint', o.lintCmd],
+        ['setup', o.setupCmd],
       ] as const) {
         if (typeof v === 'string') checks[kind] = v.trim() === 'auto' ? null : v.trim();
       }
@@ -1302,12 +1309,15 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'implement.checks',
         { itemId: item.id, purpose: 'check' },
       );
-      if (!checks.length) {
+      if (!checks.some((c) => c.kind !== 'setup')) {
         throw new UsageError(
           `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
         );
       }
-      out(listChecks(checks));
+      const setup = checks.filter((c) => c.kind === 'setup');
+      if (setup.length) out(`First openCODE installs the dependencies:\n${listChecks(setup)}`);
+      out(listChecks(checks.filter((c) => c.kind !== 'setup')));
+      out(s.dim(sandboxNote((await rpc<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled)));
       await confirm('Run these commands in the worktree on your machine?', o.yes, 'run the checks');
       running('Running checks');
       const res = await rpc<{ checks: CheckResult[] }>('implement.check', {
@@ -1316,8 +1326,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       });
       showChecks(res.checks);
       // A failed check exits non-zero, so scripts can rely on `opencode check`.
-      const failed = res.checks.filter((c) => c.exitCode !== 0).length;
-      if (failed) throw new UsageError(`${failed} of ${res.checks.length} checks failed.`);
+      const failed = failedCheckKinds(res.checks).length;
+      const total = res.checks.filter((c) => c.kind !== 'setup').length;
+      if (failed) throw new UsageError(`${failed} of ${total} checks failed.`);
     });
   program
     .command('reproduce <item>')
@@ -1342,12 +1353,19 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       if (!analyses.some((a) => (a.stage === 'plan' || a.stage === 'refine') && a.outputMd?.trim())) {
         throw new UsageError(`${label} has no plan yet. Plan it first: \`opencode plan ${ref}\`.`);
       }
+      // The setup step the daemon will run first, pinned below with `checksHash`.
+      const { commands: setup } = await rpc<{ commands: CheckCommand[] }>('implement.checks', {
+        itemId: item.id,
+        purpose: 'reproduce',
+      });
       out(
         s.dim(
           'Claude gets the approved plan (not the issue text), writes a failing test, and runs it. ' +
             'openCODE then runs its command again to check. The worktree is removed afterwards; the test is kept as a diff.',
         ),
       );
+      if (setup.length) out(`First openCODE installs the dependencies:\n${listChecks(setup)}`);
+      out(s.dim(sandboxNote((await rpc<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled)));
       await confirm(
         `Let Claude write files and run commands (including ${r.owner}/${r.name}'s own build and test scripts) ` +
           `in a throwaway worktree on your machine? Nothing is pushed or posted.`,
@@ -1361,7 +1379,12 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         cached: boolean;
         costUsd: number;
         suggestions?: unknown[];
-      }>('reproduce.run', { itemId: item.id, tier: o.deep ? 'deep' : 'plan', force: o.force ?? false });
+      }>('reproduce.run', {
+        itemId: item.id,
+        tier: o.deep ? 'deep' : 'plan',
+        force: o.force ?? false,
+        checksHash: checksHash(setup), // refused if it changes before the run
+      });
       const repro = reproOf(res.record);
       if (!repro) throw new UsageError('The daemon returned a reproduction this version cannot read.');
       out(verdictText(repro));
@@ -1389,14 +1412,18 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'implement.checks',
         { itemId: item.id, purpose: 'implement' },
       );
+      const setup = checks.filter((c) => c.kind === 'setup');
+      const after = checks.filter((c) => c.kind !== 'setup');
+      if (setup.length) out(`First openCODE installs the dependencies:\n${listChecks(setup)}`);
       out(
-        checks.length
-          ? `Afterwards openCODE runs these checks itself:\n${listChecks(checks)}`
+        after.length
+          ? `Afterwards openCODE runs these checks itself:\n${listChecks(after)}`
           : s.dim(
               'No test or lint command is known, so openCODE runs no checks afterwards (see `opencode repo set --help`).',
             ),
       );
-      if (checks.length && fixRounds) {
+      out(s.dim(sandboxNote((await rpc<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled)));
+      if (after.length && fixRounds) {
         out(
           s.dim(
             `If a check fails, Claude gets its output and tries to fix it (up to ${fixRounds} round${fixRounds === 1 ? '' : 's'}, same cap).`,

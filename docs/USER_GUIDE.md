@@ -391,14 +391,15 @@ Every command talks to the daemon and starts it if needed. Add `--help` to any c
 
 `opencode repo set` options:
 
-| Option                                                     | Meaning                                                                               |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `--auto off\|triage\|plan\|default`                        | What runs on new or updated items without you asking (`default` = the global setting) |
-| `--poll <seconds>`                                         | Poll interval for this repo (60 or more)                                              |
-| `--pause` / `--resume`                                     | Stop or resume polling                                                                |
-| `--labels a,b` / `--clear-labels`                          | Only items with one of these labels; remove that filter                               |
-| `--model-triage` / `--model-plan` / `--model-deep <model>` | Models for this repo                                                                  |
-| `--test-cmd "<cmd>"` / `--lint-cmd "<cmd>"`                | Commands openCODE runs after implementing (`""` = none, `auto` = the profile's)       |
+| Option                                                     | Meaning                                                                                                             |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `--auto off\|triage\|plan\|default`                        | What runs on new or updated items without you asking (`default` = the global setting)                               |
+| `--poll <seconds>`                                         | Poll interval for this repo (60 or more)                                                                            |
+| `--pause` / `--resume`                                     | Stop or resume polling                                                                                              |
+| `--labels a,b` / `--clear-labels`                          | Only items with one of these labels; remove that filter                                                             |
+| `--model-triage` / `--model-plan` / `--model-deep <model>` | Models for this repo                                                                                                |
+| `--test-cmd "<cmd>"` / `--lint-cmd "<cmd>"`                | Commands openCODE runs after implementing (`""` = none, `auto` = the profile's)                                     |
+| `--setup-cmd "<cmd>"`                                      | Installs dependencies before a reproduction or implementation (`""` = none, `auto` = the profile's install command) |
 
 ### Finding items
 
@@ -512,12 +513,13 @@ If the draft changed after you reviewed it, nothing is posted. If a post's outco
 
 A plan's root cause is Claude's reading of the code, not a fact. To test it, once the issue has a plan, press **b** (or run `opencode reproduce <item>`). After you confirm:
 
-1. Claude gets **the plan you approved** (never the raw issue text) and writes the smallest failing test it can, in the repo's own test framework, in a throwaway copy of the code. It does not fix anything.
-2. openCODE **runs Claude's command again itself** and records the real result:
+1. **Setup.** If the repo has a setup command (`--setup-cmd`, or the profile's install command, such as `npm ci`), openCODE runs it first in the sandbox, so the test can run. If a command you set fails, the reproduction stops there and nothing is spent on Claude; the message shows the end of its output. If the profile's install command fails (Claude read it from the README, and it may need `sudo` or a global install), the run goes on without it and the result says so.
+2. Claude gets **the plan you approved** (never the raw issue text) and writes the smallest failing test it can, in the repo's own test framework, in a throwaway copy of the code. It does not fix anything.
+3. openCODE **runs Claude's command again itself** and records the real result:
    - **reproduced**: the command really fails, with the failure Claude described;
    - **not confirmed**: Claude said it reproduced it, but the command passed, timed out or failed some other way (the reason is shown);
    - **could not reproduce**: Claude couldn't make it fail.
-3. The throwaway copy is deleted; the test is kept with the result. `opencode show <item>` prints it with the end of the command's output.
+4. The throwaway copy is deleted; the test is kept with the result. `opencode show <item>` prints it with the end of the command's output.
 
 Then plan again (**p**), or refine if you edited the plan: the new plan is given the verified result, so a confirmed failure has to be explained by its root cause. If you implement after a **confirmed** reproduction, Claude must make that test pass without weakening it, and openCODE runs it again as one of its checks.
 
@@ -525,7 +527,7 @@ Reproduction runs the repo's own code on your machine, which is why it asks firs
 
 ### Implement a fix and open a pull request
 
-1. **Implement:** **i** (or `opencode implement <item>`). The confirmation lists what will run. Claude works from **the plan as you approved it**, in a separate git worktree on the branch `opencode/issue-<n>` (or `opencode/pr-<n>`), with no access to your GitHub credentials. The result is committed locally. Nothing is pushed.
+1. **Implement:** **i** (or `opencode implement <item>`). The confirmation lists what will run. Claude works from **the plan as you approved it**, in a separate git worktree on the branch `opencode/issue-<n>` (or `opencode/pr-<n>`), with no access to your GitHub credentials. The setup command runs first, in the sandbox, with the same rules as for a reproduction. What it installs is never part of the change: tracked files it rewrites (a lockfile) are put back, and files it creates (`vendor/`, `.venv/`) are left out of the commit, including any edits Claude makes inside them. After Claude adds a dependency, the reinstall's lockfile update is part of the change. It runs again before the checks when Claude changed a dependency file, and on every **T**. The result is committed locally. Nothing is pushed.
 2. **openCODE checks the work itself.** It runs the repo's lint and test commands in that worktree and shows the real result. If a check fails, Claude gets the output and fixes the cause, up to `implement.fixRounds` times (default 2). It never weakens or skips tests to pass.
 3. **A second Claude reviews the change**, read-only, like a strict maintainer: bugs, missing tests, the plan not followed. Must-fix findings get one fix round of their own.
 4. **Look at it:** **v** (or `opencode changes <item> --diff`) shows the diff. The worktree's path is in the detail pane if you want to open it in your editor or change something yourself. After your own changes, **T** runs the checks again and **w** reviews again.
@@ -533,7 +535,7 @@ Reproduction runs the repo's own code on your machine, which is why it asks firs
 
 To throw an implementation away: `opencode changes <item> --discard`. To start over: `opencode implement <item> --restart`.
 
-All rounds of one implementation share one budget, `budget.implementRunUsd` ($3 by default). Choose the test and lint commands with `opencode repo set <repo> --test-cmd "npm test" --lint-cmd "npm run lint"`.
+All rounds of one implementation share one budget, `budget.implementRunUsd` ($3 by default). Choose the test and lint commands with `opencode repo set <repo> --test-cmd "npm test" --lint-cmd "npm run lint"`, and the setup command with `--setup-cmd "npm ci"`. Both confirmations list the setup command, and openCODE refuses to run if it changes before the run starts.
 
 ### Guide Claude with notes
 

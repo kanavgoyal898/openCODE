@@ -37,18 +37,21 @@ import { recordEvent } from '../store/events.js';
 import { advanceItemStatus, getItem, type Item } from '../store/items.js';
 import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
-import { getRepo, type Repo } from '../store/repos.js';
+import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
 import { modelFor, type AnalysisDeps } from './analyze.js';
 import {
+  assertChecksConfirmed,
   checkPassed,
   CheckResultSchema,
   resolveCheckCommands,
+  dependenciesChanged,
+  resolveSetupCommand,
   runChecks,
+  runSetup,
   type CheckCommand,
   type CheckResult,
 } from './checks.js';
-import { checksHash } from '../rpc/checks.js';
 import { planReproductionId, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
@@ -69,6 +72,11 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   worktree: z.string(),
   /** The checks openCODE ran itself after the (last) commit (older records have none). */
   checks: z.array(CheckResultSchema).default([]),
+  /**
+   * The latest setup step (installing dependencies): before Claude started, and again whenever
+   * the dependency files changed or the checks were re-run. Null when there is none.
+   */
+  setup: CheckResultSchema.nullable().default(null),
   /** Fix rounds after failing checks: what each cost and how the checks ended up. */
   fixRounds: z
     .array(
@@ -174,28 +182,24 @@ function usableReproduction(deps: AnalysisDeps, item: Item) {
 export function implementationChecks(
   deps: AnalysisDeps,
   itemId: number,
-  purpose: 'implement' | 'check',
+  purpose: 'implement' | 'check' | 'reproduce',
 ): CheckCommand[] {
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
+  const profileCommands = getProfile(deps.db, repo.id)?.commands;
+  // Setup comes first everywhere: a reproduction runs only it (the test is Claude's, found during
+  // the run); an implementation runs it before Claude; a re-check installs again before checking.
+  const setup = resolveSetupCommand(repo.settings, profileCommands);
+  if (purpose === 'reproduce') return setup ? [setup] : [];
   const repro =
     purpose === 'implement'
       ? usableReproduction(deps, item)?.record
       : currentImplementation(deps, itemId)?.record.reproduction;
   return [
-    ...resolveCheckCommands(repo.settings, getProfile(deps.db, repo.id)?.commands),
+    ...(setup ? [setup] : []),
+    ...resolveCheckCommands(repo.settings, profileCommands),
     ...(repro ? [reproductionCheck(repro)] : []),
   ];
-}
-
-/** Refuse if what would run differs from what the user confirmed (`checksHash`). */
-function assertConfirmed(repo: Repo, commands: readonly CheckCommand[], confirmed: string | undefined): void {
-  if (confirmed !== undefined && checksHash(commands) !== confirmed) {
-    const now = commands.length ? commands.map((c) => `${c.kind}: ${c.command}`).join('; ') : 'none';
-    throw new ConflictError(
-      `The checks for ${repo.owner}/${repo.name} changed since you confirmed them (now: ${now}). Review them and try again.`,
-    );
-  }
 }
 
 const reproductionCheck = (r: { command: string }): CheckCommand => ({
@@ -266,7 +270,7 @@ export async function implementItem(
   const profile = getProfile(db, repo.id);
   const repro = usableReproduction(deps, item);
   const commands = implementationChecks(deps, itemId, 'implement');
-  assertConfirmed(repo, commands, opts.checksHash);
+  assertChecksConfirmed(repo, commands, opts.checksHash);
   // Before any spend: a machine that can't sandbox is refused, with the fix (ADR 0014).
   const sandboxed = await assertSandboxReady(deps);
 
@@ -300,6 +304,13 @@ export async function implementItem(
     // Claude, the checks and the fix rounds share one credential-free, sandboxed environment.
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const { exec, policy } = sandbox;
+    // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
+    // failed setup the user chose stops here, before any Claude spend.
+    const setupCommand = commands.find((c) => c.kind === 'setup');
+    let setup = setupCommand
+      ? await runSetup(mirror, worktree, setupCommand, { exec, env }, (m) => new ImplementError(m))
+      : null;
+    const checkCommands = commands.filter((c) => c.kind !== 'setup');
     let result: ClaudeRunResult<ImplementOutput>;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -351,15 +362,32 @@ export async function implementItem(
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
     const commitMessage = (o: ImplementOutput) => `${o.prTitle}\n\n${o.summary}\n\nRefs ${ref}`;
-    await mirror.commitAll(worktree, commitMessage(out));
+    await mirror.commitAll(worktree, commitMessage(out), { base: baseSha });
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
     const headSha = async () => {
       const head = (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim();
       return head === baseSha ? null : head;
     };
     let commitSha = await headSha();
+    let installedAt = baseSha; // the commit whose dependency files the last install saw
+    let reinstall = false; // a discarded fix round may have left its own dependencies installed
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
-    const check = async () => (commitSha ? runChecks(worktree, commands, { exec, env }) : []);
+    const check = async () => {
+      if (!commitSha) return [];
+      // Claude changed what the install reads (a new dependency) since the last install: again.
+      const depsChanged = Boolean(setupCommand) && (await dependenciesChanged(mirror, worktree, installedAt));
+      if (setupCommand && (reinstall || depsChanged)) {
+        // After a dependency change, the lockfile update belongs to the change: kept, and folded
+        // into the commit. A reinstall only to undo a discarded round keeps nothing.
+        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, depsChanged);
+        const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
+        await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
+        commitSha = await headSha();
+        // A failed install is tried again next time, rather than counted as done.
+        if (checkPassed(setup)) [installedAt, reinstall] = [commitSha ?? baseSha, false];
+      }
+      return runChecks(worktree, checkCommands, { exec, env });
+    };
     let checks = await check();
 
     let review: ImplementRecord['review'] = null;
@@ -399,6 +427,7 @@ export async function implementItem(
       const restore = async () => {
         await mirror.git(['reset', '--quiet', '--hard', previous], worktree);
         await mirror.git(['clean', '--quiet', '-ffd'], worktree);
+        reinstall = true;
       };
       let fix: ClaudeRunResult<ImplementOutput>;
       try {
@@ -471,8 +500,7 @@ export async function implementItem(
       }
       try {
         // One commit for the whole change, whatever Claude committed itself in between.
-        await mirror.git(['reset', '--quiet', '--soft', baseSha], worktree);
-        await mirror.commitAll(worktree, commitMessage(fix.data as ImplementOutput));
+        await mirror.commitAll(worktree, commitMessage(fix.data as ImplementOutput), { base: baseSha });
         commitSha = await headSha();
       } catch (err) {
         await restore().catch(() => {});
@@ -567,6 +595,7 @@ export async function implementItem(
       commitSha,
       worktree,
       checks,
+      setup,
       fixRounds,
       fixStopped,
       review,
@@ -697,8 +726,8 @@ export async function recheckImplementation(
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
   const commands = implementationChecks(deps, itemId, 'check');
-  assertConfirmed(repo, commands, opts.checksHash);
-  if (!commands.length) {
+  assertChecksConfirmed(repo, commands, opts.checksHash);
+  if (!commands.some((c) => c.kind !== 'setup')) {
     throw new ImplementError(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
@@ -710,10 +739,27 @@ export async function recheckImplementation(
   });
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   try {
-    const checks = await runChecks(cur.record.worktree, commands, {
-      exec: sandbox.exec,
-      env: { ...implementRunEnv(process.env, ghConfig), ...sandbox.env },
-    });
+    const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
+    // Install again first: the user (or Claude) may have changed the dependencies since. When
+    // they did, the lockfile update is kept in the worktree for the user's commit.
+    const setupCommand = commands.find((c) => c.kind === 'setup');
+    const mirror = deps.mirrorFor(repo);
+    const setup = setupCommand
+      ? await runSetup(
+          mirror,
+          cur.record.worktree,
+          setupCommand,
+          { exec: sandbox.exec, env },
+          (m) => new ImplementError(m),
+          await dependenciesChanged(mirror, cur.record.worktree, cur.record.commitSha ?? cur.record.baseSha),
+        )
+      : null; // setup is off now: an old result would describe something that no longer runs
+    const checks = await runChecks(
+      cur.record.worktree,
+      commands.filter((c) => c.kind !== 'setup'),
+      { exec: sandbox.exec, env },
+    );
+
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
     const fixStopped = allPass ? null : cur.record.fixStopped;
@@ -733,7 +779,15 @@ export async function recheckImplementation(
         await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
       ),
     };
-    const record: ImplementRecord = { ...cur.record, checks, fixStopped, reviewNote, review, reproduction };
+    const record: ImplementRecord = {
+      ...cur.record,
+      checks,
+      setup,
+      fixStopped,
+      reviewNote,
+      review,
+      reproduction,
+    };
     const analysis = replaceAnalysisOutput(
       deps.db,
       cur.analysis.id,
@@ -747,7 +801,8 @@ export async function recheckImplementation(
       itemId: item.id,
       detail: { analysisId: analysis.id, checks: summarizeChecks(checks) },
     });
-    return { analysis, checks };
+    // What ran now, setup first.
+    return { analysis, checks: [...(setupCommand && setup ? [setup] : []), ...checks] };
   } finally {
     rmSync(ghConfig, { recursive: true, force: true });
     sandbox.cleanup();

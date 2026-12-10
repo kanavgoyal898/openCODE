@@ -47,7 +47,7 @@ export interface RepoSettings {
    * The user's check commands, which win over the profile's. `""` turns a check off; an absent
    * key uses the profile's command.
    */
-  checks?: { test?: string; lint?: string };
+  checks?: { test?: string; lint?: string; setup?: string };
 }
 
 export const repos = sqliteTable(

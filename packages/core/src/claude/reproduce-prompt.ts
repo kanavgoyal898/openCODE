@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CheckResultSchema } from '../pipeline/checks.js';
 import { fence, MemoryUsedSchema, SuggestedNotesSchema } from './analysis-prompts.js';
 import { codeSpan } from './profile-prompt.js';
 
@@ -115,6 +116,8 @@ export function unconfirmedReason(
 export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
   verdict: z.enum(REPRODUCTION_VERDICTS),
   baseSha: z.string(),
+  /** The setup step openCODE ran before Claude started (absent when there was none). */
+  setup: CheckResultSchema.optional(),
   /** openCODE's own run of `command`: the real result, not Claude's account of it. */
   run: z
     .object({
@@ -185,6 +188,8 @@ export function renderReproduceMd(r: {
   verdict: ReproductionVerdict;
   output: ReproduceOutput;
   run: { exitCode: number | null; timedOut: boolean; outputTail: string; signalSeen?: boolean } | null;
+  /** The setup step that ran first, if any. */
+  setup?: { command: string; exitCode: number | null; timedOut: boolean } | null;
 }): string {
   const lines = [`# Reproduction: ${VERDICT_TITLE[r.verdict]}`, '', r.output.observed];
   if (r.verdict === 'unconfirmed') lines.push('', `Not confirmed: ${unconfirmedReason(r.output, r.run)}.`);
@@ -197,6 +202,15 @@ export function renderReproduceMd(r: {
           ? 'could not run'
           : `exit ${r.run.exitCode}`;
     lines.push('', `Command: ${codeSpan(r.output.command)} (${result})`);
+  }
+  if (r.setup) {
+    const how =
+      r.setup.exitCode === 0
+        ? 'passed'
+        : r.setup.timedOut
+          ? 'timed out; the run went on without it'
+          : `failed with exit ${r.setup.exitCode ?? 'none'}; the run went on without it`;
+    lines.push('', `Setup: ${codeSpan(r.setup.command)} (${how}, before Claude started)`);
   }
   if (r.output.testFiles.length) {
     lines.push('', '## Files');

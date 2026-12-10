@@ -28,6 +28,7 @@ import { RepoMirror } from '../repos/mirror.js';
 import { clearAnalysisCache, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { spendSince } from '../store/events.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
+import { saveGeneratedProfile } from '../store/profiles.js';
 import { getItem, updateItem, upsertItem, type Item } from '../store/items.js';
 import { createRepo, type Repo } from '../store/repos.js';
 import type { AnalysisDeps } from './analyze.js';
@@ -206,6 +207,241 @@ describe('implementItem', () => {
     } finally {
       delete process.env.GITHUB_TOKEN;
     }
+  });
+
+  it('runs the setup step first, keeps its result apart from the checks, and again on re-checks', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    const order: string[] = [];
+    const plain = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      order.push('claude');
+      return plain(o);
+    });
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      order.push(command);
+      // An install that rewrites a tracked file: that is not part of the change.
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'src.js'), 'rewritten by the install\n');
+      return { exitCode: 0, timedOut: false, output: 'ok' };
+    });
+    const commands = implementationChecks(deps, item.id, 'implement');
+    expect(commands.map((c) => c.kind)).toEqual(['setup', 'test']);
+    const r = await implementItem(deps, item.id, { checksHash: checksHash(commands) });
+    expect(order).toEqual(['npm ci', 'claude', 'npm test']); // no dependency changed: no second install
+    expect(r.output.checks?.map((c) => c.kind)).toEqual(['test']);
+    expect(r.output.setup).toMatchObject({ command: 'npm ci', exitCode: 0 });
+    // Never claimed for the pushed commit: setup ran before the change.
+    expect(r.prDraft?.body ?? '').not.toContain('npm ci');
+    expect(await implementationDiff(deps, item.id)).not.toContain('rewritten by the install');
+    // Re-checks install again first, then check.
+    order.length = 0;
+    const again = await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(order).toEqual(['npm ci', 'npm test']); // installs again first: dependencies may have changed
+    expect(again.checks.map((c) => c.kind)).toEqual(['setup', 'test']); // what ran
+    expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
+  });
+
+  it('re-checks stop before the checks when the --setup-cmd fails', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    let setupFails = false;
+    const ran: string[] = [];
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      ran.push(command);
+      return { exitCode: setupFails && command === 'npm ci' ? 1 : 0, timedOut: false, output: '' };
+    });
+    await implementItem(deps, item.id);
+    setupFails = true;
+    ran.length = 0;
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    await expect(recheck()).rejects.toThrow(/setup step `npm ci` exited 1/);
+    expect(ran).toEqual(['npm ci']); // the checks never ran
+  });
+
+  it('re-checks forget an old setup result once setup is turned off', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    await implementItem(deps, item.id);
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: '', test: 'npm test' } } });
+    await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(currentImplementation(deps, item.id)?.record.setup).toBeNull();
+  });
+
+  it('re-checks run the checks anyway after a failed profile setup, and return it first', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    saveGeneratedProfile(
+      h.db,
+      {
+        repoId: repo.id,
+        commitSha: 'a'.repeat(40),
+        profileMd: '# p',
+        commands: { install: 'sudo make install', build: null, test: null, lint: null },
+        claudeSessionId: null,
+        model: 'sonnet',
+        costUsd: 0,
+      },
+      { force: true },
+    );
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command) => ({
+      exitCode: command.startsWith('sudo') ? 1 : 0,
+      timedOut: false,
+      output: '',
+    }));
+    await implementItem(deps, item.id);
+    const again = await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(again.checks.map((c) => [c.kind, c.exitCode])).toEqual([
+      ['setup', 1],
+      ['test', 0],
+    ]);
+  });
+
+  it('installs again before checking when Claude changed a dependency file', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    writeFileSync(join(src, 'package-lock.json'), '{}\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'lockfile');
+    const order: string[] = [];
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      order.push(command);
+      // Each install rewrites the lockfile; only the one after the dependency change counts.
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'package-lock.json'), `{"n":${order.length}}\n`);
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(order).toEqual(['npm ci', 'npm ci', 'npm test']);
+    const committed = (f: string) => git(r.output.worktree, 'show', `${r.output.commitSha}:${f}`);
+    expect(committed('package-lock.json')).toBe('{"n":2}'); // the reinstall's update, in the commit
+    expect(committed('package.json')).toContain('left-pad');
+  });
+
+  it('reinstalls once after a dependency change, not again in every fix round', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 2 } };
+    let round = 0;
+    edit = (cwd) => {
+      round++;
+      writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${round}\n`);
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    const order: string[] = [];
+    let tests = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      order.push(command);
+      const fail = command === 'npm test' && ++tests < 3; // fails twice: two fix rounds
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    await implementItem(deps, item.id);
+    expect(order.filter((c) => c === 'npm ci')).toHaveLength(2); // before Claude, and once after
+    expect(order.filter((c) => c === 'npm test')).toHaveLength(3);
+  });
+
+  it('tries a failed reinstall again in the next fix round', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 1 } };
+    let round = 0;
+    edit = (cwd) => {
+      round++;
+      writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${round}\n`);
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    const order: string[] = [];
+    let installs = 0;
+    let tests = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      order.push(command);
+      // The first reinstall (the second install) fails, as a registry hiccup would.
+      const fail = command === 'npm ci' ? ++installs === 2 : ++tests === 1;
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    await implementItem(deps, item.id);
+    expect(order).toEqual(['npm ci', 'npm ci', 'npm test', 'npm ci', 'npm test']);
+  });
+
+  it('a re-check after the user changed a dependency keeps the lockfile update', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    writeFileSync(join(src, 'package-lock.json'), '{}\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'lockfile');
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'package-lock.json'), '{"installed":true}\n');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const r = await implementItem(deps, item.id);
+    writeFileSync(join(r.output.worktree, 'package.json'), '{"dependencies":{"foo":"1"}}\n'); // the user
+    await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(readFileSync(join(r.output.worktree, 'package-lock.json'), 'utf8')).toBe('{"installed":true}\n');
+  });
+
+  it('goes on without a failed setup taken from the profile, and records it', async () => {
+    plan();
+    // A profile's install command is Claude's reading of the README: it may not work here.
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    saveGeneratedProfile(
+      h.db,
+      {
+        repoId: repo.id,
+        commitSha: 'a'.repeat(40),
+        profileMd: '# p',
+        commands: { install: 'sudo apt-get install foo', build: null, test: null, lint: null },
+        claudeSessionId: null,
+        model: 'sonnet',
+        costUsd: 0,
+      },
+      { force: true },
+    );
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command) =>
+      command.startsWith('sudo')
+        ? { exitCode: 1, timedOut: false, output: 'sudo: not allowed' }
+        : { exitCode: 0, timedOut: false, output: '' },
+    );
+    const r = await implementItem(deps, item.id);
+    expect(runner).toHaveBeenCalled();
+    expect(r.output.setup).toMatchObject({ exitCode: 1 });
+    expect(r.analysis.outputMd).toContain('the checks ran without it');
+  });
+
+  it('stops before Claude when the setup step fails, and says why', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({
+      exitCode: 1,
+      timedOut: false,
+      output: 'npm ERR! missing lockfile',
+    }));
+    const err = await implementItem(deps, item.id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImplementError);
+    expect((err as Error).message).toMatch(/`npm ci` exited 1.*nothing was spent[\s\S]*missing lockfile/);
+    expect(runner).not.toHaveBeenCalled();
+    expect(getItem(h.db, item.id).status).not.toBe('implementing');
+    expect(existsSync(deps.mirrorFor(repo).worktreePath(`impl-issue-${item.number}`))).toBe(false);
   });
 
   it('refuses on a machine that cannot sandbox, before any spend or worktree', async () => {

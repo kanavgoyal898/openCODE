@@ -264,3 +264,10 @@ export function limitsCompact(l: WireClaudeLimits | null | undefined, now = Date
   if (!rows.length) return l.status === 'rejected' ? 'Claude plan limit reached' : null;
   return `Claude ${rows.map((r) => `${r.label} ${meter(r.left, 6)} ${r.reached ? 'limit reached' : `${pct(r.left)} left`}`).join(' · ')}`;
 }
+
+/** The honest line in the reproduce and implement confirmations: what the run can do (ADR 0014). */
+export function sandboxNote(enabled: boolean): string {
+  return enabled
+    ? 'Sandboxed: writes only inside the worktree, network only to package registries, and your ssh, cloud, GitHub and registry credentials are not readable.'
+    : "Not sandboxed (sandbox.enabled is off): the repository's code runs as you, with your files and network.";
+}

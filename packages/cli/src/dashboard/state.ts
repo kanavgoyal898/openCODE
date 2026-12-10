@@ -50,10 +50,30 @@ export type Confirm =
       checksHash: string;
       /** `implement.fixRounds`: whether to say Claude will try to fix failing checks. */
       fixRounds: number;
+      /** `sandbox.enabled`: the dialog says what the run can reach. */
+      sandboxed: boolean;
     }
-  | { type: 'runChecks'; itemId: number; ref: string; checks: string[]; checksHash: string }
+  | {
+      type: 'runChecks';
+      itemId: number;
+      ref: string;
+      checks: string[];
+      checksHash: string;
+      sandboxed: boolean;
+    }
   /** `again`: a reproduction exists. `y` still lets the cache answer; `F` forces a new run. */
-  | { type: 'reproduce'; itemId: number; ref: string; repo: string; again: boolean }
+  | {
+      type: 'reproduce';
+      itemId: number;
+      ref: string;
+      repo: string;
+      again: boolean;
+      /** The setup step run first, as `setup: command` (none, or one). */
+      setup: string[];
+      /** Pins it: the daemon refuses if it changed before the run. */
+      checksHash: string;
+      sandboxed: boolean;
+    }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string }
   /** Undo the latest refinement; `current` is what the plan goes back to. */
