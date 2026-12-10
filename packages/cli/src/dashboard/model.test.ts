@@ -7,6 +7,8 @@ import {
   parseFilter,
   repoMeta,
   fitTo,
+  windowByHeight,
+  wrapTitle,
   repoRowIndex,
   repoTree,
   progressOf,
@@ -134,9 +136,12 @@ describe('dashboard model', () => {
     const r = rowText({ ...item, number: 7 }, 'Crash on start', 40, 3, NOW);
     expect(r.num).toBe('  #7'); // right-aligned to the widest number (3 digits)
     expect(r.age).toBe('  2h');
-    expect(4 + (r.num.length + 2) + (r.title.length + 2) + r.age.length).toBe(40); // fills the row
-    expect(r.title.trimEnd()).toBe('Crash on start');
-    expect(rowText(item, 'x'.repeat(80), 40, 3, NOW).title.endsWith('…')).toBe(true);
+    expect(4 + (r.num.length + 2) + (r.title[0]!.length + 2) + r.age.length).toBe(40); // fills the row
+    expect(r.title).toEqual([expect.stringMatching(/^Crash on start +$/)]);
+    // A long title wraps to a second line, cut only there.
+    const long = rowText(item, 'x'.repeat(80), 40, 3, NOW).title;
+    expect(long).toHaveLength(2);
+    expect(long[1]!.endsWith('…')).toBe(true);
     // Wide characters count as two columns.
     expect(fitTo('\u4F60\u597D\u4F60\u597D', 5)).toBe('\u4F60\u597D…');
     expect(fitTo('ab', 4)).toBe('ab  ');
@@ -178,5 +183,32 @@ describe('dashboard model', () => {
     expect(repoRowIndex(folded, repos[1]!)).toBe(0);
     expect(repoRowIndex(folded, repos[0]!)).toBe(2);
     expect(repoTree([], new Set())).toEqual([]);
+  });
+
+  it('wraps a long title at a space into two lines of the same width', () => {
+    const t = (title: string, cols: number) => {
+      const w = wrapTitle(title, cols);
+      expect(w.every((l) => l.length === cols || /[\u4F60\u597D]/.test(l))).toBe(true); // padded to the width
+      return w.map((l) => l.trimEnd());
+    };
+    expect(t('Crash when the config file is empty', 20)).toEqual(['Crash when the', 'config file is empty']);
+    expect(t('short', 8)).toEqual(['short']);
+    // Too long for two lines: only the second is cut.
+    expect(t('one two three four five six seven', 10)).toEqual(['one two', 'three fou…']);
+    // One long word breaks mid-word.
+    expect(t('abcdefghijkl', 5)).toEqual(['abcde', 'fghi…']);
+    // Wide characters count as two columns.
+    expect(t('\u4F60\u597D \u4F60\u597D', 4)).toEqual(['\u4F60\u597D', '\u4F60\u597D']);
+  });
+
+  it('windows rows of different heights so the selected one is fully in view', () => {
+    const h = [1, 2, 1, 2, 2, 1, 1, 2];
+    const fits = (w: { start: number; end: number }, i: number, lines: number) =>
+      i >= w.start && i < w.end && h.slice(w.start, w.end).reduce((a, b) => a + b, 0) <= lines;
+    for (const i of h.keys())
+      for (const lines of [2, 3, 5, 8]) expect(fits(windowByHeight(h, i, lines), i, lines)).toBe(true);
+    expect(windowByHeight(h, 0, 20)).toEqual({ start: 0, end: 8 });
+    expect(windowByHeight(h, 7, 4)).toEqual({ start: 5, end: 8 }); // the end fills up from above
+    expect(windowByHeight([], 0, 5)).toEqual({ start: 0, end: 0 });
   });
 });

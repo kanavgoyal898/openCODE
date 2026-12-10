@@ -53,6 +53,7 @@ import {
   repoTree,
   progressOf,
   rowText,
+  windowByHeight,
   type GroupKey,
   type Row,
   type TriageSummary,
@@ -1703,6 +1704,19 @@ export function Dashboard(props: DashboardProps) {
       </Text>
     );
     const numWidth = Math.max(1, ...rows.map((r) => (r.type === 'item' ? String(r.item.number).length : 0)));
+    // Rows are one or two lines (a long title wraps), so the window is counted in lines.
+    const itemWindow = windowByHeight(
+      rows.map((r) =>
+        r.type === 'item'
+          ? Math.min(
+              rowText(r.item, line1(r.item.title), itemsWidth - 4, numWidth).title.length,
+              innerHeight - 1,
+            )
+          : 1,
+      ),
+      ui.rowIndex,
+      innerHeight - 1,
+    );
     const itemPane = (
       <Pane
         title={
@@ -1715,17 +1729,21 @@ export function Dashboard(props: DashboardProps) {
         focused={ui.pane === 'items'}
       >
         {tabs}
-        {window(rows, ui.rowIndex, innerHeight - 1).map(({ value: r, index }) => (
-          <RowView
-            key={index}
-            row={r}
-            selected={index === ui.rowIndex}
-            focused={ui.pane === 'items'}
-            triage={r.type === 'item' ? triage[r.item.id] : undefined}
-            width={itemsWidth - 4}
-            numWidth={numWidth}
-          />
-        ))}
+        {rows.slice(itemWindow.start, itemWindow.end).map((r, n) => {
+          const index = itemWindow.start + n;
+          return (
+            <RowView
+              key={index}
+              row={r}
+              selected={index === ui.rowIndex}
+              focused={ui.pane === 'items'}
+              triage={r.type === 'item' ? triage[r.item.id] : undefined}
+              width={itemsWidth - 4}
+              numWidth={numWidth}
+              maxLines={innerHeight - 1}
+            />
+          );
+        })}
       </Pane>
     );
     const detailPane = (
@@ -1830,6 +1848,8 @@ function RowView(props: {
   triage?: TriageSummary;
   width: number;
   numWidth: number;
+  /** Lines the pane has room for: on a tiny terminal a long title keeps to one line. */
+  maxLines: number;
 }) {
   const { row, selected, focused } = props;
   if (row.type === 'empty') return <Text dimColor> {row.text}</Text>;
@@ -1847,29 +1867,39 @@ function RowView(props: {
   const progress = progressOf(i);
   const t = rowText(i, line1(i.title), props.width, props.numWidth);
   const hi = selected && focused;
-  // Fixed columns: unseen, star, progress, number, title (padded so the highlight fills the row), age.
+  const dim = (irrelevant || (i.kind === 'pr' && i.isDraft === true)) && !selected;
+  // Fixed columns: unseen, star, progress, number, title (padded so the highlight fills the row),
+  // age. A long title continues on a second line, under itself.
   return (
-    <Text wrap="truncate-end">
-      <Text color="yellow">{unseen ? '●' : ' '}</Text>
-      <Text color="yellow">{i.starred ? '*' : ' '}</Text>
-      <Text> </Text>
-      <Text color={progress.color} dimColor={!progress.color}>
-        {progress.mark}
+    <Box flexDirection="column">
+      <Text wrap="truncate-end">
+        <Text color="yellow">{unseen ? '●' : ' '}</Text>
+        <Text color="yellow">{i.starred ? '*' : ' '}</Text>
+        <Text> </Text>
+        <Text color={progress.color} dimColor={!progress.color}>
+          {progress.mark}
+        </Text>
+        <Text inverse={hi} dimColor={!hi}>
+          {` ${t.num} `}
+        </Text>
+        <Text inverse={hi} bold={selected || unseen} dimColor={dim}>
+          {` ${t.title[0]} `}
+        </Text>
+        <Text inverse={hi} dimColor={!hi}>
+          {t.age}
+        </Text>
       </Text>
-      <Text inverse={hi} dimColor={!hi}>
-        {` ${t.num} `}
-      </Text>
-      <Text
-        inverse={hi}
-        bold={selected || unseen}
-        dimColor={(irrelevant || (i.kind === 'pr' && i.isDraft === true)) && !selected}
-      >
-        {` ${t.title} `}
-      </Text>
-      <Text inverse={hi} dimColor={!hi}>
-        {t.age}
-      </Text>
-    </Text>
+      {t.title[1] !== undefined && props.maxLines > 1 ? (
+        <Text wrap="truncate-end">
+          <Text>{'    '}</Text>
+          <Text inverse={hi}>{' '.repeat(t.num.length + 2)}</Text>
+          <Text inverse={hi} bold={selected || unseen} dimColor={dim}>
+            {` ${t.title[1]} `}
+          </Text>
+          <Text inverse={hi}>{' '.repeat(t.age.length)}</Text>
+        </Text>
+      ) : null}
+    </Box>
   );
 }
 
