@@ -582,6 +582,40 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a note prompt opened while the Memory view reloads keeps what is typed', async () => {
+    await addRepo();
+    outputs.plan.suggestedNotes = [
+      { scope: 'repo', body: 'First suggestion', why: 'x' },
+      { scope: 'repo', body: 'Second suggestion', why: 'x' },
+    ];
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('2 notes to review');
+    await ui.press('m');
+    await ui.waitFor('Suggested by Claude (2)');
+    // Press a the moment the shorter list is written, before React runs the effect that pulls the
+    // cursor back into range: that effect must not close the prompt a opens.
+    const write = ui.stdout.write;
+    let pressed = false;
+    ui.stdout.write = (t: string, done?: () => void) => {
+      const r = write(t, done);
+      if (!pressed && stripAnsi(t).includes('Suggested by Claude (1)')) {
+        pressed = true;
+        ui.burst('a');
+      }
+      return r;
+    };
+    await ui.press(KEY.down, 'x');
+    await ui.waitFor('New note:');
+    ui.stdout.write = write;
+    await ui.press(...'Maintainers', KEY.enter);
+    await ui.waitFor(/Repo notes \(1\)[\s\S]*  Maintainers/);
+    ui.app.unmount();
+  });
+
   it('Memory view: a, E, ? and back, R then y rebuilds, and the selection follows a shrinking list', async () => {
     await addRepo();
     outputs.plan.suggestedNotes = [

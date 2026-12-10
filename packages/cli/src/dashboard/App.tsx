@@ -562,6 +562,9 @@ export function Dashboard(props: DashboardProps) {
   );
   // Keys act on the clamped cursor: keep the stored one in range too (dialogs return to it).
   useEffect(() => {
+    // Only while the Memory view is still what's on screen: a key handled before this effect ran
+    // (a opens a prompt) must not be undone by writing back the mode this render saw.
+    if (latest.current.mode !== memMode) return;
     if (memMode && memData && memNotes.length && memMode.cursor > memNotes.length - 1)
       dispatch({ type: 'mode', mode: { ...memMode, cursor: memNotes.length - 1 } });
   }, [memMode, memData, memNotes.length]);
