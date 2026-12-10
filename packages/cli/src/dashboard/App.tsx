@@ -1423,8 +1423,15 @@ export function Dashboard(props: DashboardProps) {
     forceRender((n) => n + 1);
   };
   useInput((input, key) => {
-    if (latest.current.mode.type === 'confirm' && latest.current.mode !== ui.mode) return; // not shown yet
-    if (!rendered.current || ui !== latest.current || typeAhead.current.length) {
+    const behind = !rendered.current || ui !== latest.current || typeAhead.current.length > 0;
+    // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
+    // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
+    // dropped (at worst one scroll step), never replayed.
+    if (latest.current.mode.type === 'confirm') {
+      if (!behind) handleKey(input, key);
+      return;
+    }
+    if (behind) {
       typeAhead.current.push([input, key]);
       return;
     }
@@ -1432,6 +1439,7 @@ export function Dashboard(props: DashboardProps) {
   });
   useEffect(() => {
     rendered.current = true;
+    if (ui.mode.type === 'confirm') typeAhead.current = [];
     if (typeAhead.current.length && ui === latest.current) {
       const [input, key] = typeAhead.current.shift()!;
       handleKey(input, key);

@@ -715,6 +715,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('Post this comment publicly to octo/repo#1 on GitHub?');
     await new Promise((r) => setTimeout(r, 300));
     expect(posted).toHaveLength(0);
+    // Nor do keys typed ahead inside it: scrolling and "y" in one burst approve nothing.
+    ui.burst(' ', ' ', 'y');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(posted).toHaveLength(0);
     expect(ui.screen()).toContain('Post this comment publicly'); // still asking
     await ui.press('y');
     await vi.waitFor(() => expect(posted).toHaveLength(1));
