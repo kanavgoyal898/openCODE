@@ -746,7 +746,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       .run();
     const ui = mount();
     // The end of the title is on the line under it, not cut with "…".
-    await ui.waitFor(/#1 {2}Crash on start when the config {2,}11mo[^\n]*\n[^\n]*│ {10}file is empty {2,}│/);
+    await ui.waitFor(/#1 {2}Crash on start when the config {2,}\S+ │[^\n]*\n[^\n]*│ {10}file is empty {2,}│/);
     // The next row down is the Backlog group, right under the two lines of the title.
     await ui.press(KEY.down, KEY.enter);
     await ui.waitFor(/file is empty {2,}│[^\n]*\n[^\n]*▾ Backlog/);

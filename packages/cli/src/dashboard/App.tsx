@@ -1707,7 +1707,12 @@ export function Dashboard(props: DashboardProps) {
     // Rows are one or two lines (a long title wraps), so the window is counted in lines.
     const itemWindow = windowByHeight(
       rows.map((r) =>
-        r.type === 'item' ? rowText(r.item, line1(r.item.title), itemsWidth - 4, numWidth).title.length : 1,
+        r.type === 'item'
+          ? Math.min(
+              rowText(r.item, line1(r.item.title), itemsWidth - 4, numWidth).title.length,
+              innerHeight - 1,
+            )
+          : 1,
       ),
       ui.rowIndex,
       innerHeight - 1,
@@ -1735,6 +1740,7 @@ export function Dashboard(props: DashboardProps) {
               triage={r.type === 'item' ? triage[r.item.id] : undefined}
               width={itemsWidth - 4}
               numWidth={numWidth}
+              maxLines={innerHeight - 1}
             />
           );
         })}
@@ -1842,6 +1848,8 @@ function RowView(props: {
   triage?: TriageSummary;
   width: number;
   numWidth: number;
+  /** Lines the pane has room for: on a tiny terminal a long title keeps to one line. */
+  maxLines: number;
 }) {
   const { row, selected, focused } = props;
   if (row.type === 'empty') return <Text dimColor> {row.text}</Text>;
@@ -1881,7 +1889,7 @@ function RowView(props: {
           {t.age}
         </Text>
       </Text>
-      {t.title[1] !== undefined ? (
+      {t.title[1] !== undefined && props.maxLines > 1 ? (
         <Text wrap="truncate-end">
           <Text>{'    '}</Text>
           <Text inverse={hi}>{' '.repeat(t.num.length + 2)}</Text>
