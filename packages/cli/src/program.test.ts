@@ -466,6 +466,78 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     stop.mockRestore();
   });
 
+  it('update checks the latest release, asks, installs it and restarts a running daemon', async () => {
+    const installed: string[] = [];
+    const order: string[] = [];
+    const updater = (latest: string, fromSource = false, platform: NodeJS.Platform = 'linux') => ({
+      latest: async () => latest,
+      install: async (url: string) => {
+        order.push('install');
+        installed.push(url);
+      },
+      fromSource,
+      platform,
+    });
+    const linux = {
+      platform: 'linux' as const,
+      homedir: join(base, 'h'),
+      uid: 1,
+      exec: vi.fn(async () => ''),
+    };
+    expect((await cli('update', {}, { updater: updater('9.9.9') })).out).toBe(
+      'openCODE 9.9.9 is the latest version.',
+    );
+    expect((await cli('update', {}, { updater: updater('9.10.0') })).out).toContain('openCODE 9.10.0 is out');
+    // --check only reports; without a terminal or --yes nothing is installed.
+    expect((await cli('update --check', {}, { updater: updater('10.0.0') })).code).toBe(0);
+    const refused = await cli('update', {}, { updater: updater('10.0.0') });
+    expect(refused.err).toMatch(/pass --yes/);
+    const declined = await cli(
+      'update',
+      { isTTY: true, confirm: async () => false },
+      { updater: updater('10.0.0') },
+    );
+    expect(declined.err).toContain('Cancelled');
+    expect(installed).toEqual([]);
+    // A git checkout is updated with git, never by npm installing over it.
+    const source = await cli('update --yes', {}, { updater: updater('10.0.0', true) });
+    expect(source.err).toContain('git pull');
+    // Windows: the command to run by hand.
+    const win = await cli('update --yes', {}, { updater: updater('10.0.0', false, 'win32') });
+    expect(win.err).toContain(
+      'npm install -g https://github.com/kanavgoyal898/openCODE/releases/download/v10.0.0/',
+    );
+    expect(installed).toEqual([]);
+
+    // A daemon still finishing a job: nothing is installed.
+    const busy = vi.spyOn(control, 'stop').mockRejectedValueOnce(new Error('still finishing a job'));
+    expect((await cli('update --yes', {}, { updater: updater('10.0.0') })).err).toContain('still finishing');
+    expect(installed).toEqual([]);
+    busy.mockRestore();
+
+    const stop = vi.spyOn(control, 'stop').mockImplementation(async () => {
+      order.push('stop');
+      return true;
+    });
+    const start = vi.spyOn(control, 'start').mockResolvedValue({ pid: 4242 } as never);
+    try {
+      const r = await cli('update --yes', {}, { updater: updater('10.0.0'), serviceHost: linux });
+      expect(r.code).toBe(0);
+      expect(installed).toEqual([
+        'https://github.com/kanavgoyal898/openCODE/releases/download/v10.0.0/opencode-10.0.0.tgz',
+      ]);
+      expect(r.out).toContain(
+        'This runs: npm install -g https://github.com/kanavgoyal898/openCODE/releases/download/v10.0.0/opencode-10.0.0.tgz',
+      );
+      expect(r.out).toContain('Installed openCODE 10.0.0.');
+      expect(r.out).toContain('Restarted the daemon (pid 4242).');
+      expect(order).toEqual(['stop', 'install']); // never install under a running daemon
+    } finally {
+      stop.mockRestore();
+      start.mockRestore();
+    }
+  });
+
   it('gives actionable errors', async () => {
     expect((await cli('show nope')).err).toMatch(/owner\/name#12/);
     expect((await cli('show octo/repo#1')).err).toMatch(/not watched.*opencode add octo\/repo/);

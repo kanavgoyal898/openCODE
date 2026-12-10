@@ -318,6 +318,12 @@ The daemon starts on demand whenever the dashboard or the CLI needs it, so you d
 ### Upgrade
 
 ```bash
+opencode update        # shows the new version and the npm command, asks, installs, restarts the daemon
+```
+
+`opencode update --check` only says whether a newer release is out. The manual way is the same as installing, then a restart:
+
+```bash
 npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
 opencode daemon restart
 ```
