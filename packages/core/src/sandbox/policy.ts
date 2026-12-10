@@ -1,4 +1,5 @@
-import { delimiter, isAbsolute, join } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 /** Package registries: what a sandboxed run may download dependencies from. */
 export const DEFAULT_ALLOWED_DOMAINS = [
@@ -116,12 +117,14 @@ export interface SandboxPlace {
   tmpDir: string;
   home: string;
   opencodeHome: string;
+  /** Other repositories' folders (default: listed from `OPENCODE_HOME/repos`). */
+  otherRepos?: string[];
   /** For tools' own config locations (XDG_CONFIG_HOME, GH_CONFIG_DIR, DOCKER_CONFIG, …). */
   env?: NodeJS.ProcessEnv;
 }
 
 /** Credentials where the environment moved them: the same tools, configured elsewhere. */
-function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
+function secretEnvPaths(env: NodeJS.ProcessEnv, home: string): string[] {
   const out: string[] = [];
   const data = env.XDG_DATA_HOME?.trim();
   if (data) out.push(join(data, 'gem', 'credentials'), join(data, 'keyrings'));
@@ -161,7 +164,26 @@ function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
   if (gradle) out.push(join(gradle, 'gradle.properties'));
   // KUBECONFIG is a list of files.
   for (const f of (env.KUBECONFIG ?? '').split(delimiter)) if (f.trim()) out.push(f.trim());
-  return out.filter((p) => isAbsolute(p));
+  // Service units don't expand `~`; a relative value is relative to the daemon's folder.
+  return out.map((p) => (p === '~' ? home : p.startsWith('~/') ? join(home, p.slice(2)) : resolve(p)));
+}
+
+/**
+ * Every other repository's folder under `OPENCODE_HOME/repos`: other owners whole, and this
+ * owner's other repositories. Bash can't read them (all of `OPENCODE_HOME` is denied but this
+ * repository); this keeps Claude's file tools out too.
+ */
+export function otherRepoRoots(opencodeHome: string, repoRoot: string): string[] {
+  const repos = join(opencodeHome, 'repos');
+  const ownerDir = dirname(repoRoot);
+  const list = (d: string) => {
+    try {
+      return readdirSync(d).map((n) => join(d, n));
+    } catch {
+      return [];
+    }
+  };
+  return [...list(repos).filter((d) => d !== ownerDir), ...list(ownerDir).filter((d) => d !== repoRoot)];
 }
 
 export function sandboxPolicy(
@@ -170,7 +192,7 @@ export function sandboxPolicy(
 ): SandboxPolicy {
   const cacheDir = join(at.repoRoot, 'cache');
   const secrets = [
-    ...new Set([...SECRET_HOME_PATHS.map((p) => join(at.home, p)), ...secretEnvPaths(at.env ?? {})]),
+    ...new Set([...SECRET_HOME_PATHS.map((p) => join(at.home, p)), ...secretEnvPaths(at.env ?? {}, at.home)]),
   ];
   const dotGit = join(at.worktree, '.git');
   return {
@@ -178,7 +200,11 @@ export function sandboxPolicy(
     denyWrite: [dotGit],
     denyRead: [...secrets, at.opencodeHome],
     allowRead: [at.repoRoot],
-    denyFileTools: [...secrets, ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p))],
+    denyFileTools: [
+      ...secrets,
+      ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p)),
+      ...(at.otherRepos ?? otherRepoRoots(at.opencodeHome, at.repoRoot)),
+    ],
     // Bash can't write any git metadata (above); neither can the file tools.
     denyFileToolWrites: [dotGit, join(at.repoRoot, 'mirror.git')],
     allowedDomains: [...new Set(config.allowedDomains)],

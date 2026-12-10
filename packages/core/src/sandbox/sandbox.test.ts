@@ -1,7 +1,10 @@
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildClaudeArgs } from '../claude/runner.js';
 import { sandboxAvailability } from './detect.js';
-import { claudeSandboxSettings, sandboxEnv, sandboxPolicy, srtSettings } from './policy.js';
+import { claudeSandboxSettings, otherRepoRoots, sandboxEnv, sandboxPolicy, srtSettings } from './policy.js';
 
 // The real layout: worktrees live inside openCODE's home.
 const where = {
@@ -11,6 +14,23 @@ const where = {
   home: '/home/u',
   opencodeHome: '/home/u/.opencode',
 };
+
+describe('other repositories', () => {
+  it("are denied to Claude's file tools, never this repository's own folder", () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-repos-'));
+    for (const d of ['o/r/wt', 'o/other', 'x/y']) mkdirSync(join(home, 'repos', d), { recursive: true });
+    const own = join(home, 'repos/o/r');
+    expect(otherRepoRoots(home, own).sort()).toEqual([join(home, 'repos/o/other'), join(home, 'repos/x')]);
+    const p = sandboxPolicy(
+      { allowedDomains: [] },
+      { worktree: join(own, 'wt/impl-issue-1'), repoRoot: own, tmpDir: '/t', home: '/h', opencodeHome: home },
+    );
+    expect(p.denyFileTools).toEqual(
+      expect.arrayContaining([join(home, 'repos/o/other'), join(home, 'repos/x')]),
+    );
+    expect(p.denyFileTools.some((d) => own.startsWith(d))).toBe(false);
+  });
+});
 
 describe('sandboxPolicy secrets moved by the environment', () => {
   it("denies the credentials where XDG and the tools' own variables put them", () => {
@@ -28,7 +48,8 @@ describe('sandboxPolicy secrets moved by the environment', () => {
           GH_CONFIG_DIR: '/h/ghc',
           DOCKER_CONFIG: '/h/dk',
           KUBECONFIG: '/h/k1:/h/k2',
-          CLOUDSDK_CONFIG: 'relative/ignored',
+          CLOUDSDK_CONFIG: '~/gc',
+          GNUPGHOME: 'rel/gpg',
         },
       },
     );
@@ -47,7 +68,9 @@ describe('sandboxPolicy secrets moved by the environment', () => {
       expect(p.denyRead).toContain(d);
       expect(p.denyFileTools).toContain(d);
     }
-    expect(p.denyRead.some((d) => d.includes('relative'))).toBe(false);
+    // `~` is expanded, and a relative value is taken from the daemon's folder.
+    expect(p.denyRead).toContain('/h/gc');
+    expect(p.denyRead).toContain(join(process.cwd(), 'rel/gpg'));
   });
 });
 

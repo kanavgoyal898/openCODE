@@ -117,6 +117,28 @@ describe('RepoMirror', () => {
     expect(existsSync(join(wt, 'deep'))).toBe(false);
   });
 
+  it('drops a nested repository inside another, and one put at a tracked submodule path', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-7', 'main');
+    const head = git(wt, 'rev-parse', 'HEAD');
+    // A tracked submodule, committed by openCODE.
+    git(wt, 'update-index', '--add', '--cacheinfo', `160000,${head},vendored`);
+    await mirror.commitAll(wt, 'submodule');
+    // The run: a repo in a repo, and a repo (with its own commit) at the submodule's path.
+    for (const d of ['a', 'a/b', 'vendored']) {
+      mkdirSync(join(wt, d), { recursive: true });
+      execFileSync('git', ['init', '-q', join(wt, d)]);
+      writeFileSync(join(wt, d, `${d.replace('/', '-')}.txt`), 'x');
+    }
+    git(join(wt, 'vendored'), 'add', '.');
+    git(join(wt, 'vendored'), 'commit', '-qm', 'moved');
+    await mirror.commitAll(wt, 'work');
+    const tree = git(wt, 'ls-tree', '-r', 'HEAD');
+    expect(tree).toContain('a/b/a-b.txt');
+    expect(tree.match(/^160000 commit (\w+)\tvendored$/m)?.[1]).toBe(head); // the pointer didn't move
+    expect(tree.split('\n').filter((l) => l.startsWith('160000'))).toHaveLength(1);
+  });
+
   it('removes a tampered worktree that git itself would refuse to remove', async () => {
     await mirror.sync();
     const wt = await mirror.worktree('impl-issue-5', 'main');

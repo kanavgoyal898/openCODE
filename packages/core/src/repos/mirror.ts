@@ -166,6 +166,37 @@ export class RepoMirror {
     }
   }
 
+  /**
+   * A nested repository a run created never becomes (or moves) a submodule, whose own config later
+   * git calls could run: its `.git` is removed, so its files count as ordinary files. Untracked
+   * ones are listed by git as `dir/` without looking inside, so this repeats until none is left
+   * (one inside another shows up once the outer one is gone); a repository put at a tracked
+   * submodule's path is removed too. Returns the tracked submodules' paths.
+   */
+  private async dropNestedRepos(path: string): Promise<string[]> {
+    const root = resolve(path);
+    const drop = (rel: string) => {
+      const dir = resolve(root, rel);
+      if (!dir.startsWith(root + sep)) return false;
+      const g = join(dir, '.git');
+      if (!existsSync(g)) return false;
+      rmSync(g, { recursive: true, force: true });
+      return true;
+    };
+    const gitlinks = (await this.git(['ls-files', '--stage', '-z'], path))
+      .split('\0')
+      .filter((l) => l.startsWith('160000 '))
+      .map((l) => l.slice(l.indexOf('\t') + 1));
+    for (const p of gitlinks) drop(p);
+    for (let i = 0; i < 100; i++) {
+      const nested = (await this.git(['ls-files', '--others', '--exclude-standard', '-z'], path))
+        .split('\0')
+        .filter((p) => p.endsWith('/'));
+      if (!nested.map(drop).includes(true)) break;
+    }
+    return gitlinks;
+  }
+
   /** Run `fn` while holding this mirror's lock. */
   private locked<T>(fn: () => Promise<T>): Promise<T> {
     const prev = locks.get(this.gitDir) ?? Promise.resolve();
@@ -268,6 +299,7 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
+      if (existsSync(join(path, '.git'))) await this.dropNestedRepos(path).catch(() => {});
       // A worktree whose .git was tampered with is thrown away and created again, never reused.
       if (existsSync(path) && !this.worktreeIntact(path)) {
         rmSync(path, { recursive: true, force: true });
@@ -302,17 +334,9 @@ export class RepoMirror {
    */
   async commitAll(path: string, message: string): Promise<string | null> {
     return this.locked(async () => {
-      // A nested repository a run created never becomes a submodule (whose own config later git
-      // calls could run): its .git is removed and its files are committed as ordinary files.
-      // git lists one as `dir/`, without looking inside.
-      const nested = (await this.git(['ls-files', '--others', '--exclude-standard', '-z'], path))
-        .split('\0')
-        .filter((p) => p.endsWith('/'));
-      for (const p of nested) {
-        const dir = resolve(path, p);
-        if (dir.startsWith(resolve(path) + sep)) rmSync(join(dir, '.git'), { recursive: true, force: true });
-      }
-      await this.git(['add', '--all'], path);
+      const gitlinks = await this.dropNestedRepos(path);
+      // A tracked submodule's pointer is never changed here, whatever was put in its folder.
+      await this.git(['add', '--all', '--', '.', ...gitlinks.map((p) => `:(exclude,literal)${p}`)], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
       if (!staged.trim()) return null;
       const name = await this.git(['config', 'user.name'], path).catch(() => '');
