@@ -157,6 +157,30 @@ export interface WireRepoDetails {
 export const loadRepoDetails = (call: Call, repoId: number): Promise<WireRepoDetails | null> =>
   call<WireRepoDetails>('repos.details', { id: repoId }).catch(optional(null));
 
+/** `items.links`: an issue or PR linked to the one shown (read-only GitHub data). */
+export interface WireLinkedItem {
+  repo: string;
+  number: number;
+  kind: 'issue' | 'pr';
+  title: string;
+  state: 'open' | 'closed';
+  merged: boolean;
+  url: string;
+  /** From the shown item's side: it closes the other, mentions it, or is mentioned there. */
+  relation: 'closes' | 'mentions' | 'mentioned-in';
+}
+
+export type LinksView =
+  | { state: 'loading' }
+  | { state: 'ok'; links: WireLinkedItem[] }
+  /** The daemon predates `items.links`. */
+  | { state: 'unsupported' }
+  | { state: 'error'; message: string };
+
+/** Null from an older daemon without the method. */
+export const loadLinks = (call: Call, itemId: number): Promise<WireLinkedItem[] | null> =>
+  call<WireLinkedItem[]>('items.links', { id: itemId }).catch(optional(null));
+
 const PAGE = 500;
 /** Enough for any list a person scrolls through; filters search this many per repo. */
 const MAX_ITEMS = 5000;

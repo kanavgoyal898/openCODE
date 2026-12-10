@@ -18,6 +18,7 @@ import {
   loadItems,
   loadOverview,
   loadRepoDetails,
+  loadLinks,
   loadThread,
   loadTriage,
   REFRESH_EVENTS,
@@ -25,6 +26,7 @@ import {
   type Detail,
   type Overview,
   type ThreadView,
+  type LinksView,
   type WireDraft,
 } from './data.js';
 import {
@@ -151,6 +153,7 @@ export function Dashboard(props: DashboardProps) {
   const [detail, setDetail] = useState<Detail | null>(null);
   /** The conversation of the item it names; a reply for an item no longer shown is ignored. */
   const [thread, setThread] = useState<{ itemId: number; view: ThreadView } | null>(null);
+  const [links, setLinks] = useState<{ itemId: number; view: LinksView } | null>(null);
   const [repoDetails, setRepoDetails] = useState<{ repoId: number; view: RepoDetailsView } | null>(null);
   const [allComments, setAllComments] = useState(false);
 
@@ -462,6 +465,35 @@ export function Dashboard(props: DashboardProps) {
       clearTimeout(t);
     };
   }, [conn, wantsThread, shownId, shownUpdatedAt, props.threadAfterMs]);
+  // Linked issues and PRs: like the comments, fetched once the cursor rests on an item. Any item
+  // can be mentioned elsewhere, so this doesn't wait for comments.
+  const hasDetail = !!detail;
+  useEffect(() => {
+    if (!conn || shownId === undefined || !hasDetail) return;
+    const id = shownId;
+    let live = true;
+    const t = setTimeout(() => {
+      loadLinks(conn.call.bind(conn), id).then(
+        (found) => {
+          if (live)
+            setLinks({ itemId: id, view: found ? { state: 'ok', links: found } : { state: 'unsupported' } });
+        },
+        (err: unknown) => {
+          if (!live) return;
+          setLinks((prev) =>
+            prev?.itemId === id && prev.view.state === 'ok'
+              ? prev
+              : { itemId: id, view: { state: 'error', message: describeError(err) } },
+          );
+        },
+      );
+    }, props.threadAfterMs ?? 600);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [conn, shownId, hasDetail, shownUpdatedAt, props.threadAfterMs]);
+  const linksView = links && links.itemId === shownId ? links.view : undefined;
   // The selected repo's details, fetched once the cursor rests on it (the daemon caches them).
   useEffect(() => {
     if (!conn || repoId === undefined) return;
@@ -555,6 +587,7 @@ export function Dashboard(props: DashboardProps) {
         ? wrapLines(
             detailLines(detail, Math.max(clock, Date.now()), {
               ...(threadView ? { thread: threadView } : {}),
+              ...(linksView ? { links: linksView } : {}),
               allComments,
             }),
             detailCols,
@@ -568,7 +601,7 @@ export function Dashboard(props: DashboardProps) {
             ],
             detailCols,
           ),
-    [detail, selectedId, selected, detailCols, clock, threadView, allComments],
+    [detail, selectedId, selected, detailCols, clock, threadView, linksView, allComments],
   );
   const viewLines: Line[] = useMemo(
     () =>

@@ -21,6 +21,7 @@ import {
   TriageOutputSchema,
   type DbHandle,
   type RequestFn,
+  type LinkedItem,
   type runClaude,
 } from '@opencode/core';
 import { draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
@@ -724,6 +725,122 @@ describe('handlers', () => {
     recordEvent(h.db, { type: 'claude.run', repoId: repo.id, costUsd: 9 }); // another item's profile
     const got = (await call('items.get', { id: item.id })) as { spentUsd: number };
     expect(got.spentUsd).toBeCloseTo(0.75);
+  });
+
+  it('links an item to the issues and PRs that mention it or that it mentions', async () => {
+    ghIssues[0] = issue(1, '2026-01-01T00:00:00Z', {
+      body: 'Fixes #2. See other/lib#3, other/lib#4 and `#7`.',
+    });
+    let timelines = 0;
+    let comments = 0;
+    const remote: number[] = [];
+    const linking: RequestFn = async (route, params) => {
+      if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/timeline') {
+        timelines++;
+        const source = {
+          number: 9,
+          title: 'Fix the crash',
+          state: 'closed',
+          html_url: 'https://github.com/other/app/pull/9',
+          pull_request: { merged_at: '2026-01-05T00:00:00Z' },
+          repository: { full_name: 'other/app' },
+        };
+        return {
+          status: 200,
+          headers: {},
+          data: [{ event: 'labeled' }, { event: 'cross-referenced', source: { issue: source } }],
+        };
+      }
+      if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/comments') {
+        comments++;
+        const c = {
+          id: 1,
+          body: 'Related: other/lib#5, and #2 again',
+          created_at: '2026-01-03T00:00:00Z',
+          updated_at: '2026-01-03T00:00:00Z',
+          user: { login: 'bob', type: 'User' },
+          author_association: 'NONE',
+        };
+        return { status: 200, headers: {}, data: [c] };
+      }
+      if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}' && params.owner === 'other') {
+        const n = params.issue_number as number;
+        remote.push(n);
+        if (n === 4) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            ...issue(n, '2026-01-01T00:00:00Z', { title: `Lib ${n}` }),
+            html_url: `https://github.com/other/lib/issues/${n}`,
+            labels: [],
+            comments: 0,
+          },
+        };
+      }
+      return request(route, params);
+    };
+    svc = makeService({ request: linking });
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const item = listItems(h.db).find((i) => i.number === 1)!;
+    await call('items.thread', { id: item.id }); // the dashboard's comments
+    const links = (await call('items.links', { id: item.id })) as LinkedItem[];
+    expect(
+      links.map(
+        (l) => `${l.kind} ${l.repo}#${l.number} ${l.relation} ${l.state}${l.merged ? ' merged' : ''}`,
+      ),
+    ).toEqual([
+      'pr other/app#9 mentioned-in closed merged',
+      'issue Octo/Repo#2 closes open', // from the local store, no request
+      'issue other/lib#3 mentions open',
+      'issue other/lib#5 mentions open', // from a comment
+    ]); // other/lib#4 is gone; `#7` is code
+    expect(links[1]!.title).toBe('Issue 2');
+    expect(remote.sort()).toEqual([3, 4, 5]);
+    expect(comments).toBe(1); // shared with items.thread
+    await call('items.links', { id: item.id });
+    expect(timelines).toBe(1); // cached
+  });
+
+  it('looks up at most ten referenced items on GitHub, and does not cache a failure', async () => {
+    const refs = Array.from({ length: 12 }, (_, i) => `x/y#${i + 1}`).join(' ');
+    ghIssues[0] = issue(1, '2026-01-01T00:00:00Z', { body: refs });
+    let fetched = 0;
+    let failTimeline = true;
+    const many: RequestFn = async (route, params) => {
+      if (route.endsWith('/timeline')) {
+        if (failTimeline) {
+          failTimeline = false;
+          throw new Error('GitHub is down');
+        }
+        return { status: 200, headers: {}, data: [] };
+      }
+      if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}' && params.owner === 'x') {
+        fetched++;
+        const n = params.issue_number as number;
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            ...issue(n, '2026-01-01T00:00:00Z'),
+            html_url: `https://github.com/x/y/issues/${n}`,
+            labels: [],
+            comments: 0,
+          },
+        };
+      }
+      return request(route, params);
+    };
+    svc = makeService({ request: many });
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const item = listItems(h.db).find((i) => i.number === 1)!;
+    await expect(call('items.links', { id: item.id })).rejects.toThrow('GitHub is down');
+    expect(fetched).toBe(0);
+    const links = (await call('items.links', { id: item.id })) as LinkedItem[];
+    expect(links).toHaveLength(10);
+    expect(fetched).toBe(10);
   });
 
   it('serves repository details for the dashboard, shared and cached', async () => {
