@@ -137,6 +137,26 @@ export const THREAD_MAX = 40;
 export const loadThread = (call: Call, itemId: number): Promise<WireComment[] | null> =>
   call<WireComment[]>('items.thread', { id: itemId, max: THREAD_MAX }).catch(optional(null));
 
+/** `repos.details`: what GitHub says about a repository (read-only, cached by the daemon). */
+export interface WireRepoDetails {
+  description: string | null;
+  stars: number;
+  forks: number;
+  watchers: number;
+  openIssues: number;
+  language: string | null;
+  license: string | null;
+  topics: string[];
+  archived: boolean;
+  pushedAt: string | null;
+  htmlUrl: string;
+  contributors: number | null;
+}
+
+/** Null from an older daemon without the method. */
+export const loadRepoDetails = (call: Call, repoId: number): Promise<WireRepoDetails | null> =>
+  call<WireRepoDetails>('repos.details', { id: repoId }).catch(optional(null));
+
 const PAGE = 500;
 /** Enough for any list a person scrolls through; filters search this many per repo. */
 const MAX_ITEMS = 5000;

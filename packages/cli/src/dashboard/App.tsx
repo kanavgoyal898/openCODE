@@ -17,6 +17,7 @@ import {
   loadGroup,
   loadItems,
   loadOverview,
+  loadRepoDetails,
   loadThread,
   loadTriage,
   REFRESH_EVENTS,
@@ -61,7 +62,8 @@ import {
   type WireRepo,
 } from './model.js';
 import { fitHints, footerHints, HELP_ROWS } from './keys.js';
-import { paneLayout, repoBadges } from './layout.js';
+import { paneLayout } from './layout.js';
+import { repoPanelLines, type RepoDetailsView } from './repo-panel.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
 import {
   initialState,
@@ -149,6 +151,7 @@ export function Dashboard(props: DashboardProps) {
   const [detail, setDetail] = useState<Detail | null>(null);
   /** The conversation of the item it names; a reply for an item no longer shown is ignored. */
   const [thread, setThread] = useState<{ itemId: number; view: ThreadView } | null>(null);
+  const [repoDetails, setRepoDetails] = useState<{ repoId: number; view: RepoDetailsView } | null>(null);
   const [allComments, setAllComments] = useState(false);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -459,6 +462,32 @@ export function Dashboard(props: DashboardProps) {
       clearTimeout(t);
     };
   }, [conn, wantsThread, shownId, shownUpdatedAt, props.threadAfterMs]);
+  // The selected repo's details, fetched once the cursor rests on it (the daemon caches them).
+  useEffect(() => {
+    if (!conn || repoId === undefined) return;
+    const id = repoId;
+    let live = true;
+    const t = setTimeout(() => {
+      loadRepoDetails(conn.call.bind(conn), id).then(
+        (details) => {
+          if (live)
+            setRepoDetails({
+              repoId: id,
+              view: details ? { state: 'ok', details } : { state: 'unsupported' },
+            });
+        },
+        (err: unknown) => {
+          if (live) setRepoDetails({ repoId: id, view: { state: 'error', message: describeError(err) } });
+        },
+      );
+    }, props.threadAfterMs ?? 600);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [conn, repoId, props.threadAfterMs]);
+  const repoDetailsView: RepoDetailsView =
+    repoDetails && repoDetails.repoId === repoId ? repoDetails.view : { state: 'loading' };
   const threadView = useMemo<ThreadView | undefined>(
     () => (wantsThread ? (thread?.itemId === shownId ? thread.view : { state: 'loading' }) : undefined),
     [wantsThread, thread, shownId],
@@ -510,11 +539,7 @@ export function Dashboard(props: DashboardProps) {
   const repoLabel = Math.max(
     0,
     ...tree.map((t) =>
-      t.type === 'owner'
-        ? t.owner.length + String(t.count).length + 5
-        : repoLabelText(t).length +
-          2 +
-          repoBadges(overview?.counts[t.repo.id]).reduce((n, b) => n + b.length + 1, 0),
+      t.type === 'owner' ? t.owner.length + String(t.count).length + 5 : repoLabelText(t).length + 2,
     ),
   );
   const layout = paneLayout(columns, ui.pane, repoLabel);
@@ -1652,12 +1677,18 @@ export function Dashboard(props: DashboardProps) {
       />
     );
   } else {
-    const repoPane = (
-      <Pane title="Repositories" width={layout.repos} height={bodyHeight} focused={ui.pane === 'repos'}>
+    // The details panel takes the bottom of the column when there is room for the list too.
+    const panelHeight = repo && bodyHeight >= 20 ? Math.min(12, Math.floor(bodyHeight / 2)) : 0;
+    const treeHeight = bodyHeight - panelHeight;
+    const panelLines = repo
+      ? wrapLines(repoPanelLines(repo, repoDetailsView, overview?.counts[repo.id]), layout.repos - 4)
+      : [];
+    const repoTreePane = (
+      <Pane title="Repositories" width={layout.repos} height={treeHeight} focused={ui.pane === 'repos'}>
         {repos.length === 0 ? (
           <Text dimColor>{overview ? 'No repos yet.\nPress n to watch one.' : 'Loading…'}</Text>
         ) : (
-          window(tree, ui.repoIndex, innerHeight).map(({ value: t, index }) => {
+          window(tree, ui.repoIndex, treeHeight - 4).map(({ value: t, index }) => {
             const sel = index === ui.repoIndex;
             if (t.type === 'owner')
               return (
@@ -1669,27 +1700,48 @@ export function Dashboard(props: DashboardProps) {
               );
             const r = t.repo;
             const c = overview?.counts[r.id];
+            // One mark for "something here for you": new items (yellow) or suggested notes (magenta).
+            const mark = c?.unseen ? 'yellow' : c?.suggestedNotes ? 'magenta' : undefined;
             return (
-              <Box key={r.id} justifyContent="space-between">
+              <Text key={r.id} wrap="truncate-end">
+                <Text color={mark}>{mark ? '●' : ' '}</Text>
                 <Text
-                  wrap="truncate-end"
                   inverse={sel && ui.pane === 'repos'}
                   bold={sel}
                   dimColor={r.settings.paused === true && !sel}
                 >
-                  {r.settings.paused ? '‖ ' : '  '}
+                  {r.settings.paused ? '‖' : ' '}
                   {repoLabelText(t)}
                 </Text>
-                {repoBadges(c).map((b) => (
-                  <Box key={b} flexShrink={0}>
-                    <Text color={b.endsWith(' new') ? 'yellow' : 'magenta'}>{` ${b}`}</Text>
-                  </Box>
-                ))}
-              </Box>
+                {/* Without room for the details panel, the counts stay on the row. */}
+                {panelHeight === 0 && c?.unseen ? <Text color="yellow">{` ${c.unseen} new`}</Text> : null}
+                {panelHeight === 0 && c?.suggestedNotes ? (
+                  <Text color="magenta">{` ${c.suggestedNotes} notes`}</Text>
+                ) : null}
+              </Text>
             );
           })
         )}
       </Pane>
+    );
+    const repoPane = (
+      <Box flexDirection="column">
+        {repoTreePane}
+        {panelHeight && repo ? (
+          <Pane
+            title={`${repo.owner}/${repo.name}`}
+            width={layout.repos}
+            height={panelHeight}
+            focused={false}
+          >
+            {panelLines.slice(0, panelHeight - 4).map((l, i) => (
+              <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
+                {l.text || ' '}
+              </Text>
+            ))}
+          </Pane>
+        ) : null}
+      </Box>
     );
     const counts = repo ? overview?.counts[repo.id]?.byKind : undefined;
     const tabs = (

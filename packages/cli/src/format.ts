@@ -84,6 +84,15 @@ const seconds = (date: Date | string, now: number) => {
   return Number.isNaN(t) ? null : Math.max(0, Math.round((now - t) / 1000));
 };
 
+/** A count for a narrow column: 999, 1.2k, 15k, 1.5m. */
+export function compactNumber(n: number): string {
+  const short = (v: number, unit: string) =>
+    `${v < 10 ? (Math.floor(v * 10) / 10).toString() : Math.floor(v)}${unit}`;
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return short(n / 1000, 'k');
+  return short(n / 1_000_000, 'm');
+}
+
 export const usd = (n: number) => `$${n.toFixed(n !== 0 && n < 0.01 ? 4 : 2)}`;
 /** "$1.20 of $5.00", or "$1.20 (no daily limit)" when `budget.dailyUsd` is off. */
 export const spendOf = (spent: number, limit: number | null) =>

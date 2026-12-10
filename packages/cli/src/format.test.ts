@@ -13,6 +13,7 @@ import {
   limitsCompact,
   meter,
   untilText,
+  compactNumber,
 } from './format.js';
 
 describe('format', () => {
@@ -154,5 +155,18 @@ describe('Claude plan usage', () => {
   it('says when nothing is known yet', () => {
     expect(limitLines(null)[0]).toMatch(/not known yet/);
     expect(limitsCompact(undefined)).toBeNull();
+  });
+
+  it('compacts counts for a narrow column', () => {
+    expect([0, 999, 1000, 1234, 15_300, 999_999, 1_500_000, 25_000_000].map(compactNumber)).toEqual([
+      '0',
+      '999',
+      '1k',
+      '1.2k',
+      '15k',
+      '999k',
+      '1.5m',
+      '25m',
+    ]);
   });
 });

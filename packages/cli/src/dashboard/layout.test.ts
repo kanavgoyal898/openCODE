@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { paneLayout, repoBadges } from './layout.js';
+import { paneLayout } from './layout.js';
 
 describe('pane layout', () => {
   it('shows three panes when wide, the repos only as wide as their names, the detail widest', () => {
@@ -21,11 +21,5 @@ describe('pane layout', () => {
 
   it('shows one pane at a time on a narrow terminal', () => {
     expect(paneLayout(80, 'detail', 15)).toEqual({ show: ['detail'], repos: 80, items: 80, detail: 80 });
-  });
-
-  it('names the badges in the singular and plural', () => {
-    expect(repoBadges({ unseen: 2, suggestedNotes: 1 })).toEqual(['2 new', '1 note']);
-    expect(repoBadges({ suggestedNotes: 3 })).toEqual(['3 notes']);
-    expect(repoBadges(undefined)).toEqual([]);
   });
 });

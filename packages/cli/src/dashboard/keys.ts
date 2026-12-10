@@ -59,7 +59,7 @@ export const HELP_GROUPS: readonly { title: string; keys: readonly Hint[] }[] = 
   {
     title: 'Marks in the list',
     keys: [
-      ['●', 'not looked at yet'],
+      ['●', 'not looked at yet (on a repo: new items, or notes in magenta)'],
       ['*', 'starred'],
       ...[...new Map(Object.values(PROGRESS).map((p) => [p.mark, p.label])).entries()],
       [QUEUED.mark, QUEUED.label],

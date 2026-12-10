@@ -32,6 +32,7 @@ import {
   enrichPullRequest,
   ensureProfile,
   fetchThread,
+  fetchRepoDetails,
   exportDb,
   findItem,
   findRepo,
@@ -99,6 +100,7 @@ import {
   type RequestFn,
   runClaude,
   type ThreadComment,
+  type RepoDetails,
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
@@ -190,6 +192,8 @@ export class DaemonService {
    * promise, so concurrent requests share one fetch. Memory only, never persisted.
    */
   private readonly threads = new Map<string, { thread: Promise<ThreadComment[]>; at: number }>();
+  /** Repository details for the dashboard, per repo id (read-only GitHub data, never stored). */
+  private readonly repoDetails = new Map<number, { details: Promise<RepoDetails>; at: number }>();
 
   constructor(private readonly o: DaemonServiceOptions) {
     this.config = o.config;
@@ -550,6 +554,20 @@ export class DaemonService {
         changed(repo.id);
         this.background(this.pollJob(repo.id, 'user'));
         return getRepo(db, repo.id);
+      }),
+      /** Description, stars, forks, contributors… for the dashboard's details panel (cached). */
+      'repos.details': h(RepoRef, ({ id }) => {
+        const repo = getRepo(db, id);
+        const hit = this.repoDetails.get(id);
+        if (hit && Date.now() - hit.at < REPO_DETAILS_TTL_MS) return hit.details;
+        const details = fetchRepoDetails(this.o.request, repo.owner, repo.name);
+        const entry = { details, at: Date.now() };
+        // A failed fetch is not cached; only drop this entry, never a newer one.
+        details.catch(() => {
+          if (this.repoDetails.get(id) === entry) this.repoDetails.delete(id);
+        });
+        this.repoDetails.set(id, entry);
+        return details;
       }),
       /** The check commands an implementation of this repo will run, and where each comes from. */
       'repos.checks': h(RepoRef, ({ id }) => {
@@ -996,6 +1014,8 @@ export class DaemonService {
 const THREAD_CACHE_SIZE = 200;
 /** How long a fetched conversation is reused, even if the item looks unchanged. */
 const THREAD_CACHE_TTL_MS = 5 * 60_000;
+/** Stars and forks change slowly: ask GitHub at most once an hour per repo. */
+const REPO_DETAILS_TTL_MS = 60 * 60_000;
 
 /** Recursive merge of plain objects (arrays and scalars replace). */
 function deepMerge(base: unknown, patch: unknown): unknown {

@@ -496,7 +496,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('[bug]');
     await ui.press('p');
     await ui.waitFor('3 suggested notes (m)');
-    await ui.waitFor(/octo\/repo\s+3 notes/); // the repo badge, not the detail pane's line
+    await ui.waitFor('3 notes to review'); // in the repository details panel // the repo badge, not the detail pane's line
 
     await ui.press('m');
     let s = await ui.waitFor('Memory · octo/repo');
@@ -552,7 +552,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('p');
-    await ui.waitFor(/octo\/repo\s+2 notes/);
+    await ui.waitFor('2 notes to review');
     await ui.press('m');
     await ui.waitFor('Suggested by Claude (2)');
     // Regression: dismissing the last entry moves the highlight to what y would act on.
@@ -750,6 +750,26 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     // The next row down is the Backlog group, right under the two lines of the title.
     await ui.press(KEY.down, KEY.enter);
     await ui.waitFor(/file is empty {2,}│[^\n]*\n[^\n]*▾ Backlog/);
+    ui.app.unmount();
+  });
+
+  it("shows the selected repository's details under the list", async () => {
+    await addRepo();
+    const ui = mount();
+    const s = await ui.waitFor(/1\.2k stars[\s\S]*56 forks/);
+    expect(s).toContain('7 contributors');
+    expect(s).toContain('A test repository');
+    expect(s).toContain('TypeScript  ·  MIT');
+    expect(s).toContain('2 issues  ·  1 PR open');
+    ui.app.unmount();
+  });
+
+  it('keeps the counts on the repo row when the terminal is too short for the details panel', async () => {
+    await addRepo();
+    daemon.h.db.update(items).set({ seen: false, status: 'new' }).run(); // new work, not looked at
+    const ui = mount({ columns: 140, rows: 20 });
+    const s = await ui.waitFor(/octo\/repo +\d+ new/);
+    expect(s).not.toContain('stars');
     ui.app.unmount();
   });
 

@@ -358,7 +358,7 @@ flowchart TB
   status["<b>Status line</b><br/>openCODE ● connected · queue 0 running, 1 waiting · today $0.42 of $5.00"]
   subgraph panes[" "]
     direction LR
-    repos["<b>Repos</b><br/>facebook/react  2 new<br/>octo/lib<br/>‖ old/repo (paused)"]
+    repos["<b>Repositories</b><br/>● facebook/react<br/>▾ octo (2): lib, cli<br/>‖ old/repo (paused)<br/><b>Details</b>: 2 new · 230k stars · 47k forks"]
     items["<b>facebook/react · polled 2m ago</b><br/>Issues 41 · Pull requests 2<br/>●* ◐ #12 Crash when the config is empty · 2h<br/>· #108 Question about the roadmap · 3d<br/>▸ Backlog (37)<br/>▸ Done and ignored (12)"]
     detail["<b>The selected item</b><br/>Crash when the config is empty<br/>Next: a post the reply · i implement<br/>Waiting for you: comment draft<br/>Plan · effort S · sonnet · $0.08<br/>Triage · Description · Comments"]
     repos --> items --> detail
@@ -536,7 +536,7 @@ opencode note dismiss 13                 # never suggested again
 
 `opencode show <ref>` has a **Memory** section saying which profile revision and notes the latest plan used, and how many suggestions are waiting. Accepted notes behave like your own (`note edit`, `note rm`); duplicates of existing or dismissed notes are skipped, and at most 20 suggestions wait per repo.
 
-In the dashboard, press **m** for the same view. A repo with suggestions waiting shows `2 notes` (in magenta) in the repo list, and the detail pane and the message after a run point to them. In the Memory view:
+In the dashboard, press **m** for the same view. A repo with suggestions waiting gets a magenta `●` in the repo list and `2 notes to review` in its details panel, and the detail pane and the message after a run point to them. In the Memory view:
 
 | Key     | Action                                                                       |
 | ------- | ---------------------------------------------------------------------------- |
