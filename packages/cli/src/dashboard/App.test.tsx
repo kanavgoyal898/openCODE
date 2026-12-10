@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { eq } from 'drizzle-orm';
 import { render } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
@@ -725,6 +726,30 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('▾ octo (2)');
     await ui.press(KEY.enter);
     await ui.waitFor('▸ octo (2)');
+    ui.app.unmount();
+  });
+
+  it('wraps a long title onto a second line in the list, and moves by whole rows', async () => {
+    await addRepo();
+    const one = daemon.h.db
+      .select()
+      .from(items)
+      .all()
+      .find((i) => i.number === 1 && i.kind === 'issue')!;
+    daemon.h.db
+      .update(items)
+      .set({
+        title: 'Crash on start when the config file is empty',
+        status: 'new',
+      })
+      .where(eq(items.id, one.id))
+      .run();
+    const ui = mount();
+    // The end of the title is on the line under it, not cut with "…".
+    await ui.waitFor(/#1 {2}Crash on start when the config {2,}11mo[^\n]*\n[^\n]*│ {10}file is empty {2,}│/);
+    // The next row down is the Backlog group, right under the two lines of the title.
+    await ui.press(KEY.down, KEY.enter);
+    await ui.waitFor(/file is empty {2,}│[^\n]*\n[^\n]*▾ Backlog/);
     ui.app.unmount();
   });
 

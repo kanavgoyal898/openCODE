@@ -277,12 +277,56 @@ export function rowText(
   cols: number,
   numWidth: number,
   now = Date.now(),
-): { num: string; title: string; age: string } {
+): { num: string; title: string[]; age: string } {
   const num = `#${item.number}`.padStart(numWidth + 1);
   const age = shortAge(item.ghUpdatedAt, now).padStart(4);
   // Marks (4), ' num ' and ' title ' (2 spaces each), then the age.
   const room = Math.max(1, cols - 4 - (num.length + 2) - 2 - age.length);
-  return { num, title: fitTo(title, room), age };
+  return { num, title: wrapTitle(title, room), age };
+}
+
+/**
+ * A title in at most two lines of exactly `cols` columns: it breaks at the last space that fits
+ * (or mid-word if there is none), and only the second line is cut with "…".
+ */
+export function wrapTitle(title: string, cols: number): string[] {
+  if (width(title) <= cols) return [fitTo(title, cols)];
+  let first = '';
+  let lastSpace = -1;
+  for (const { segment } of graphemes.segment(title)) {
+    if (width(first + segment) > cols) break;
+    if (segment === ' ') lastSpace = first.length;
+    first += segment;
+  }
+  if (lastSpace > 0) first = first.slice(0, lastSpace);
+  const rest = title.slice(first.length).trimStart();
+  return [fitTo(first.trimEnd(), cols), fitTo(rest, cols)];
+}
+
+/**
+ * Which rows of a list with these heights (in lines) fit `height` lines with row `index` fully in
+ * view: about half the room above it, then what fits below, then more above if the end is near.
+ */
+export function windowByHeight(
+  heights: readonly number[],
+  index: number,
+  height: number,
+): { start: number; end: number } {
+  if (!heights.length) return { start: 0, end: 0 };
+  const i = Math.max(0, Math.min(index, heights.length - 1));
+  const h = Math.max(1, height);
+  let start = i;
+  let end = i + 1;
+  let used = heights[i]!;
+  const above = Math.floor((h - used) / 2);
+  let usedAbove = 0;
+  while (start > 0 && usedAbove + heights[start - 1]! <= above) {
+    usedAbove += heights[--start]!;
+    used += heights[start]!;
+  }
+  while (end < heights.length && used + heights[end]! <= h) used += heights[end++]!;
+  while (start > 0 && used + heights[start - 1]! <= h) used += heights[--start]!;
+  return { start, end };
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
