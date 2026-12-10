@@ -151,8 +151,11 @@ const DEPENDENCY_FILES = new Set([
 ]);
 
 /** Whether a path is a dependency manifest or lockfile. */
-export const isDependencyFile = (p: string) =>
-  DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p);
+export const isDependencyFile = (p: string) => {
+  const name = p.split('/').pop() ?? '';
+  // requirements.txt, requirements-dev.txt, ...: compared as text, not with a regex.
+  return DEPENDENCY_FILES.has(name) || (name.startsWith('requirements') && name.endsWith('.txt'));
+};
 
 /** Whether the worktree's dependency files differ from `base` (committed or not). */
 export async function dependenciesChanged(

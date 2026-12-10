@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
+  isDependencyFile,
   resolveSetupCommand,
   runSetup,
   hostExecutor,
@@ -320,5 +321,16 @@ describe('runSetup', () => {
     expect(r.exitCode).toBe(1);
     // A later install (no `fail`) never throws.
     expect((await runSetup(fakeMirror(), dir, setup('repo setting'), { exec, env: {} })).exitCode).toBe(1);
+  });
+});
+
+describe('isDependencyFile', () => {
+  it('knows manifests, lockfiles and requirements files anywhere in the tree', () => {
+    for (const p of ['package.json', 'web/bun.lock', 'requirements.txt', 'py/requirements-dev.txt']) {
+      expect(isDependencyFile(p)).toBe(true);
+    }
+    for (const p of ['src/index.ts', 'requirements/notes.md', 'my-requirements.txt']) {
+      expect(isDependencyFile(p)).toBe(false);
+    }
   });
 });
