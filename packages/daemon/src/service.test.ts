@@ -781,8 +781,10 @@ describe('handlers', () => {
       return request(route, params);
     };
     svc = makeService({ request: linking });
-    await call('repos.add', { owner: 'octo', name: 'repo' });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
+    // The item has a comment, so its thread is read for references too.
+    upsertItem(h.db, repo.id, normalizeIssue({ ...ghIssues[0]!, html_url: 'u', labels: [], comments: 1 }));
     const item = listItems(h.db).find((i) => i.number === 1)!;
     await call('items.thread', { id: item.id }); // the dashboard's comments
     const links = (await call('items.links', { id: item.id })) as LinkedItem[];
@@ -803,12 +805,14 @@ describe('handlers', () => {
     expect(timelines).toBe(1); // cached
   });
 
-  it('looks up at most ten referenced items on GitHub, and does not cache a failure', async () => {
+  it('looks up at most five referenced items on GitHub, and does not cache a failure', async () => {
     const refs = Array.from({ length: 12 }, (_, i) => `x/y#${i + 1}`).join(' ');
     ghIssues[0] = issue(1, '2026-01-01T00:00:00Z', { body: refs });
     let fetched = 0;
+    let commentReads = 0;
     let failTimeline = true;
     const many: RequestFn = async (route, params) => {
+      if (route.endsWith('/comments')) commentReads++;
       if (route.endsWith('/timeline')) {
         if (failTimeline) {
           failTimeline = false;
@@ -839,8 +843,9 @@ describe('handlers', () => {
     await expect(call('items.links', { id: item.id })).rejects.toThrow('GitHub is down');
     expect(fetched).toBe(0);
     const links = (await call('items.links', { id: item.id })) as LinkedItem[];
-    expect(links).toHaveLength(10);
-    expect(fetched).toBe(10);
+    expect(links).toHaveLength(5);
+    expect(fetched).toBe(5);
+    expect(commentReads).toBe(0); // an issue without comments: no thread request
   });
 
   it('serves repository details for the dashboard, shared and cached', async () => {

@@ -233,10 +233,14 @@ export class DaemonService {
     const item = getItem(db, id);
     const repo = getRepo(db, item.repoId);
     const [mentionedIn, thread] = await Promise.all([
-      fetchCrossReferences(this.o.request, repo.owner, repo.name, item.number),
+      // The newest 100 events: at most two requests (the first page and the last).
+      fetchCrossReferences(this.o.request, repo.owner, repo.name, item.number, 100),
       // The same request as the dashboard's comments, so the two share one fetch. The comments
       // only add references: without them the links still show.
-      this.threadFor(id, LINKS_THREAD_MAX).catch(() => [] as ThreadComment[]),
+      // An issue without comments has nothing to read there: no request.
+      item.kind === 'issue' && !item.commentsCount
+        ? Promise.resolve([] as ThreadComment[])
+        : this.threadFor(id, LINKS_THREAD_MAX).catch(() => [] as ThreadComment[]),
     ]);
     const refs = new Map<string, ItemReference>();
     for (const text of [item.body, ...thread.map((c) => c.body)])
@@ -1097,7 +1101,7 @@ const THREAD_CACHE_TTL_MS = 5 * 60_000;
 /** The dashboard's comment count (`THREAD_MAX` there), so links and comments share one fetch. */
 const LINKS_THREAD_MAX = 40;
 /** At most this many referenced items not in the local store are looked up on GitHub. */
-const LINKS_FETCH_MAX = 10;
+const LINKS_FETCH_MAX = 5;
 /** Stars and forks change slowly: ask GitHub at most once an hour per repo. */
 const REPO_DETAILS_TTL_MS = 60 * 60_000;
 
