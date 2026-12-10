@@ -679,6 +679,35 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('groups repositories by owner; enter folds an owner, and repo keys need a repository', async () => {
+    const c = await daemon.control.connect();
+    for (const [owner, name] of [
+      ['octo', 'repo'],
+      ['octo', 'api'],
+      ['zed', 'tool'],
+    ])
+      await c.call('repos.add', { owner, name });
+    c.close();
+    await daemon.settle();
+    const ui = mount();
+    await ui.waitFor(/Repositories[\s\S]*▾ octo \(2\)[\s\S]* {4}api[\s\S]* {4}repo[\s\S]*zed\/tool/);
+    await ui.press(KEY.left);
+    await ui.press(KEY.up, KEY.up, KEY.up); // to the owner's row at the top
+    await ui.press(KEY.enter);
+    const s = await ui.waitFor('▸ octo (2)');
+    expect(s).not.toMatch(/ {4}api/);
+    // On an owner's row, pausing needs a repository.
+    await ui.press(' ');
+    await ui.waitFor('Select a repository');
+    const after = await daemon.control.connect();
+    const repos = await after.call<{ settings: { paused?: boolean } }[]>('repos.list');
+    after.close();
+    expect(repos.every((r) => !r.settings.paused)).toBe(true);
+    await ui.press(KEY.enter);
+    await ui.waitFor('▾ octo (2)');
+    ui.app.unmount();
+  });
+
   it('shows the items and the detail side by side on a medium terminal', async () => {
     await addRepo();
     const ui = mount({ columns: 100, rows: 30 });

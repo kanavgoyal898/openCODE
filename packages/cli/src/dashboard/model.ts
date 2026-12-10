@@ -297,6 +297,45 @@ export function fitTo(text: string, cols: number): string {
   return out + '…' + ' '.repeat(Math.max(0, cols - 1 - width(out)));
 }
 
+/** A row of the Repositories pane: an owner with several repos, or a repo. */
+export type RepoRow =
+  | { type: 'owner'; owner: string; count: number; open: boolean }
+  | { type: 'repo'; repo: WireRepo; depth: 0 | 1 };
+
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+
+/**
+ * The Repositories pane as a tree: an owner with two or more repos is a row of its own (collapsed
+ * unless open) with its repos indented under it; an owner with one repo is a single row. Owners and
+ * repos are sorted by name, ignoring case.
+ */
+export function repoTree(repos: readonly WireRepo[], collapsed: ReadonlySet<string>): RepoRow[] {
+  const owners = new Map<string, WireRepo[]>();
+  for (const r of repos) {
+    const key = r.owner.toLowerCase();
+    owners.set(key, [...(owners.get(key) ?? []), r]);
+  }
+  const rows: RepoRow[] = [];
+  for (const [key, list] of [...owners].sort(([a], [b]) => byName(a, b))) {
+    const sorted = [...list].sort((a, b) => byName(a.name, b.name));
+    if (sorted.length === 1) {
+      rows.push({ type: 'repo', repo: sorted[0]!, depth: 0 });
+      continue;
+    }
+    const open = !collapsed.has(key);
+    rows.push({ type: 'owner', owner: sorted[0]!.owner, count: sorted.length, open });
+    if (open) rows.push(...sorted.map((repo): RepoRow => ({ type: 'repo', repo, depth: 1 })));
+  }
+  return rows;
+}
+
+/** Where a repo is in the tree: its own row, or its owner's row while that is collapsed. */
+export function repoRowIndex(rows: readonly RepoRow[], repo: WireRepo): number {
+  const own = rows.findIndex((r) => r.type === 'repo' && r.repo.id === repo.id);
+  if (own >= 0) return own;
+  return rows.findIndex((r) => r.type === 'owner' && r.owner.toLowerCase() === repo.owner.toLowerCase());
+}
+
 /** The item pane's title context for a repo: when it was last polled, and lazy/paused. */
 export function repoMeta(repo: WireRepo, now = Date.now()): string[] {
   const out: string[] = [];

@@ -72,7 +72,12 @@ const request: RequestFn = async (route, params) => {
     return {
       status: 200,
       headers: {},
-      data: { name: 'repo', owner: { login: 'octo' }, default_branch: 'main' },
+      // Echo the requested repo in GitHub's canonical (here: lower) case, so tests can watch several.
+      data: {
+        name: String(params.repo).toLowerCase(),
+        owner: { login: String(params.owner).toLowerCase() },
+        default_branch: 'main',
+      },
     };
   }
   if (route === 'GET /repos/{owner}/{repo}/issues') {
