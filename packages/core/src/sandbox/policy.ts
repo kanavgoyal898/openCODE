@@ -51,6 +51,11 @@ export interface SandboxPolicy {
   allowedDomains: string[];
   /** Where package managers keep their caches (written to the run's environment). */
   cacheDir: string;
+  /**
+   * Where openCODE's own sandbox settings live: created fresh (mkdtemp, 0700) for each run, and
+   * write-denied. Set by `prepareSandbox`.
+   */
+  settingsDir?: string;
   tmpDir: string;
 }
 
@@ -217,7 +222,7 @@ export function sandboxPolicy(
  * Package managers write caches under the home folder, which a sandboxed run can't: point them at
  * this repository's cache (kept between runs, so installs are fast) and the run's temp folder.
  */
-export function sandboxEnv(p: SandboxPolicy): Record<string, string> {
+export function sandboxEnv(p: SandboxPolicy, base: NodeJS.ProcessEnv = {}): Record<string, string> {
   const c = (sub: string) => join(p.cacheDir, sub);
   return {
     TMPDIR: p.tmpDir,
@@ -232,7 +237,8 @@ export function sandboxEnv(p: SandboxPolicy): Record<string, string> {
     GOCACHE: c('go/build'),
     CARGO_HOME: c('cargo'),
     GRADLE_USER_HOME: c('gradle'),
-    MAVEN_OPTS: `-Dmaven.repo.local=${c('m2')}`,
+    // Added to the user's own options, never replacing them.
+    MAVEN_OPTS: [base.MAVEN_OPTS?.trim(), `-Dmaven.repo.local=${c('m2')}`].filter(Boolean).join(' '),
     BUNDLE_USER_HOME: c('bundle'),
     GEM_HOME: c('gem'),
   };

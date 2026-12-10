@@ -387,7 +387,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION, env);
     // Package managers cache in the repository's cache, which the sandbox lets them write.
     for (const d of [sandbox.cacheDir, sandbox.tmpDir]) mkdirSync(d, { recursive: true });
-    env = { ...env, ...sandboxEnv(sandbox) };
+    env = { ...env, ...sandboxEnv(sandbox, env) };
   }
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const jsonSchema = opts.schema ? toCliJsonSchema(opts.schema) : undefined;
@@ -499,7 +499,8 @@ export async function checkClaudeCli(
 ): Promise<string> {
   let out: string;
   try {
-    out = await run(bin, ['--version'], env ? { env } : {});
+    // A hung CLI (an update prompt, say) must not hang whoever asked.
+    out = await run(bin, ['--version'], { timeout: 15_000, ...(env ? { env } : {}) });
   } catch {
     throw new ClaudeCliError(
       `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,

@@ -1,4 +1,6 @@
 import type { z } from 'zod';
+import type { SandboxAvailability } from '../sandbox/detect.js';
+import type { SandboxPolicy } from '../sandbox/policy.js';
 import { reserveBudget, type BudgetLedger } from '../budget.js';
 import { computeInputHash, type CacheKeyInput } from '../cache.js';
 import { ANALYSIS_SYSTEM_PROMPT } from '../claude/profile-prompt.js';
@@ -73,8 +75,12 @@ export interface AnalysisDeps {
   mirrorFor: (repo: Repo) => RepoMirror;
   /** Injected for tests. */
   runner?: typeof runClaude;
-  /** Runs check commands (lint, tests); the host shell unless replaced (tests, a sandbox). */
+  /** Runs check commands (lint, tests) when the sandbox is off; tests inject one. */
   exec?: CommandExecutor;
+  /** Can this machine sandbox an approved run? Default: probe the OS and Claude Code (tests inject). */
+  sandboxCheck?: () => Promise<SandboxAvailability>;
+  /** The executor for a sandbox policy. Default: the sandbox runtime (tests inject). */
+  sandboxExec?: (policy: SandboxPolicy) => CommandExecutor;
 }
 
 export type ModelTier = 'triage' | 'plan' | 'deep';

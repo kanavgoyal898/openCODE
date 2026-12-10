@@ -23,6 +23,7 @@ import {
   type RequestFn,
   type LinkedItem,
   type runClaude,
+  hostExecutor,
 } from '@opencode/core';
 import { draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -147,6 +148,9 @@ function makeService(over: Partial<ConstructorParameters<typeof DaemonService>[0
     cloneUrl: () => `file://${src}`,
     runner,
     notifier,
+    // No real sandbox in tests: say it's available, and run the commands on the host.
+    sandboxCheck: async () => ({ ok: true }),
+    sandboxExec: () => hostExecutor,
     ...over,
   });
   s.setEmitter({ notify: (m, p) => events.push([m, p]), subscriberCount: () => subscribers });
@@ -538,6 +542,46 @@ describe('repos.add + polling', () => {
     release();
     await removed;
     expect(listItems(h.db)).toEqual([]);
+  });
+
+  it("doesn't let a slow or failing sandbox probe hold up status", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      let finish!: (a: { ok: true }) => void;
+      svc = makeService({ sandboxCheck: () => new Promise((r) => (finish = r)) });
+      const st = call('status');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await st).toMatchObject({ sandbox: { enabled: true, available: null } });
+      finish({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await call('status')).toMatchObject({ sandbox: { enabled: true, available: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+    svc = makeService({ sandboxCheck: async () => Promise.reject(new Error('boom')) });
+    expect(await call('status')).toMatchObject({
+      sandbox: { enabled: true, available: false, reason: expect.stringContaining('boom') },
+    });
+  });
+
+  it('reports the sandbox: on and usable, unusable with the fix (probed once), or off', async () => {
+    expect(await call('status')).toMatchObject({ sandbox: { enabled: true, available: true } });
+    const check = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'socat is not installed',
+      fix: 'install socat',
+    }));
+    svc = makeService({ sandboxCheck: check });
+    const want = { enabled: true, available: false, reason: 'socat is not installed', fix: 'install socat' };
+    expect(await call('status')).toMatchObject({ sandbox: want });
+    expect(await call('status')).toMatchObject({ sandbox: want });
+    expect(check).toHaveBeenCalledOnce(); // clients poll status: the probe is kept
+    await call('config.update', { patch: { pollIntervalSec: 120 } }); // drops the kept answer
+    await Promise.all([call('status'), call('status'), call('status')]);
+    expect(check).toHaveBeenCalledTimes(2); // one probe, shared
+    await call('config.update', { patch: { sandbox: { enabled: false } } });
+    expect(await call('status')).toMatchObject({ sandbox: { enabled: false, available: null } });
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the Claude plan's usage each run reports, failed runs included", async () => {

@@ -23,6 +23,7 @@ const CODES: Record<string, number> = {
   ReproduceError: RpcErrorCode.Failed,
   OpenPrError: RpcErrorCode.Failed,
   WorktreeTamperedError: RpcErrorCode.Failed,
+  SandboxUnavailableError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

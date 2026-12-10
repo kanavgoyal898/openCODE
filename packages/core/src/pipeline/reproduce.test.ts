@@ -23,6 +23,8 @@ import { createRepo, type Repo } from '../store/repos.js';
 import type { AnalysisDeps } from './analyze.js';
 import type { CommandExecutor } from './checks.js';
 import { latestReproduction, reproduceItem, ReproduceError } from './reproduce.js';
+import type { SandboxPolicy } from '../sandbox/policy.js';
+import { SandboxUnavailableError } from '../sandbox/run.js';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
@@ -96,12 +98,56 @@ beforeEach(() => {
       ),
     runner,
     exec,
+    sandboxCheck: async () => ({ ok: true }),
+    // No real sandbox in tests: its executor is whatever the test put in `exec`.
+    sandboxExec: () => (command, o) => deps.exec!(command, o),
   };
 });
 afterEach(() => h.close());
 
 const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') =>
   saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
+
+describe('reproduceItem in the sandbox', () => {
+  it('refuses on a machine that cannot sandbox, before any spend, with the fix', async () => {
+    plan();
+    deps.sandboxCheck = async () => ({ ok: false, reason: 'bubblewrap is not installed', fix: 'install it' });
+    const err = await reproduceItem(deps, item.id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxUnavailableError);
+    expect((err as Error).message).toMatch(/bubblewrap is not installed.*install it/);
+    expect(runner).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("sandboxes Claude's run and openCODE's re-run of its command", async () => {
+    plan();
+    deps.exec = undefined;
+    const sandboxed = vi
+      .fn<CommandExecutor>()
+      .mockResolvedValue({ exitCode: 1, timedOut: false, output: 'TypeError: boom\n' });
+    let policy: SandboxPolicy | undefined;
+    deps.sandboxExec = (p) => ((policy = p), sandboxed);
+    await reproduceItem(deps, item.id);
+    const call = runner.mock.calls[0]![0];
+    expect(call.sandbox).toBeDefined();
+    expect(call.sandbox).toBe(policy);
+    expect(policy!.allowWrite[0]).toMatch(/wt[\\/]/);
+    expect(sandboxed).toHaveBeenCalledOnce();
+    // Package managers are pointed at the repository's cache in both.
+    expect(call.env?.npm_config_cache).toBe(join(policy!.cacheDir, 'npm'));
+    expect(sandboxed.mock.calls[0]![1].env.npm_config_cache).toBe(join(policy!.cacheDir, 'npm'));
+  });
+
+  it('runs unsandboxed only when the user turned the sandbox off', async () => {
+    plan();
+    deps.config = { ...deps.config, sandbox: { ...deps.config.sandbox, enabled: false } };
+    deps.sandboxCheck = vi.fn(async () => ({ ok: false as const, reason: 'x', fix: 'y' }));
+    await reproduceItem(deps, item.id);
+    expect(deps.sandboxCheck).not.toHaveBeenCalled();
+    expect(runner.mock.calls[0]![0].sandbox).toBeUndefined();
+    expect(exec).toHaveBeenCalledOnce();
+  });
+});
 
 describe('reproduceItem', () => {
   it('runs with edit tools on the approved plan only, then checks the command itself', async () => {

@@ -257,6 +257,7 @@ The reading is only as fresh as the last run: a window that has reset since show
 
 - **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action. Every post is recorded in the local audit log. (For scripts, the CLI's `--yes` flag skips the question; the text is still printed, and nothing ever runs without a command you started.)
 - **Analysis is read-only.** Triage, plan and profile runs can only read files and run `git log` / `git diff`. Claude can edit files and run commands only during an implementation you approved, inside a separate git worktree, on a branch named `opencode/<kind>-<n>`, and without your GitHub credentials.
+- **Approved runs are sandboxed.** Reproductions, implementations and the checks openCODE runs for them execute in your OS's sandbox (Seatbelt on macOS, bubblewrap on Linux): they can write only in their worktree, can't read your ssh, cloud, GitHub or registry credentials, and can reach only package registries. If your machine can't sandbox, openCODE refuses the run and says how to fix it; `opencode config set sandbox.enabled off` runs without it.
 - **What goes to Claude:** the item's title, body, labels and comments, your notes, and the parts of the repository Claude Code reads while it works. This goes through your own Claude account, under its terms.
 - **What goes to GitHub:** read requests to poll your watched repos, and, only when you approve, the post, push or pull request you confirmed.
 - **Your GitHub token** is read from `gh auth token` (or `GITHUB_TOKEN`) when needed, and is never written to disk or to logs.
@@ -272,7 +273,7 @@ The reading is only as fresh as the last run: a window that has reset since show
 | [Claude Code](https://docs.claude.com/en/docs/claude-code), logged in | Does the analysis (`claude -p`)                          | `claude --version` |
 | git 2.40+                                                             | Repo mirrors and worktrees                               | `git --version`    |
 
-macOS and Linux are supported. The daemon uses a unix socket, and `opencode daemon install` supports launchd (macOS) and systemd (Linux).
+macOS and Linux are supported. On Linux, sandboxed runs need bubblewrap, socat and ripgrep (`sudo apt-get install bubblewrap socat ripgrep`, or `dnf`), and Claude Code 2.1.341 or later. The daemon uses a unix socket, and `opencode daemon install` supports launchd (macOS) and systemd (Linux).
 
 ## Install, upgrade and uninstall
 

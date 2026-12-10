@@ -14,6 +14,7 @@ import {
   type DbHandle,
   type RequestFn,
   type runClaude,
+  hostExecutor,
 } from '@opencode/core';
 import { DaemonService, mapError, RpcServer } from '@opencode/daemon';
 import { vi } from 'vitest';
@@ -253,6 +254,9 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
     cloneUrl: () => `file://${src}`,
     pushUrl: () => remote,
     runner,
+    // No real sandbox in tests: say it's available, and run the commands on the host.
+    sandboxCheck: async () => ({ ok: true }),
+    sandboxExec: () => hostExecutor,
   });
   const server = new RpcServer(svc.handlers(), { daemonVersion: '9.9.9', mapError });
   await server.listen(paths.socket);
