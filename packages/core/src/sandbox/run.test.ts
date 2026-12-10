@@ -12,7 +12,6 @@ import {
   sandboxRuntimeCli,
   SandboxUnavailableError,
   probeSandbox,
-  settingsDirOf,
 } from './run.js';
 
 const base = mkdtempSync(join(tmpdir(), 'opencode-sbrun-'));
@@ -27,6 +26,7 @@ const policy = () =>
       opencodeHome: base,
     },
   );
+const withSettings = () => ({ ...policy(), settingsDir: mkdtempSync(join(base, 'srt-')) });
 
 describe('sandboxExecutor', () => {
   // A stand-in for the runtime's CLI: records its argv, runs the script, and (like srt) exits 0
@@ -42,7 +42,7 @@ process.exit(r.signal ? 0 : r.status);`,
   );
   chmodSync(fake, 0o644);
   const runIt = async (command: string) => {
-    const p = policy();
+    const p = withSettings();
     const argvFile = join(base, `argv-${Math.random()}`);
     const r = await sandboxExecutor(p, fake)(command, {
       cwd: base,
@@ -56,7 +56,7 @@ process.exit(r.signal ? 0 : r.status);`,
     const { p, r, seen } = await runIt('echo hi');
     expect(r.exitCode).toBe(0);
     expect(r.output).toContain('hi');
-    const file = join(settingsDirOf(p), 'sandbox-settings.json');
+    const file = join(p.settingsDir!, 'sandbox-settings.json');
     expect(seen.argv.slice(0, 3)).toEqual(['--settings', file, '-c']);
     expect(seen.argv[3]).toContain('"$OPENCODE_COMMAND"'); // the command itself goes in the environment
     expect(seen.cache).toBe(join(p.cacheDir, 'npm'));
@@ -66,7 +66,7 @@ process.exit(r.signal ? 0 : r.status);`,
       filesystem: { allowWrite: string[]; denyWrite: string[] };
     };
     expect(rendered).toMatchObject({ network: { allowedDomains: ['registry.npmjs.org'] } });
-    expect(rendered.filesystem.denyWrite).toContain(settingsDirOf(p));
+    expect(rendered.filesystem.denyWrite).toContain(p.settingsDir!);
     expect(rendered.filesystem.allowWrite.some((w) => file.startsWith(w + '/'))).toBe(false);
   });
 
@@ -117,7 +117,7 @@ describe('prepareSandbox', () => {
       repoRoot,
     });
     try {
-      const dir = settingsDirOf(sb.policy!);
+      const dir = sb.policy!.settingsDir!;
       expect(sb.policy!.denyWrite).toContain(dir);
       const claude = claudeSandboxSettings(sb.policy!) as {
         sandbox: { filesystem: { denyWrite: string[] } };

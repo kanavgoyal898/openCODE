@@ -108,6 +108,7 @@ import {
   type LinkedItem,
   type RepoDetails,
   defaultSandboxCheck,
+  type SandboxAvailability,
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
@@ -142,6 +143,8 @@ export interface DaemonServiceOptions {
 type SandboxStatus =
   | { enabled: false; available: null }
   | { enabled: true; available: true }
+  /** Still being checked. */
+  | { enabled: true; available: null }
   | { enabled: true; available: false; reason: string; fix: string };
 
 /** Server-side hooks the service needs (set by `main` once the RPC server exists). */
@@ -416,7 +419,13 @@ export class DaemonService {
     // One probe at a time, shared by every caller meanwhile.
     this.sandboxProbe ??= (async () => {
       try {
-        const a = await (this.o.sandboxCheck ?? defaultSandboxCheck)();
+        const a = await (this.o.sandboxCheck ?? defaultSandboxCheck)().catch(
+          (err: unknown): SandboxAvailability => ({
+            ok: false,
+            reason: `the sandbox check failed: ${err instanceof Error ? err.message : String(err)}`,
+            fix: 'see the daemon log, or run without the sandbox: opencode config set sandbox.enabled off',
+          }),
+        );
         const value: SandboxStatus = a.ok
           ? { enabled: true, available: true }
           : { enabled: true, available: false, reason: a.reason, fix: a.fix };
@@ -426,7 +435,11 @@ export class DaemonService {
         this.sandboxProbe = undefined;
       }
     })();
-    return this.sandboxProbe;
+    // A cold probe can take a while (it starts the sandbox once): status doesn't wait long for it.
+    const pending = new Promise<SandboxStatus>((r) =>
+      setTimeout(() => r({ enabled: true, available: null }), 2_000).unref(),
+    );
+    return Promise.race([this.sandboxProbe, pending]);
   }
 
   mirrorFor(repo: Repo): RepoMirror {

@@ -183,6 +183,8 @@ export function sandboxLine(sb: {
   fix?: string;
 }): string {
   if (!sb.enabled) return "Sandbox: off. Approved runs execute the repository's code as you.";
+  if (sb.available === null)
+    return 'Sandbox: on (still checking whether this machine can use it; ask again in a moment).';
   if (sb.available)
     return 'Sandbox: on. Approved runs write only in their worktree and reach only package registries.';
   return `Sandbox: on, but this machine can't use it (${sb.reason ?? 'unknown'}), so approved runs are refused. To fix: ${sb.fix ?? 'see the user guide'}.`;

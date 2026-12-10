@@ -680,6 +680,7 @@ describe('sandboxLine', () => {
   it('says what approved runs can do, and the fix when the machine cannot sandbox', () => {
     expect(sandboxLine({ enabled: true, available: true })).toMatch(/^Sandbox: on\. .*package registries/);
     expect(sandboxLine({ enabled: false, available: null })).toMatch(/off.*as you/);
+    expect(sandboxLine({ enabled: true, available: null })).toMatch(/still checking/);
     expect(
       sandboxLine({
         enabled: true,

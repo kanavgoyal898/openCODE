@@ -51,6 +51,11 @@ export interface SandboxPolicy {
   allowedDomains: string[];
   /** Where package managers keep their caches (written to the run's environment). */
   cacheDir: string;
+  /**
+   * Where openCODE's own sandbox settings live: created fresh (mkdtemp, 0700) for each run, and
+   * write-denied. Set by `prepareSandbox`.
+   */
+  settingsDir?: string;
   tmpDir: string;
 }
 

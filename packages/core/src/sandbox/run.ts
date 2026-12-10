@@ -147,9 +147,11 @@ export function prepareSandbox(
   // /private/tmp), and the srt settings folder out of reach of Claude's run as well as of the
   // commands: neither may rewrite the rules later commands run under.
   const both = (ps: string[]) => [...new Set(ps.flatMap((p) => [p, real(p)]))];
-  const settingsDir = settingsDirOf(built);
+  // A fresh, private folder (mkdtemp: 0700, a name nobody could claim first).
+  const settingsDir = real(mkdtempSync(join(tmpdir(), 'opencode-srt-')));
   const policy: SandboxPolicy = {
     ...built,
+    settingsDir,
     denyRead: both(built.denyRead),
     denyFileTools: both(built.denyFileTools),
     denyWrite: [...built.denyWrite, settingsDir],
@@ -163,7 +165,7 @@ export function prepareSandbox(
     env: sandboxEnv(policy, process.env),
     cleanup: () => {
       rmSync(tmpDir, { recursive: true, force: true });
-      rmSync(settingsDirOf(policy), { recursive: true, force: true });
+      rmSync(settingsDir, { recursive: true, force: true });
     },
   };
 }
@@ -172,9 +174,6 @@ export function prepareSandbox(
 export function sandboxRuntimeCli(): string {
   return join(dirname(fileURLToPath(import.meta.resolve('@anthropic-ai/sandbox-runtime'))), 'cli.js');
 }
-
-/** Where a run's sandbox settings live: next to its temp folder, never inside anything writable. */
-export const settingsDirOf = (p: SandboxPolicy) => `${p.tmpDir}-srt`;
 
 /**
  * Run openCODE's own commands (checks, a reproduction's command, setup) under the policy, through
@@ -188,8 +187,7 @@ export const settingsDirOf = (p: SandboxPolicy) => `${p.tmpDir}-srt`;
  *   file, but it could as well just exit 0: a repository's tests can always claim to pass.)
  */
 export function sandboxExecutor(policy: SandboxPolicy, cli: string = sandboxRuntimeCli()): CommandExecutor {
-  const dir = settingsDirOf(policy);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = policy.settingsDir ?? real(mkdtempSync(join(tmpdir(), 'opencode-srt-')));
   const settings = join(dir, 'sandbox-settings.json');
   const rendered = srtSettings({ ...policy, denyWrite: [...new Set([...policy.denyWrite, dir])] });
   writeFileSync(settings, JSON.stringify(rendered), { mode: 0o600 });

@@ -544,6 +544,26 @@ describe('repos.add + polling', () => {
     expect(listItems(h.db)).toEqual([]);
   });
 
+  it("doesn't let a slow or failing sandbox probe hold up status", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      let finish!: (a: { ok: true }) => void;
+      svc = makeService({ sandboxCheck: () => new Promise((r) => (finish = r)) });
+      const st = call('status');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await st).toMatchObject({ sandbox: { enabled: true, available: null } });
+      finish({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await call('status')).toMatchObject({ sandbox: { enabled: true, available: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+    svc = makeService({ sandboxCheck: async () => Promise.reject(new Error('boom')) });
+    expect(await call('status')).toMatchObject({
+      sandbox: { enabled: true, available: false, reason: expect.stringContaining('boom') },
+    });
+  });
+
   it('reports the sandbox: on and usable, unusable with the fix (probed once), or off', async () => {
     expect(await call('status')).toMatchObject({ sandbox: { enabled: true, available: true } });
     const check = vi.fn(async () => ({
