@@ -1712,7 +1712,8 @@ export function Dashboard(props: DashboardProps) {
   } else {
     // The details panel takes the bottom of the column when there is room for the list too.
     const panelHeight = repo && bodyHeight >= 20 ? Math.min(12, Math.floor(bodyHeight / 2)) : 0;
-    const treeHeight = bodyHeight - panelHeight;
+    // One blank row between the two panes, so their borders don't run together.
+    const treeHeight = bodyHeight - panelHeight - (panelHeight ? PANE_GAP : 0);
     const panelLines = repo
       ? wrapLines(repoPanelLines(repo, repoDetailsView, overview?.counts[repo.id]), layout.repos - 4)
       : [];
@@ -1761,18 +1762,20 @@ export function Dashboard(props: DashboardProps) {
       <Box flexDirection="column">
         {repoTreePane}
         {panelHeight && repo ? (
-          <Pane
-            title={`${repo.owner}/${repo.name}`}
-            width={layout.repos}
-            height={panelHeight}
-            focused={false}
-          >
-            {panelLines.slice(0, panelHeight - 4).map((l, i) => (
-              <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
-                {l.text || ' '}
-              </Text>
-            ))}
-          </Pane>
+          <Box marginTop={PANE_GAP}>
+            <Pane
+              title={`${repo.owner}/${repo.name}`}
+              width={layout.repos}
+              height={panelHeight}
+              focused={false}
+            >
+              {panelLines.slice(0, panelHeight - 4).map((l, i) => (
+                <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
+                  {l.text || ' '}
+                </Text>
+              ))}
+            </Pane>
+          </Box>
         ) : null}
       </Box>
     );
@@ -1898,6 +1901,9 @@ function diffStyle(text: string) {
   if (text.startsWith('@@')) return { color: 'cyan' };
   return {};
 }
+
+/** Rows between the Repositories list and the details panel under it. */
+const PANE_GAP = 1;
 
 function Pane(props: {
   title: string;

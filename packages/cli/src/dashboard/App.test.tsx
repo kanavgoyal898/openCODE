@@ -803,6 +803,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(s).toContain('A test repository');
     expect(s).toContain('TypeScript  ·  MIT');
     expect(s).toContain('2 issues  ·  1 PR open');
+    // A blank row between the list and the panel, so their borders don't run together.
+    expect(s).toMatch(/╰─+╯│[^\n]*\n +│[^\n]*\n╭─+╮│/);
     ui.app.unmount();
   });
 
