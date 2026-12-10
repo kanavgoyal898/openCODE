@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { devNull } from 'node:os';
 import { z } from 'zod';
 import { run } from '../util/exec.js';
+import { claudeSandboxSettings, type SandboxPolicy } from '../sandbox/policy.js';
 import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
 
 /** Minimum Claude Code CLI version whose flags this runner relies on. */
@@ -90,6 +91,8 @@ export interface ClaudeRunOptions<T> {
   maxBudgetUsd?: number;
   /** Tool set: read-only analysis (default), or an approved implementation run. */
   mode?: RunMode;
+  /** The OS sandbox for an approved run (`mode: 'implement'`); absent when the user turned it off. */
+  sandbox?: SandboxPolicy;
   timeoutMs?: number;
   claudeBin?: string;
   env?: NodeJS.ProcessEnv;
@@ -167,6 +170,8 @@ export function buildClaudeArgs(opts: {
   resumeSessionId?: string;
   maxBudgetUsd?: number;
   mode?: RunMode;
+  /** Approved runs only: Claude Code's OS sandbox for Bash, and file-tool denials (ADR 0014). */
+  sandbox?: SandboxPolicy;
 }): string[] {
   const args = [
     '-p',
@@ -184,6 +189,9 @@ export function buildClaudeArgs(opts: {
   if (opts.jsonSchema) args.push('--json-schema', JSON.stringify(opts.jsonSchema));
   if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
   if (opts.maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(opts.maxBudgetUsd));
+  // Analysis runs have no Bash beyond git log/diff and no writes, so the sandbox is for approved runs.
+  if (opts.sandbox && opts.mode === 'implement')
+    args.push('--settings', JSON.stringify(claudeSandboxSettings(opts.sandbox)));
   // Variadic flags last so they can't swallow other options.
   const implement = opts.mode === 'implement';
   args.push('--tools', (implement ? IMPLEMENT_TOOLS : ANALYSIS_TOOLS).join(','));
@@ -389,6 +397,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       resumeSessionId: resume,
       maxBudgetUsd: opts.maxBudgetUsd,
       mode: opts.mode,
+      sandbox: opts.sandbox,
     });
     const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
     limits = raw.limits ?? limits;
