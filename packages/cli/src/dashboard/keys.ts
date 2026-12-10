@@ -13,7 +13,7 @@ export const HELP_GROUPS: readonly { title: string; keys: readonly Hint[] }[] = 
       ['↑ ↓  j k', 'move · scroll the detail'],
       ['← →  h l', 'switch pane (repos, items, detail)'],
       ['tab  1  2', 'Issues / Pull requests'],
-      ['enter', 'open an item · expand Backlog and Done'],
+      ['enter', 'open an item · expand Backlog and Done · fold an owner'],
       ['esc', 'back · clear the filter'],
       ['/', 'filter (e.g. is:unseen label:bug crash)'],
     ],
@@ -94,6 +94,8 @@ export interface HintContext {
   hasItem: boolean;
   /** Whether the item's fetched conversation has comments for `C` to expand. */
   hasComments?: boolean;
+  /** The Repositories cursor is on an owner's row (enter folds it; repo keys don't apply). */
+  ownerRow?: boolean;
 }
 
 /** What can be done with this item now: the keys `nextSteps` offers, under the same conditions. */
@@ -122,6 +124,13 @@ export function itemHints(d: Detail): Hint[] {
 
 /** The footer's keys for the focused pane and the selected item. */
 export function footerHints(c: HintContext): Hint[] {
+  if (c.pane === 'repos' && c.ownerRow)
+    return [
+      ['↑↓', 'repo'],
+      ['enter', 'show/hide'],
+      ['→', 'items'],
+      ['n', 'watch'],
+    ];
   if (c.pane === 'repos')
     return [
       ['↑↓', 'repo'],

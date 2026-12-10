@@ -13,6 +13,12 @@ describe('dashboard state', () => {
     expect(s.rowIndex).toBe(3);
   });
 
+  it("folds and unfolds an owner's repositories, ignoring case", () => {
+    const folded = reducer(initialState, { type: 'toggleOwner', owner: 'Acme' });
+    expect(folded.collapsedOwners).toEqual(['acme']);
+    expect(reducer(folded, { type: 'toggleOwner', owner: 'acme' }).collapsedOwners).toEqual([]);
+  });
+
   it('starts a different repo at the top of its list', () => {
     const s = run(
       initialState,

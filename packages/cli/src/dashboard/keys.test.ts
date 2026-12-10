@@ -63,6 +63,9 @@ describe('footer hints', () => {
 
   it('depend on the focused pane', () => {
     expect(keys(footerHints({ pane: 'repos', detail: null, hasItem: true }))).toContain('n');
+    expect(keys(footerHints({ pane: 'repos', detail: null, hasItem: true, ownerRow: true }))).not.toContain(
+      'space',
+    );
     const items = keys(footerHints({ pane: 'items', detail: base, hasItem: true }));
     expect(items.slice(0, 4)).toEqual(['↑↓', 'enter', 'p', 't']);
     expect(items).toContain('x');

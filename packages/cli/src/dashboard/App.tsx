@@ -49,12 +49,15 @@ import {
   matchesFilter,
   parseFilter,
   repoMeta,
+  repoRowIndex,
+  repoTree,
   progressOf,
   rowText,
   type GroupKey,
   type Row,
   type TriageSummary,
   type WireItem,
+  type WireRepo,
 } from './model.js';
 import { fitHints, footerHints, HELP_ROWS } from './keys.js';
 import { paneLayout, repoBadges } from './layout.js';
@@ -250,7 +253,25 @@ export function Dashboard(props: DashboardProps) {
   // ------------------------------------------------------------ data
 
   const repos = overview?.repos ?? [];
-  const repo = repos[Math.min(ui.repoIndex, Math.max(0, repos.length - 1))];
+  const collapsedOwners = useMemo(() => new Set(ui.collapsedOwners), [ui.collapsedOwners]);
+  const tree = useMemo(() => repoTree(repos, collapsedOwners), [repos, collapsedOwners]);
+  const repoRow = tree[Math.min(ui.repoIndex, Math.max(0, tree.length - 1))];
+  // On an owner's row the items pane keeps the repo the cursor was last on.
+  const lastRepoId = useRef<number | undefined>(undefined);
+  const ownerRepos = (owner: string) =>
+    repos
+      .filter((r) => r.owner.toLowerCase() === owner.toLowerCase())
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  // The last repo only if it is one of this owner's; otherwise the owner's first.
+  const repo =
+    repoRow?.type === 'repo'
+      ? repoRow.repo
+      : repoRow
+        ? (ownerRepos(repoRow.owner).find((r) => r.id === lastRepoId.current) ?? ownerRepos(repoRow.owner)[0])
+        : undefined;
+  if (repoRow?.type === 'repo') lastRepoId.current = repoRow.repo.id;
+  /** Repo keys (space, u, R, m) in the Repositories pane need the cursor on a repo, not an owner. */
+  const repoUnderCursor = ui.pane !== 'repos' || repoRow?.type === 'repo';
   const repoId = repo?.id;
   const filter = useMemo(() => parseFilter(ui.filter), [ui.filter]);
   const filtering = !isEmptyFilter(filter);
@@ -325,8 +346,8 @@ export function Dashboard(props: DashboardProps) {
     [repo, ui.kind, active, groups, openGroups, overview, filtering, filtered, filterKey],
   );
   useEffect(
-    () => dispatch({ type: 'clamp', repos: repos.length, rows: rows.length }),
-    [repos.length, rows.length],
+    () => dispatch({ type: 'clamp', repos: tree.length, rows: rows.length }),
+    [tree.length, rows.length],
   );
 
   const row = rows[ui.rowIndex];
@@ -347,16 +368,29 @@ export function Dashboard(props: DashboardProps) {
   }, [selectedId]);
   // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
   // (the next space or R would act on it).
-  const followingRepo = useRef<number | undefined>(undefined);
+  // The cursor's target is the repo or the owner's row it is on, so a refresh or a fold keeps it there.
+  const followingRepo = useRef<{ repoId: number } | { owner: string } | undefined>(undefined);
   useEffect(() => {
-    const id = followingRepo.current;
-    if (id === undefined) return;
-    const index = repos.findIndex((r) => r.id === id);
-    if (index >= 0) dispatch({ type: 'selectRepo', index, max: repos.length });
-  }, [repos]);
+    const f = followingRepo.current;
+    if (f === undefined) return;
+    let index: number;
+    if ('repoId' in f) {
+      const r = repos.find((x) => x.id === f.repoId);
+      index = r ? repoRowIndex(tree, r) : -1;
+    } else {
+      const o = f.owner.toLowerCase();
+      index = tree.findIndex((t) => t.type === 'owner' && t.owner.toLowerCase() === o);
+      // The owner may be down to one repo, now a row of its own.
+      if (index < 0) index = tree.findIndex((t) => t.type === 'repo' && t.repo.owner.toLowerCase() === o);
+    }
+    if (index >= 0) dispatch({ type: 'selectRepo', index, max: tree.length });
+  }, [tree]);
+  // Keyed on what the cursor is on (an owner's row or a repo), not on every new repo object.
+  const followKey = repoRow?.type === 'owner' ? `o:${repoRow.owner}` : `r:${repoId}`;
   useEffect(() => {
-    followingRepo.current = repoId;
-  }, [repoId]);
+    followingRepo.current =
+      repoRow?.type === 'owner' ? { owner: repoRow.owner } : repoId === undefined ? undefined : { repoId };
+  }, [followKey]);
 
   useEffect(() => {
     if (selectedId === undefined) return setDetail(null);
@@ -474,12 +508,12 @@ export function Dashboard(props: DashboardProps) {
 
   const repoLabel = Math.max(
     0,
-    ...repos.map(
-      (r) =>
-        r.owner.length +
-        r.name.length +
-        3 +
-        repoBadges(overview?.counts[r.id]).reduce((n, b) => n + b.length + 1, 0),
+    ...tree.map((t) =>
+      t.type === 'owner'
+        ? t.owner.length + String(t.count).length + 5
+        : repoLabelText(t).length +
+          2 +
+          repoBadges(overview?.counts[t.repo.id]).reduce((n, b) => n + b.length + 1, 0),
     ),
   );
   const layout = paneLayout(columns, ui.pane, repoLabel);
@@ -754,6 +788,8 @@ export function Dashboard(props: DashboardProps) {
   // ------------------------------------------------------------ memory view
 
   const openMemory = () => {
+    if (!repoUnderCursor)
+      return toast("Select a repository: enter shows or hides this owner's repositories.");
     const r = ui.pane === 'repos' || !selected ? repo : repos.find((x) => x.id === selected.repoId);
     if (!r) return toast('Select a repo first.');
     const item = ui.pane === 'repos' ? undefined : selected;
@@ -992,7 +1028,7 @@ export function Dashboard(props: DashboardProps) {
   };
 
   const onNormalKey = (input: string, key: Key) => {
-    const max = ui.pane === 'repos' ? repos.length : rows.length;
+    const max = ui.pane === 'repos' ? tree.length : rows.length;
     if (input === 'q' || (key.ctrl && input === 'c')) return exit();
     if (key.upArrow || input === 'k')
       return dispatch({ type: 'move', delta: -1, max: ui.pane === 'detail' ? maxScroll : max });
@@ -1024,6 +1060,8 @@ export function Dashboard(props: DashboardProps) {
       return;
     }
     if (key.return) {
+      if (ui.pane === 'repos' && repoRow?.type === 'owner')
+        return dispatch({ type: 'toggleOwner', owner: repoRow.owner });
       if (ui.pane === 'repos') return dispatch({ type: 'focus', pane: 'items' });
       if (row?.type === 'group') return dispatch({ type: 'toggleGroup', group: row.group });
       if (row?.type === 'item') return dispatch({ type: 'focus', pane: 'detail' });
@@ -1065,6 +1103,8 @@ export function Dashboard(props: DashboardProps) {
     }
 
     // Repo actions apply to the selected repo.
+    if ((input === 'u' || input === ' ' || input === 'R') && repo && !repoUnderCursor)
+      return toast("Select a repository: enter shows or hides this owner's repositories.");
     if (input === 'u' && repo) {
       return void act(`Polling ${repo.owner}/${repo.name}`, async (c) => {
         const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
@@ -1542,6 +1582,7 @@ export function Dashboard(props: DashboardProps) {
                 detail: detail && detail.item.id === selectedId ? detail : null,
                 hasItem: Boolean(selected),
                 hasComments: threadView?.state === 'ok' && threadView.comments.length > 0,
+                ownerRow: repoRow?.type === 'owner',
               }),
               columns,
             )}
@@ -1611,18 +1652,32 @@ export function Dashboard(props: DashboardProps) {
     );
   } else {
     const repoPane = (
-      <Pane title="Repos" width={layout.repos} height={bodyHeight} focused={ui.pane === 'repos'}>
+      <Pane title="Repositories" width={layout.repos} height={bodyHeight} focused={ui.pane === 'repos'}>
         {repos.length === 0 ? (
           <Text dimColor>{overview ? 'No repos yet.\nPress n to watch one.' : 'Loading…'}</Text>
         ) : (
-          window(repos, ui.repoIndex, innerHeight).map(({ value: r, index }) => {
-            const c = overview?.counts[r.id];
+          window(tree, ui.repoIndex, innerHeight).map(({ value: t, index }) => {
             const sel = index === ui.repoIndex;
+            if (t.type === 'owner')
+              return (
+                <Text key={`o:${t.owner}`} wrap="truncate-end" inverse={sel && ui.pane === 'repos'} bold>
+                  {t.open ? '▾ ' : '▸ '}
+                  {t.owner}
+                  <Text dimColor> ({t.count})</Text>
+                </Text>
+              );
+            const r = t.repo;
+            const c = overview?.counts[r.id];
             return (
               <Box key={r.id} justifyContent="space-between">
-                <Text wrap="truncate-end" inverse={sel && ui.pane === 'repos'} bold={sel}>
+                <Text
+                  wrap="truncate-end"
+                  inverse={sel && ui.pane === 'repos'}
+                  bold={sel}
+                  dimColor={r.settings.paused === true && !sel}
+                >
                   {r.settings.paused ? '‖ ' : '  '}
-                  {r.owner}/{r.name}
+                  {repoLabelText(t)}
                 </Text>
                 {repoBadges(c).map((b) => (
                   <Box key={b} flexShrink={0}>
@@ -1817,6 +1872,10 @@ function RowView(props: {
     </Text>
   );
 }
+
+/** A repo row's name: under its owner just the name, on its own `owner/name`. */
+const repoLabelText = (t: { repo: WireRepo; depth: 0 | 1 }) =>
+  t.depth ? `  ${t.repo.name}` : `${t.repo.owner}/${t.repo.name}`;
 
 const GROUP_LABEL: Record<GroupKey, string> = { backlog: 'Backlog', closed: 'Done & ignored' };
 

@@ -101,7 +101,10 @@ export type Tone = 'info' | 'success' | 'error';
 
 export interface UiState {
   pane: Pane;
+  /** The cursor in the Repositories pane: a row of `repoTree` (an owner or a repo). */
   repoIndex: number;
+  /** Owners whose repos are folded away (lower case). */
+  collapsedOwners: string[];
   kind: ItemKind;
   rowIndex: number;
   /** First visible line of the detail pane (or of a text view). */
@@ -121,6 +124,7 @@ export interface UiState {
 export const initialState: UiState = {
   pane: 'items',
   repoIndex: 0,
+  collapsedOwners: [],
   kind: 'issue',
   rowIndex: 0,
   scroll: 0,
@@ -144,6 +148,8 @@ export type Action =
   | { type: 'setKind'; kind: ItemKind }
   | { type: 'toggleKind' }
   | { type: 'toggleGroup'; group: GroupKey }
+  /** Fold or unfold an owner's repos in the Repositories pane. */
+  | { type: 'toggleOwner'; owner: string }
   /** Scroll the open dialog, or else the detail pane; `to` jumps (0 = top, Infinity = end). */
   | { type: 'scroll'; delta?: number; to?: number; max: number }
   | { type: 'setFilter'; filter: string }
@@ -199,6 +205,11 @@ export function reducer(s: UiState, a: Action): UiState {
       const cur = s.open[s.kind];
       const next = cur.includes(a.group) ? cur.filter((g) => g !== a.group) : [...cur, a.group];
       return { ...s, open: { ...s.open, [s.kind]: next } };
+    }
+    case 'toggleOwner': {
+      const o = a.owner.toLowerCase();
+      const cur = s.collapsedOwners;
+      return { ...s, collapsedOwners: cur.includes(o) ? cur.filter((x) => x !== o) : [...cur, o] };
     }
     case 'scroll': {
       const key = s.mode.type === 'normal' ? 'scroll' : 'dialogScroll';

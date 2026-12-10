@@ -7,6 +7,8 @@ import {
   parseFilter,
   repoMeta,
   fitTo,
+  repoRowIndex,
+  repoTree,
   progressOf,
   rowText,
   shortAge,
@@ -150,5 +152,31 @@ describe('dashboard model', () => {
       'lazy',
       'paused',
     ]);
+  });
+
+  it('groups repositories by owner, with single-repo owners flat', () => {
+    const r = (id: number, owner: string, name: string) => ({
+      id,
+      owner,
+      name,
+      settings: {},
+      lastPolledAt: null,
+    });
+    const repos = [r(1, 'zed', 'tool'), r(2, 'Acme', 'web'), r(3, 'acme', 'api'), r(4, 'bob', 'site')];
+    const label = (t: ReturnType<typeof repoTree>[number]) =>
+      t.type === 'owner' ? `${t.open ? 'v' : '>'} ${t.owner} (${t.count})` : `${t.depth}:${t.repo.name}`;
+    expect(repoTree(repos, new Set()).map(label)).toEqual([
+      'v acme (2)',
+      '1:api',
+      '1:web',
+      '0:site',
+      '0:tool',
+    ]);
+    const folded = repoTree(repos, new Set(['acme']));
+    expect(folded.map(label)).toEqual(['> acme (2)', '0:site', '0:tool']);
+    // A repo inside a folded owner is found at its owner's row.
+    expect(repoRowIndex(folded, repos[1]!)).toBe(0);
+    expect(repoRowIndex(folded, repos[0]!)).toBe(2);
+    expect(repoTree([], new Set())).toEqual([]);
   });
 });
