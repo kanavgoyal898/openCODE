@@ -1,5 +1,14 @@
 import { hasDeceptiveChars } from '../rpc/drafts.js';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -100,6 +109,18 @@ describe('hostExecutor', () => {
     expect(r).toMatchObject({ exitCode: 0, timedOut: false });
     expect(r.output).toContain('done');
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('leaves nothing of its group running, even a child that ignores SIGTERM', async () => {
+    const marker = join(dir, 'late-write');
+    // The child ignores SIGTERM, lets go of the output, and writes a file a second later.
+    await hostExecutor(`(trap '' TERM; exec >/dev/null 2>&1; sleep 1; touch late-write) & echo done`, {
+      cwd: dir,
+      env,
+      timeoutMs: 20_000,
+    });
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('settles even when a descendant escaped the process group and holds the output open', async () => {

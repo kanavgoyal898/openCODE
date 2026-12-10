@@ -399,6 +399,9 @@ export const spawnCommand = (
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
+      // Nothing of the group outlives the command: SIGTERM can be trapped, SIGKILL can't. What
+      // runs next (setup's restore, outside the sandbox) must not race a leftover process.
+      kill('SIGKILL');
       child.stdout.destroy();
       child.stderr.destroy();
       resolve(r);

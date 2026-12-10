@@ -375,9 +375,11 @@ export async function implementItem(
     const check = async () => {
       if (!commitSha) return [];
       // Claude changed what the install reads (a new dependency) since the last install: again.
-      if (setupCommand && (reinstall || (await dependenciesChanged(mirror, worktree, installedAt)))) {
-        // The lockfile update it makes belongs to the change: kept, and folded into the commit.
-        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, true);
+      const depsChanged = Boolean(setupCommand) && (await dependenciesChanged(mirror, worktree, installedAt));
+      if (setupCommand && (reinstall || depsChanged)) {
+        // After a dependency change, the lockfile update belongs to the change: kept, and folded
+        // into the commit. A reinstall only to undo a discarded round keeps nothing.
+        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, depsChanged);
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
