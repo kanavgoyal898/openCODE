@@ -272,10 +272,10 @@ describe('ClaudeStreamReader', () => {
   });
 
   it("finds the paths Claude's file tools wrote, however the stream is chunked", () => {
-    const call = (name: string, input: object) =>
+    const call = (name: string, input: object, extra: object = {}) =>
       JSON.stringify({
         type: 'assistant',
-        message: { content: [{ type: 'tool_use', id: 't', name, input }] },
+        message: { content: [{ type: 'tool_use', id: 't', name, ...extra, input }] },
       });
     const stream =
       [
@@ -283,6 +283,9 @@ describe('ClaudeStreamReader', () => {
         call('Write', { file_path: '/wt/vendor/new "quoted".js', content: 'x'.repeat(200_000) }),
         call('Edit', { file_path: '/wt/src/a.ts', old_string: 'a', new_string: 'b' }),
         call('NotebookEdit', { notebook_path: '/wt/n.ipynb', new_source: '' }),
+        // The path after a long content, and a field between the name and the input.
+        call('Write', { content: 'y'.repeat(200_000), file_path: '/wt/late.js' }),
+        call('MultiEdit', { edits: [], file_path: '/wt/multi.ts' }, { caller: { type: 'direct' } }),
         JSON.stringify({
           type: 'user',
           message: { content: '"name":"Write","input":{"file_path":"/not/a/call"' },
@@ -294,6 +297,8 @@ describe('ClaudeStreamReader', () => {
       for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
       r.end();
       expect([...r.filesWritten].sort()).toEqual([
+        '/wt/late.js',
+        '/wt/multi.ts',
         '/wt/n.ipynb',
         '/wt/src/a.ts',
         '/wt/vendor/new "quoted".js',

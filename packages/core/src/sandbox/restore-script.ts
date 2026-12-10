@@ -121,6 +121,8 @@ if (op === 'snapshot') {
       // kind 'head': the committed version, exported by openCODE (a file or a symlink).
       const src = lst(e.file);
       if (!src) throw new Error('not in HEAD');
+      // A submodule: its pointer moved, which no copy can undo (git's own checkout didn't either).
+      if (src.isDirectory()) continue;
       if (src.isSymbolicLink()) place(e.path, (p) => fs.symlinkSync(fs.readlinkSync(e.file), p));
       else
         place(e.path, (p) => {

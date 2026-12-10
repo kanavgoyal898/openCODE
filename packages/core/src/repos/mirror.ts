@@ -4,6 +4,8 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -250,8 +252,14 @@ export class RepoMirror {
   async exportIndexed(worktree: string, paths: readonly string[], dest: string): Promise<void> {
     const index = resolve(worktree, (await this.git(['rev-parse', '--git-path', 'index'], worktree)).trim());
     mkdirSync(dest, { recursive: true });
-    const copy = join(dest, '.opencode-index');
+    // Beside the export, not in it, so no repository path can collide with the copies.
+    const at = mkdtempSync(`${dest}-index-`);
+    const copy = join(at, 'index');
     copyFileSync(index, copy);
+    // A split index (core.splitIndex) needs its shared part, which git looks for beside the index.
+    for (const f of readdirSync(dirname(index)).filter((f) => f.startsWith('sharedindex.'))) {
+      copyFileSync(join(dirname(index), f), join(at, f));
+    }
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: copy };
     // A path the index doesn't have is left out (git says so and goes on); the restore reports it.
     await run(
@@ -262,7 +270,7 @@ export class RepoMirror {
         input: paths.join('\0'),
       },
     ).catch(() => {});
-    rmSync(copy, { force: true });
+    rmSync(at, { recursive: true, force: true });
   }
 
   /** The paths setup steps excluded in this worktree (relative, as git listed them). */

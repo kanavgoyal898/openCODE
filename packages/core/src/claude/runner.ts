@@ -232,9 +232,13 @@ export const MAX_KEPT_LINE = 64 * 1024 * 1024;
 /** Transcript messages: the bulk of the stream, never needed, so never buffered. */
 const TRANSCRIPT = /^\s*\{\s*"type"\s*:\s*"(system|assistant|user|stream_event)"/;
 const HEAD = 48;
-/** A file tool's call in an assistant line, up to its path (compact JSON, the CLI's key order). */
-const FILE_TOOL_CALL =
-  /"name":"(?:Write|Edit|MultiEdit|NotebookEdit)","input":\{"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
+/**
+ * A tool's name, or a path key, in an assistant line. A tool's input keys come in the order the
+ * model chose, so a file tool's path is the first path key after its name, wherever it is.
+ * Unescaped quotes are JSON structure: text inside a string can't match.
+ */
+const TOOL_KEY = /"name":"((?:[^"\\]|\\.)*)"|"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 /** How much of an assistant line is kept for that scan: enough for a call, never the content. */
 const SCAN_WINDOW = 4096;
 
@@ -250,6 +254,7 @@ export class ClaudeStreamReader {
   /** Paths given to Claude's file-writing tools, found while assistant lines stream past. */
   readonly filesWritten = new Set<string>();
   private scan: string | null = null;
+  private inFileTool = false;
   private head = '';
   private decided = false;
   private kept: string[] | null = null;
@@ -300,10 +305,18 @@ export class ClaudeStreamReader {
 
   /** Look for tool calls in the window plus `text`; keep only the window's tail for the next. */
   private scanMore(text: string) {
+    const seen = this.scan!.length;
     const window = this.scan + text;
-    for (const m of window.matchAll(FILE_TOOL_CALL)) {
+    for (const m of window.matchAll(TOOL_KEY)) {
+      if (m.index + m[0].length <= seen) continue; // whole in the earlier text: already counted
+      if (m[1] !== undefined) {
+        this.inFileTool = FILE_TOOLS.has(m[1]);
+        continue;
+      }
+      if (!this.inFileTool) continue;
+      this.inFileTool = false;
       try {
-        this.filesWritten.add(JSON.parse(`"${m[1]}"`) as string);
+        this.filesWritten.add(JSON.parse(`"${m[2]}"`) as string);
       } catch {
         // not a whole JSON string: ignored
       }
@@ -316,6 +329,7 @@ export class ClaudeStreamReader {
     const line = this.kept?.join('');
     this.head = '';
     this.scan = null;
+    this.inFileTool = false;
     this.decided = false;
     this.kept = null;
     this.keptSize = 0;

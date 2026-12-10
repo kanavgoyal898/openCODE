@@ -262,16 +262,20 @@ function snapshotHashes(snapshot: { snap: string; digest: string }, stageDir: st
  * chose its name, so it is found even when the script's result was lost (a cut output, a
  * timeout); the stage is removed after the run. Only a real folder is moved.
  */
-function keepSaved(saved: string, dirs: SetupDirs): string | null {
+function keepSaved(saved: string, dirs: SetupDirs): { to: string } | { error: string } | null {
   if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
-  mkdirSync(dirs.saveDir, { recursive: true });
   const to = join(dirs.saveDir, basename(saved));
   try {
-    renameSync(saved, to);
-  } catch {
-    cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
+    mkdirSync(dirs.saveDir, { recursive: true });
+    try {
+      renameSync(saved, to);
+    } catch {
+      cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
+    }
+    return { to };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
   }
-  return to;
 }
 
 /**
@@ -303,15 +307,11 @@ export async function runSetup(
    */
   keepTracked = false,
 ): Promise<CheckResult & { restoreFailed?: boolean }> {
-  // Before Claude (`fail` given) a problem stops the run. A later install never throws: the run
-  // has spent already, and throwing would drop it; the problem goes into the setup's result.
+  // Before Claude (`fail` given) a problem stops the run, once what the install created is kept
+  // out of commits. A later install never throws: the run has spent already, and throwing would
+  // drop it; the problem goes into the setup's result.
   const problems: string[] = [];
-  let restoreFailed = false;
-  const problem = (message: string) => {
-    if (fail) throw fail(message);
-    restoreFailed = true;
-    problems.push(message);
-  };
+  const problem = (message: string) => problems.push(message);
   // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
   const list = async (args: string[]) =>
     (await mirror.git([...args, '-z'], worktree)).split('\0').filter(Boolean);
@@ -341,7 +341,7 @@ export async function runSetup(
     if (userFiles.length && !snapshot) {
       const message =
         "openCODE couldn't keep a copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
-      problem(message);
+      if (fail) throw fail(message); // the setup didn't run: nothing to keep out
       return {
         kind: 'setup',
         command: setup.command,
@@ -349,6 +349,7 @@ export async function runSetup(
         timedOut: false,
         durationMs: 0,
         outputTail: message,
+        restoreFailed: true,
       };
     }
 
@@ -356,7 +357,7 @@ export async function runSetup(
     if (snapshot && !hashes) {
       const message =
         "openCODE couldn't check its copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
-      problem(message);
+      if (fail) throw fail(message); // the setup didn't run: nothing to keep out
       return {
         kind: 'setup',
         command: setup.command,
@@ -364,6 +365,7 @@ export async function runSetup(
         timedOut: false,
         durationMs: 0,
         outputTail: message,
+        restoreFailed: true,
       };
     }
     const [r] = await runChecks(worktree, [setup], opts);
@@ -387,8 +389,14 @@ export async function runSetup(
         RESTORE_RESULT,
       );
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
-      const saved = keepSaved(saveTo, opts);
+      const kept = keepSaved(saveTo, opts);
+      const saved = kept && 'to' in kept ? kept.to : null;
       const savedNote = saved ? ` Your versions are saved in ${saved}.` : '';
+      if (kept && 'error' in kept) {
+        problem(
+          `openCODE couldn't save the edits it couldn't put back in ${opts.saveDir}: ${showDeceptiveChars(kept.error)}.`,
+        );
+      }
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       if (!done) {
@@ -417,13 +425,14 @@ export async function runSetup(
       worktree,
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
+    if (fail && problems.length) throw fail(problems.join(' '));
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
       return {
         ...r!,
         exitCode: null,
         outputTail: tail(`${r!.outputTail}\n${problems.join('\n')}`),
-        restoreFailed,
+        restoreFailed: true,
       };
     }
     return r!;

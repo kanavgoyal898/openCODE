@@ -240,6 +240,48 @@ describe('runSetup', () => {
     expect(r.outputTail).toMatch(/couldn't undo it: long\/x+-\d+\.txt.* and \d+ more\./);
   });
 
+  it('goes on when the install moves a submodule, which no copy can undo', async () => {
+    const sub = join(base, 'sub');
+    execFileSync('git', ['init', '-q', '-b', 'main', sub]);
+    git(sub, 'commit', '-q', '--allow-empty', '-m', 'one');
+    const src = join(base, 'src');
+    git(src, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sub');
+    git(src, 'commit', '-qm', 'sub');
+    await mirror.sync();
+    wt = await mirror.worktree('impl-issue-3', 'main');
+    await run(() => {
+      // As `git submodule update --remote` would: sub/ is a checkout at another commit.
+      execFileSync('git', ['init', '-q', '-b', 'main', join(wt, 'sub')]);
+      git(join(wt, 'sub'), 'commit', '-q', '--allow-empty', '-m', 'two');
+    });
+    expect(await mirror.git(['diff', '--name-only'], wt)).toContain('sub');
+  });
+
+  it('keeps what the install created out of commits even when it then stops the run', async () => {
+    const err = await run(() => {
+      mkdirSync(join(wt, 'vendor'));
+      writeFileSync(join(wt, 'vendor', 'lib.js'), 'x');
+      rmSync(join(wt, 'gen'), { recursive: true });
+      writeFileSync(join(wt, 'gen'), 'a file where a folder was');
+    }).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't undo it: gen\/a\.ts/);
+    expect(await mirror.git(['status', '--porcelain'], wt)).not.toContain('vendor');
+  });
+
+  it("a later install reports, and doesn't throw, when it can't save the user's edits", async () => {
+    writeFileSync(dirs.saveDir, 'a file where the folder goes');
+    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+    const r = await run(
+      () => {
+        rmSync(join(wt, 'gen', 'a.ts'));
+        mkdirSync(join(wt, 'gen', 'a.ts'));
+      },
+      { fail: false },
+    );
+    expect(r).toMatchObject({ exitCode: null, restoreFailed: true });
+    expect(r.outputTail).toMatch(/couldn't save the edits it couldn't put back in /);
+  });
+
   it('after a dependency change, keeps the lockfile update and other rewrites go back', async () => {
     await run(
       () => {
@@ -253,6 +295,14 @@ describe('runSetup', () => {
   });
 
   it('puts back the staged version of a file, not the committed one', async () => {
+    writeFileSync(join(wt, 'README.md'), 'staged\n');
+    git(wt, 'add', 'README.md');
+    await run(() => writeFileSync(join(wt, 'README.md'), 'install output'));
+    expect(read('README.md')).toBe('staged\n');
+  });
+
+  it('puts back the staged version with a split index too', async () => {
+    git(wt, 'update-index', '--split-index');
     writeFileSync(join(wt, 'README.md'), 'staged\n');
     git(wt, 'add', 'README.md');
     await run(() => writeFileSync(join(wt, 'README.md'), 'install output'));
