@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Detail } from './data.js';
 import {
+  linkLines,
   commentLines,
   descriptionPreview,
   detailLines,
@@ -533,6 +534,41 @@ describe('detail pane', () => {
     expect(wrapLines([{ text: 'aaa bbb', tone: 'dim' }], 4)).toEqual([
       { text: 'aaa', tone: 'dim' },
       { text: 'bbb', tone: 'dim' },
+    ]);
+  });
+});
+
+describe('linked items', () => {
+  const link = (over: Record<string, unknown>) => ({
+    repo: 'octo/repo',
+    number: 1,
+    kind: 'issue' as const,
+    title: 'T',
+    state: 'open' as const,
+    merged: false,
+    url: 'u',
+    relation: 'mentions' as const,
+    ...over,
+  });
+  it('names the kind, the other repo, the state and how it is linked; titles are untrusted', () => {
+    const lines = linkLines(
+      [
+        link({
+          kind: 'pr',
+          number: 45,
+          merged: true,
+          state: 'closed',
+          title: 'Fix\rcrash',
+          relation: 'mentioned-in',
+          repo: 'Other/App',
+        }),
+        link({ number: 7, state: 'closed', relation: 'closes', repo: 'OCTO/Repo' }),
+      ],
+      'octo/repo',
+    );
+    expect(lines).toEqual([
+      { text: 'PR    Other/App#45  merged  Fix crash  ·  mentions this', tone: 'success' },
+      { text: 'Issue #7  closed  T  ·  closed by this', tone: 'dim' },
     ]);
   });
 });

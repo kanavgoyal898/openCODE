@@ -10,6 +10,7 @@ import {
   startFakeDaemon,
   threadComments,
   threadDelayMs,
+  timelineEvents,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
 import { ProfileOutputSchema, schema } from '@opencode/core';
@@ -259,6 +260,47 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       await ui.waitFor('… 2 earlier comments (C shows all)');
       ui.app.unmount();
     } finally {
+      delete threadComments[2];
+    }
+  });
+
+  it('shows the issues and PRs that mention an item, and the ones it mentions', async () => {
+    const ref = (number: number, title: string, repo: string, pr: boolean) => ({
+      event: 'cross-referenced',
+      source: {
+        issue: {
+          number,
+          title,
+          state: 'open',
+          html_url: `https://github.com/${repo}/${pr ? 'pull' : 'issues'}/${number}`,
+          repository: { full_name: repo },
+          ...(pr ? { pull_request: { merged_at: '2026-01-04T00:00:00Z' } } : {}),
+        },
+      },
+    });
+    timelineEvents[2] = [{ event: 'labeled' }, ref(9, 'Fix the docs \x1b[2J', 'other/app', true)];
+    threadComments[2] = [
+      {
+        id: 1,
+        body: 'Same as #1',
+        created_at: '2026-01-03T00:00:00Z',
+        updated_at: '2026-01-03T00:00:00Z',
+        user: { login: 'bob', type: 'User' },
+        author_association: 'NONE',
+      },
+    ];
+    try {
+      await addRepo();
+      const ui = mount({ rows: 60 });
+      await ui.waitFor('▸ Backlog (2)');
+      await ui.press(KEY.down, KEY.enter, KEY.down);
+      const s = await ui.waitFor('Linked  ·  2');
+      expect(s).toMatch(/PR {4}other\/app#9 {2}merged {2}Fix the docs \\u\{1b\}\[2J {2}·[\s│]*mentions this/);
+      expect(s).not.toContain('\x1b[2J'); // shown, not interpreted
+      expect(s).toMatch(/Issue #1 {2}open {4}Crash on start {2}· {2}mentioned here/); // from the local store
+      ui.app.unmount();
+    } finally {
+      delete timelineEvents[2];
       delete threadComments[2];
     }
   });

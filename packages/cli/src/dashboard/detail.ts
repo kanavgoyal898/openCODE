@@ -12,7 +12,7 @@ import {
 } from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
-import type { Detail, ThreadView, WireComment, WireDraft } from './data.js';
+import type { Detail, LinksView, ThreadView, WireComment, WireDraft, WireLinkedItem } from './data.js';
 
 export type LineTone =
   'title' | 'heading' | 'dim' | 'accent' | 'success' | 'warn' | 'danger' | 'code' | 'label';
@@ -155,6 +155,27 @@ export interface DetailView {
   thread?: ThreadView;
   /** `C`: every fetched comment, in full, instead of the latest few, cut. */
   allComments?: boolean;
+  /** Issues and PRs linked to this one; absent when not requested. */
+  links?: LinksView;
+}
+
+const RELATION: Record<WireLinkedItem['relation'], string> = {
+  closes: 'closed by this',
+  mentions: 'mentioned here',
+  'mentioned-in': 'mentions this',
+};
+
+/** One line per linked item: `PR #45  merged  Fix the crash  ·  mentions this`. */
+export function linkLines(links: readonly WireLinkedItem[], repo: string): Line[] {
+  const width = Math.max(...links.map((l) => (l.kind === 'pr' ? 2 : 5)));
+  return links.map((l) => {
+    const state = l.merged ? 'merged' : l.state;
+    const where = l.repo.toLowerCase() === repo.toLowerCase() ? '' : line1(l.repo);
+    return {
+      text: `${(l.kind === 'pr' ? 'PR' : 'Issue').padEnd(width)} ${where}#${l.number}  ${state.padEnd(6)}  ${line1(l.title)}  ·  ${RELATION[l.relation]}`,
+      tone: l.merged ? 'success' : l.state === 'open' ? 'accent' : 'dim',
+    };
+  });
 }
 
 export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}): Line[] {
@@ -229,6 +250,16 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         tone: 'warn',
       });
     }
+  }
+
+  // Linked issues and PRs: shown once loaded, and only when there are any.
+  const links = view.links;
+  if (links?.state === 'ok' && links.links.length) {
+    section('Linked', String(links.links.length));
+    L.push(...linkLines(links.links, `${d.repo.owner}/${d.repo.name}`));
+  } else if (links?.state === 'error') {
+    section('Linked');
+    L.push({ text: `Couldn't load linked issues and PRs: ${line1(links.message)}`, tone: 'warn' });
   }
 
   // Newest work first (implementation, reproduction, plan, triage), then the item's own text.

@@ -32,6 +32,10 @@ import {
   enrichPullRequest,
   ensureProfile,
   fetchThread,
+  fetchCrossReferences,
+  fetchLinkedItem,
+  mergeLinks,
+  parseReferences,
   fetchRepoDetails,
   exportDb,
   findItem,
@@ -100,6 +104,8 @@ import {
   type RequestFn,
   runClaude,
   type ThreadComment,
+  type ItemReference,
+  type LinkedItem,
   type RepoDetails,
 } from '@opencode/core';
 import { z } from 'zod';
@@ -194,6 +200,86 @@ export class DaemonService {
   private readonly threads = new Map<string, { thread: Promise<ThreadComment[]>; at: number }>();
   /** Repository details for the dashboard, per repo id (read-only GitHub data, never stored). */
   private readonly repoDetails = new Map<number, { details: Promise<RepoDetails>; at: number }>();
+  private readonly links = new Map<string, { links: Promise<LinkedItem[]>; at: number }>();
+
+  /**
+   * The GitHub conversation on an item, held in memory per item, GitHub `updated_at` and size for
+   * a few minutes. Concurrent requests share one fetch; a failed fetch is not kept.
+   */
+  private threadFor(id: number, max: number): Promise<ThreadComment[]> {
+    const db = this.o.db;
+    const item = getItem(db, id);
+    const repo = getRepo(db, item.repoId);
+    const key = `${id}:${item.ghUpdatedAt?.getTime() ?? 0}:${max}`;
+    const hit = this.threads.get(key);
+    if (hit && Date.now() - hit.at < THREAD_CACHE_TTL_MS) return hit.thread;
+    const thread = fetchThread(this.o.request, repo.owner, repo.name, item.number, {
+      kind: item.kind,
+      maxComments: max,
+    });
+    const entry = { thread, at: Date.now() };
+    // Only remove this entry on failure, never a newer fetch stored under the same key meanwhile.
+    thread.catch(() => {
+      if (this.threads.get(key) === entry) this.threads.delete(key);
+    });
+    this.threads.delete(key); // re-insert, so eviction order follows fetch time
+    this.threads.set(key, entry);
+    while (this.threads.size > THREAD_CACHE_SIZE) this.threads.delete(this.threads.keys().next().value!);
+    return thread;
+  }
+
+  private async fetchLinks(id: number): Promise<LinkedItem[]> {
+    const db = this.o.db;
+    const item = getItem(db, id);
+    const repo = getRepo(db, item.repoId);
+    const [mentionedIn, thread] = await Promise.all([
+      // The newest 100 events: at most two requests (the first page and the last).
+      fetchCrossReferences(this.o.request, repo.owner, repo.name, item.number, 100),
+      // The same request as the dashboard's comments, so the two share one fetch. The comments
+      // only add references: without them the links still show.
+      // An issue without comments has nothing to read there: no request.
+      item.kind === 'issue' && !item.commentsCount
+        ? Promise.resolve([] as ThreadComment[])
+        : this.threadFor(id, LINKS_THREAD_MAX).catch(() => [] as ThreadComment[]),
+    ]);
+    const refs = new Map<string, ItemReference>();
+    for (const text of [item.body, ...thread.map((c) => c.body)])
+      for (const r of parseReferences(text, repo.owner, repo.name, item.number)) {
+        const k = `${r.owner.toLowerCase()}/${r.name.toLowerCase()}#${r.number}`;
+        const had = refs.get(k);
+        if (had) had.closes ||= r.closes;
+        else refs.set(k, r);
+      }
+    const same = (r: ItemReference) =>
+      r.owner.toLowerCase() === repo.owner.toLowerCase() && r.name.toLowerCase() === repo.name.toLowerCase();
+    const mentions: LinkedItem[] = [];
+    const remote: ItemReference[] = [];
+    for (const r of refs.values()) {
+      const local = same(r) ? findItem(db, repo.id, r.number) : undefined;
+      if (!local) {
+        remote.push(r);
+        continue;
+      }
+      mentions.push({
+        repo: `${repo.owner}/${repo.name}`,
+        number: local.number,
+        kind: local.kind,
+        title: local.title,
+        state: local.state === 'open' ? 'open' : 'closed',
+        merged: local.state === 'merged',
+        url: local.htmlUrl ?? `https://github.com/${repo.owner}/${repo.name}/issues/${local.number}`,
+        relation: r.closes ? 'closes' : 'mentions',
+      });
+    }
+    // The rest from GitHub, a few at most; one that is gone or private is left out.
+    const fetched = await Promise.allSettled(
+      remote
+        .slice(0, LINKS_FETCH_MAX)
+        .map((r) => fetchLinkedItem(this.o.request, r, r.closes ? 'closes' : 'mentions')),
+    );
+    for (const f of fetched) if (f.status === 'fulfilled') mentions.push(f.value);
+    return mergeLinks([...mentionedIn, ...mentions]);
+  }
 
   constructor(private readonly o: DaemonServiceOptions) {
     this.config = o.config;
@@ -630,29 +716,27 @@ export class DaemonService {
       /** The item's conversation on GitHub, newest `max` comments, oldest first (for the dashboard). */
       'items.thread': h(
         z.object({ id: Id, max: z.number().int().min(1).max(100).default(40) }).strict(),
-        ({ id, max }) => {
-          const item = getItem(db, id);
-          const repo = getRepo(db, item.repoId);
-          const key = `${id}:${item.ghUpdatedAt?.getTime() ?? 0}:${max}`;
-          const hit = this.threads.get(key);
-          if (hit && Date.now() - hit.at < THREAD_CACHE_TTL_MS) return hit.thread;
-          const thread = fetchThread(this.o.request, repo.owner, repo.name, item.number, {
-            kind: item.kind,
-            maxComments: max,
-          });
-          const entry = { thread, at: Date.now() };
-          // A failed fetch is not cached: the next request tries again. Only remove this entry,
-          // never a newer fetch stored under the same key meanwhile.
-          thread.catch(() => {
-            if (this.threads.get(key) === entry) this.threads.delete(key);
-          });
-          this.threads.delete(key); // re-insert, so eviction order follows fetch time
-          this.threads.set(key, entry);
-          while (this.threads.size > THREAD_CACHE_SIZE)
-            this.threads.delete(this.threads.keys().next().value!);
-          return thread;
-        },
+        ({ id, max }) => this.threadFor(id, max),
       ),
+      /**
+       * Issues and PRs linked to this one: GitHub's cross-references (who mentioned it) and the
+       * references in its own description and comments. Read-only, held like the thread.
+       */
+      'items.links': h(z.object({ id: Id }).strict(), ({ id }) => {
+        const item = getItem(db, id);
+        const key = `${id}:${item.ghUpdatedAt?.getTime() ?? 0}`;
+        const hit = this.links.get(key);
+        if (hit && Date.now() - hit.at < THREAD_CACHE_TTL_MS) return hit.links;
+        const links = this.fetchLinks(id);
+        const entry = { links, at: Date.now() };
+        links.catch(() => {
+          if (this.links.get(key) === entry) this.links.delete(key);
+        });
+        this.links.delete(key);
+        this.links.set(key, entry);
+        while (this.links.size > THREAD_CACHE_SIZE) this.links.delete(this.links.keys().next().value!);
+        return links;
+      }),
       // Sidebar helpers (new methods, so older clients are unaffected).
       'items.triage': h(z.object({ itemIds: z.array(Id).max(1000) }).strict(), ({ itemIds }) =>
         latestTriageByItem(db, itemIds),
@@ -1014,6 +1098,10 @@ export class DaemonService {
 const THREAD_CACHE_SIZE = 200;
 /** How long a fetched conversation is reused, even if the item looks unchanged. */
 const THREAD_CACHE_TTL_MS = 5 * 60_000;
+/** The dashboard's comment count (`THREAD_MAX` there), so links and comments share one fetch. */
+const LINKS_THREAD_MAX = 40;
+/** At most this many referenced items not in the local store are looked up on GitHub. */
+const LINKS_FETCH_MAX = 5;
 /** Stars and forks change slowly: ask GitHub at most once an hour per repo. */
 const REPO_DETAILS_TTL_MS = 60 * 60_000;
 

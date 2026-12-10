@@ -57,7 +57,7 @@ function lastPageFromLink(link: unknown): number | null {
  * Fetch the NEWEST `max` rows of an ascending, paginated GitHub list: read page 1 to learn the
  * last page from the Link header, then walk backwards from the end. Cost: ≤ 1 + ceil(max/100) calls.
  */
-async function fetchNewest(
+export async function fetchNewest(
   request: RequestFn,
   route: string,
   params: Record<string, unknown>,
