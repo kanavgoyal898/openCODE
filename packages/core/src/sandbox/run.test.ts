@@ -1,10 +1,10 @@
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultConfig } from '../config.js';
 import { hostExecutor } from '../pipeline/checks.js';
-import { sandboxPolicy } from './policy.js';
+import { claudeSandboxSettings, sandboxPolicy } from './policy.js';
 import {
   assertSandboxReady,
   prepareSandbox,
@@ -57,7 +57,7 @@ process.exit(r.signal ? 0 : r.status);`,
     expect(r.output).toContain('hi');
     const file = join(settingsDirOf(p), 'sandbox-settings.json');
     expect(seen.argv.slice(0, 3)).toEqual(['--settings', file, '-c']);
-    expect(seen.argv[3]).toMatch(/echo hi$/);
+    expect(seen.argv[3]).toContain('"$OPENCODE_COMMAND"'); // the command itself goes in the environment
     expect(seen.cache).toBe(join(p.cacheDir, 'npm'));
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const rendered = JSON.parse(readFileSync(file, 'utf8')) as {
@@ -73,8 +73,11 @@ process.exit(r.signal ? 0 : r.status);`,
     expect((await runIt('exit 3')).r.exitCode).toBe(3);
     expect((await runIt('true')).r.exitCode).toBe(0);
     expect((await runIt('sh -c "kill -TERM \\$\\$"')).r.exitCode).toBe(143);
-    // The shell itself killed: srt says 0, openCODE says it didn't finish.
-    expect((await runIt('kill -TERM $$')).r.exitCode).toBeNull();
+    // A command that execs, or sets its own EXIT trap, still reports its status.
+    expect((await runIt('exec true')).r.exitCode).toBe(0);
+    expect((await runIt("trap 'echo bye' EXIT; exit 0")).r.exitCode).toBe(0);
+    // The wrapper itself killed: srt says 0, openCODE says it didn't finish.
+    expect((await runIt('kill -TERM $PPID')).r.exitCode).toBeNull();
   });
 
   it('finds the pinned runtime', () => {
@@ -100,5 +103,29 @@ describe('assertSandboxReady and prepareSandbox', () => {
     expect(sb.policy).toBeUndefined();
     expect(sb.exec).toBe(hostExecutor);
     expect(sb.env).toEqual({});
+  });
+});
+
+describe('prepareSandbox', () => {
+  it("keeps the runtime's settings out of reach of Claude's run too", () => {
+    const repoRoot = join(base, 'repos/o/p');
+    const worktree = join(repoRoot, 'wt/impl-issue-2');
+    mkdirSync(worktree, { recursive: true });
+    const sb = prepareSandbox({ config: defaultConfig(), sandboxExec: () => hostExecutor }, true, {
+      worktree,
+      repoRoot,
+    });
+    try {
+      const dir = settingsDirOf(sb.policy!);
+      expect(sb.policy!.denyWrite).toContain(dir);
+      const claude = claudeSandboxSettings(sb.policy!) as {
+        sandbox: { filesystem: { denyWrite: string[] } };
+        permissions: { deny: string[] };
+      };
+      expect(claude.sandbox.filesystem.denyWrite).toContain(dir);
+      expect(claude.permissions.deny).toContain(`Write(/${dir})`);
+    } finally {
+      sb.cleanup();
+    }
   });
 });

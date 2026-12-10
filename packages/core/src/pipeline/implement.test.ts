@@ -226,7 +226,7 @@ describe('implementItem', () => {
     deps.sandboxExec = (p) => (policies.push(p), sandboxed);
     const r = await implementItem(deps, item.id);
     expect(runner.mock.calls[0]![0].sandbox).toBe(policies[0]);
-    expect(policies[0]!.denyWrite).toEqual([join(realpathSync(r.output.worktree), '.git')]);
+    expect(policies[0]!.denyWrite).toContain(join(realpathSync(r.output.worktree), '.git'));
     expect(sandboxed).toHaveBeenCalledTimes(1);
     await recheckImplementation(deps, item.id);
     expect(sandboxed).toHaveBeenCalledTimes(2);

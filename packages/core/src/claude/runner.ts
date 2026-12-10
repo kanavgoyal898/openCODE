@@ -387,7 +387,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION, env);
     // Package managers cache in the repository's cache, which the sandbox lets them write.
     for (const d of [sandbox.cacheDir, sandbox.tmpDir]) mkdirSync(d, { recursive: true });
-    env = { ...env, ...sandboxEnv(sandbox) };
+    env = { ...env, ...sandboxEnv(sandbox, env) };
   }
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const jsonSchema = opts.schema ? toCliJsonSchema(opts.schema) : undefined;

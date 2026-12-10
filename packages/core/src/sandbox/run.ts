@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -88,6 +89,26 @@ const real = (p: string) => {
   }
 };
 
+/**
+ * Cargo keeps its config in CARGO_HOME, which the sandbox moves into the repository's cache: copy
+ * the user's config there (never their credentials, which live in a separate file), so registry
+ * mirrors and linkers still apply.
+ */
+function seedCargoConfig(cacheDir: string): void {
+  const userHome = process.env.CARGO_HOME?.trim() || join(homedir(), '.cargo');
+  for (const name of ['config.toml', 'config']) {
+    const from = join(userHome, name);
+    if (!existsSync(from)) continue;
+    const to = join(cacheDir, 'cargo', name);
+    mkdirSync(dirname(to), { recursive: true });
+    try {
+      copyFileSync(from, to);
+    } catch {
+      // unreadable: cargo runs with its defaults
+    }
+  }
+}
+
 export function prepareSandbox(
   deps: SandboxDeps,
   enabled: boolean,
@@ -95,7 +116,7 @@ export function prepareSandbox(
 ): RunSandbox {
   if (!enabled) return { exec: deps.exec ?? hostExecutor, env: {}, cleanup: () => {} };
   const tmpDir = real(mkdtempSync(join(tmpdir(), 'opencode-run-')));
-  const policy = sandboxPolicy(deps.config.sandbox, {
+  const built = sandboxPolicy(deps.config.sandbox, {
     worktree: real(at.worktree),
     repoRoot: real(at.repoRoot),
     tmpDir,
@@ -103,12 +124,25 @@ export function prepareSandbox(
     opencodeHome: real(opencodeHome()),
     env: process.env,
   });
+  // Both spellings of every denied path (the OS matches resolved ones: macOS's /tmp is
+  // /private/tmp), and the srt settings folder out of reach of Claude's run as well as of the
+  // commands: neither may rewrite the rules later commands run under.
+  const both = (ps: string[]) => [...new Set(ps.flatMap((p) => [p, real(p)]))];
+  const settingsDir = settingsDirOf(built);
+  const policy: SandboxPolicy = {
+    ...built,
+    denyRead: both(built.denyRead),
+    denyFileTools: both(built.denyFileTools),
+    denyWrite: [...built.denyWrite, settingsDir],
+    denyFileToolWrites: [...built.denyFileToolWrites, settingsDir],
+  };
   mkdirSync(policy.cacheDir, { recursive: true });
+  seedCargoConfig(policy.cacheDir);
   return {
     policy,
     // Never `deps.exec` here: with the sandbox on, the repository's code runs only in it.
     exec: (deps.sandboxExec ?? sandboxExecutor)(policy),
-    env: sandboxEnv(policy),
+    env: sandboxEnv(policy, process.env),
     cleanup: () => {
       rmSync(tmpDir, { recursive: true, force: true });
       rmSync(settingsDirOf(policy), { recursive: true, force: true });
@@ -130,23 +164,30 @@ export const settingsDirOf = (p: SandboxPolicy) => `${p.tmpDir}-srt`;
  *
  * - The settings file is outside every writable path and explicitly write-denied: a command must
  *   not be able to rewrite the rules the next command runs under.
- * - The runtime exits 0 when its command was killed by a signal, so the command's real status is
- *   written by the shell itself (an EXIT trap) to a file only this call reads; no status file
- *   means the shell died, which is never a pass.
+ * - The runtime exits 0 when its command was killed by a signal, so a wrapper shell runs the
+ *   command as a child and writes its status to a file only this call reads; no status file
+ *   means the wrapper itself was killed, which is never a pass. (The command could write that
+ *   file, but it could as well just exit 0: a repository's tests can always claim to pass.)
  */
 export function sandboxExecutor(policy: SandboxPolicy, cli: string = sandboxRuntimeCli()): CommandExecutor {
   const dir = settingsDirOf(policy);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const settings = join(dir, 'sandbox-settings.json');
-  const rendered = srtSettings({ ...policy, denyWrite: [...policy.denyWrite, dir] });
+  const rendered = srtSettings({ ...policy, denyWrite: [...new Set([...policy.denyWrite, dir])] });
   writeFileSync(settings, JSON.stringify(rendered), { mode: 0o600 });
   chmodSync(settings, 0o600);
   return async (command, opts) => {
     const status = join(policy.tmpDir, `.opencode-status-${randomUUID()}`);
-    const script = `trap 'printf %s "$?" > "$OPENCODE_STATUS_FILE"' EXIT\n${command}`;
+    // The command runs as a child shell, so its own `exec` or EXIT trap can't skip the status.
+    const script = 'sh -c "$OPENCODE_COMMAND"\nprintf %s "$?" > "$OPENCODE_STATUS_FILE"';
     const r = await spawnCommand(process.execPath, [cli, '--settings', settings, '-c', script], {
       ...opts,
-      env: { ...opts.env, ...sandboxEnv(policy), OPENCODE_STATUS_FILE: status },
+      env: {
+        ...opts.env,
+        ...sandboxEnv(policy, opts.env),
+        OPENCODE_COMMAND: command,
+        OPENCODE_STATUS_FILE: status,
+      },
     });
     let written: string | null = null;
     try {

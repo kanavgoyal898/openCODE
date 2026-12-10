@@ -122,6 +122,11 @@ describe('sandbox policy', () => {
     ).toBe(true);
   });
 
+  it("adds to the user's MAVEN_OPTS instead of replacing them", () => {
+    const env = sandboxEnv(sandboxPolicy({ allowedDomains: [] }, where), { MAVEN_OPTS: '-Xmx2g' });
+    expect(env.MAVEN_OPTS).toBe('-Xmx2g -Dmaven.repo.local=/home/u/.opencode/repos/o/r/cache/m2');
+  });
+
   it("renders Claude Code's settings: no unsandboxed fallback, and the same paths denied to the file tools", () => {
     const s = claudeSandboxSettings(sandboxPolicy({ allowedDomains: ['pypi.org'] }, where)) as {
       sandbox: Record<string, unknown> & {
