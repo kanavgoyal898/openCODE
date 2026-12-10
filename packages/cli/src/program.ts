@@ -1309,12 +1309,15 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         'implement.checks',
         { itemId: item.id, purpose: 'check' },
       );
-      if (!checks.length) {
+      if (!checks.some((c) => c.kind !== 'setup')) {
         throw new UsageError(
           `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
         );
       }
-      out(listChecks(checks));
+      const setup = checks.filter((c) => c.kind === 'setup');
+      if (setup.length) out(`First openCODE installs the dependencies:\n${listChecks(setup)}`);
+      out(listChecks(checks.filter((c) => c.kind !== 'setup')));
+      out(s.dim(sandboxNote((await rpc<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled)));
       await confirm('Run these commands in the worktree on your machine?', o.yes, 'run the checks');
       running('Running checks');
       const res = await rpc<{ checks: CheckResult[] }>('implement.check', {

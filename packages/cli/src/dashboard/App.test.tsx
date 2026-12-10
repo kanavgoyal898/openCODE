@@ -523,6 +523,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const ask = await ui.waitFor('Run these checks on the implementation of octo/repo#1?');
     expect(ask).toContain('test: test -f README.md');
     expect(ask).not.toContain('lint: echo');
+    // The install that runs first is named as such, and so is the sandbox.
+    expect(ask).toContain('First openCODE installs the dependencies');
+    expect(ask).toMatch(/sandbox/i);
     await ui.press('y');
     await ui.waitFor('All checks passed (setup, test).');
     // The check results changed, so the review is fresh (they are part of what it saw)…

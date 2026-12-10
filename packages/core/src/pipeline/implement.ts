@@ -369,16 +369,18 @@ export async function implementItem(
       return head === baseSha ? null : head;
     };
     let commitSha = await headSha();
+    let installedAt = baseSha; // the commit whose dependency files the last install saw
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
     const check = async () => {
       if (!commitSha) return [];
-      // Claude changed what the install reads (a new dependency): install again first.
-      if (setupCommand && (await dependenciesChanged(mirror, worktree, baseSha))) {
+      // Claude changed what the install reads (a new dependency) since the last install: again.
+      if (setupCommand && (await dependenciesChanged(mirror, worktree, installedAt))) {
         // The lockfile update it makes belongs to the change: kept, and folded into the commit.
         setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, true);
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
+        installedAt = commitSha ?? baseSha;
       }
       return runChecks(worktree, checkCommands, { exec, env });
     };
@@ -733,15 +735,18 @@ export async function recheckImplementation(
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   try {
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
-    // Install again first: the user (or Claude) may have changed the dependencies since.
+    // Install again first: the user (or Claude) may have changed the dependencies since. When
+    // they did, the lockfile update is kept in the worktree for the user's commit.
     const setupCommand = commands.find((c) => c.kind === 'setup');
+    const mirror = deps.mirrorFor(repo);
     const setup = setupCommand
       ? await runSetup(
-          deps.mirrorFor(repo),
+          mirror,
           cur.record.worktree,
           setupCommand,
           { exec: sandbox.exec, env },
           (m) => new ImplementError(m),
+          await dependenciesChanged(mirror, cur.record.worktree, cur.record.commitSha ?? cur.record.baseSha),
         )
       : null; // setup is off now: an old result would describe something that no longer runs
     const checks = await runChecks(

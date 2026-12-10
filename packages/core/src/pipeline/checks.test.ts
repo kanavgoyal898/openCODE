@@ -1,5 +1,5 @@
 import { hasDeceptiveChars } from '../rpc/drafts.js';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -212,10 +212,47 @@ describe('runSetup', () => {
     });
     await runSetup(m, dir, setup('repo setting'), { exec, env: {} });
     expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
-    // A reinstall after a dependency change keeps what the install changed.
-    await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, undefined, true);
-    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the install rewrote it');
-    expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(0);
+    // A reinstall after a dependency change keeps what it changed in dependency files only.
+    m.setModified(['src.js', 'package-lock.json']);
+    writeFileSync(join(dir, 'package-lock.json'), '{}');
+    const reinstall = vi.fn(async () => {
+      writeFileSync(join(dir, 'src.js'), 'the install rewrote it');
+      writeFileSync(join(dir, 'package-lock.json'), '{"foo":1}');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(m, dir, setup('repo setting'), { exec: reinstall, env: {} }, undefined, true);
+    expect(readFileSync(join(dir, 'package-lock.json'), 'utf8')).toBe('{"foo":1}');
+    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
+    rmSync(join(dir, 'package-lock.json'));
+  });
+
+  it('never reads or writes through a symlink the install put in place', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'oc-outside-'));
+    writeFileSync(join(outside, 'rc'), 'safe');
+    writeFileSync(join(outside, 'secret'), 'SECRET');
+    // The install replaces the user's edited file with a link out of the worktree.
+    writeFileSync(join(dir, 'src.js'), 'the user edit');
+    const swap = vi.fn(async () => {
+      rmSync(join(dir, 'src.js'));
+      symlinkSync(join(outside, 'rc'), join(dir, 'src.js'));
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(fakeMirror(), dir, setup('repo setting'), { exec: swap, env: {} });
+    expect(readFileSync(join(outside, 'rc'), 'utf8')).toBe('safe');
+    expect(lstatSync(join(dir, 'src.js')).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
+    // An edited file that is a link to a secret is never copied back as a regular file.
+    rmSync(join(dir, 'src.js'));
+    symlinkSync(join(outside, 'secret'), join(dir, 'src.js'));
+    const rewrite = vi.fn(async () => {
+      rmSync(join(dir, 'src.js'));
+      writeFileSync(join(dir, 'src.js'), 'install output');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await runSetup(fakeMirror(), dir, setup('repo setting'), { exec: rewrite, env: {} });
+    expect(readFileSync(join(dir, 'src.js'), 'utf8')).not.toContain('SECRET');
+    rmSync(join(dir, 'src.js'));
+    rmSync(outside, { recursive: true });
   });
 
   it("stops the run only for the user's own command, with its output made safe to print", async () => {

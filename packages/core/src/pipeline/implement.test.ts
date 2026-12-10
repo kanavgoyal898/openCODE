@@ -335,6 +335,47 @@ describe('implementItem', () => {
     expect(committed('package.json')).toContain('left-pad');
   });
 
+  it('reinstalls once after a dependency change, not again in every fix round', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 2 } };
+    let round = 0;
+    edit = (cwd) => {
+      round++;
+      writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${round}\n`);
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    const order: string[] = [];
+    let tests = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      order.push(command);
+      const fail = command === 'npm test' && ++tests < 3; // fails twice: two fix rounds
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    await implementItem(deps, item.id);
+    expect(order.filter((c) => c === 'npm ci')).toHaveLength(2); // before Claude, and once after
+    expect(order.filter((c) => c === 'npm test')).toHaveLength(3);
+  });
+
+  it('a re-check after the user changed a dependency keeps the lockfile update', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    writeFileSync(join(src, 'package-lock.json'), '{}\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'lockfile');
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') writeFileSync(join(o.cwd, 'package-lock.json'), '{"installed":true}\n');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const r = await implementItem(deps, item.id);
+    writeFileSync(join(r.output.worktree, 'package.json'), '{"dependencies":{"foo":"1"}}\n'); // the user
+    await recheckImplementation(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+    });
+    expect(readFileSync(join(r.output.worktree, 'package-lock.json'), 'utf8')).toBe('{"installed":true}\n');
+  });
+
   it('goes on without a failed setup taken from the profile, and records it', async () => {
     plan();
     // A profile's install command is Claude's reading of the README: it may not work here.

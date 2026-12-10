@@ -1396,7 +1396,7 @@ export function Dashboard(props: DashboardProps) {
           commands: { kind: string; command: string }[];
           fixRounds: number;
         }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
-        if (!checks.length) {
+        if (!checks.some((k) => k.kind !== 'setup')) {
           throw new Error(
             `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
           );
@@ -1411,6 +1411,7 @@ export function Dashboard(props: DashboardProps) {
               ref: itemRef(d.item),
               checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(checks),
+              sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
             },
           },
         });
@@ -2121,9 +2122,11 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
       return {
         title: `Run these checks on the implementation of ${c.ref}?`,
         lines: [
-          ...c.checks.map((k) => `  ${k}`),
+          ...setupLines(c.checks),
+          ...c.checks.filter((k) => !k.startsWith('setup: ')).map((k) => `  ${k}`),
           '',
           'They run in its worktree on your machine, with no GitHub credentials. No Claude, no cost.',
+          sandboxNote(c.sandboxed),
         ],
         keys: 'y  run them      n  cancel',
       };

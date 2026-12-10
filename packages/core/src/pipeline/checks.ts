@@ -1,6 +1,16 @@
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
@@ -112,6 +122,7 @@ const DEPENDENCY_FILES = new Set([
   'npm-shrinkwrap.json',
   'yarn.lock',
   'pnpm-lock.yaml',
+  'bun.lock',
   'bun.lockb',
   'requirements.txt',
   'pyproject.toml',
@@ -136,6 +147,10 @@ const DEPENDENCY_FILES = new Set([
   'settings.gradle.kts',
 ]);
 
+/** Whether a path is a dependency manifest or lockfile. */
+const isDependencyFile = (p: string) =>
+  DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p);
+
 /** Whether the worktree's dependency files differ from `base` (committed or not). */
 export async function dependenciesChanged(
   mirror: { git(args: readonly string[], cwd?: string): Promise<string> },
@@ -146,9 +161,7 @@ export async function dependenciesChanged(
     ...(await mirror.git(['diff', '--name-only', '-z', base], worktree)).split('\0'),
     ...(await mirror.git(['ls-files', '--others', '--exclude-standard', '-z'], worktree)).split('\0'),
   ];
-  return changed.some(
-    (p) => DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p),
-  );
+  return changed.some(isDependencyFile);
 }
 
 /** What `runSetup` needs from the mirror. */
@@ -176,8 +189,8 @@ export async function runSetup(
   /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
   fail?: (message: string) => Error,
   /**
-   * Keep what the install changes in tracked files: a reinstall after the change added a
-   * dependency, whose lockfile update belongs to the change.
+   * Keep what the install changes in dependency files (a lockfile): a reinstall after the change
+   * added a dependency, whose lockfile update belongs to the change. Other rewrites are put back.
    */
   keepTracked = false,
 ): Promise<CheckResult> {
@@ -188,29 +201,23 @@ export async function runSetup(
   const modified = () => list(['diff', '--name-only']);
   const [untrackedBefore, modifiedBefore] = [new Set(await untracked()), new Set(await modified())];
   // Edits already there (the user's, before a re-check) are put back as they were, not as HEAD has them.
+  // The repository's code runs in between and may swap a path for a symlink: only regular files
+  // inside the worktree are read or written, never through a link (this runs outside the sandbox).
   const edited = new Map<string, Buffer>();
   for (const p of modifiedBefore) {
-    try {
-      edited.set(p, readFileSync(join(worktree, p)));
-    } catch {
-      // deleted: nothing to keep
-    }
+    const content = readInside(worktree, p);
+    if (content) edited.set(p, content);
   }
   const [r] = await runChecks(worktree, [setup], opts);
-  if (!keepTracked) {
-    const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p));
+  const keep = (p: string) => keepTracked && isDependencyFile(p);
+  {
+    const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
     if (rewritten.length) {
       await mirror.git(['checkout', '--quiet', '--', ...rewritten.map((p) => `:(literal)${p}`)], worktree);
     }
     for (const [p, content] of edited) {
-      const now = (() => {
-        try {
-          return readFileSync(join(worktree, p));
-        } catch {
-          return null;
-        }
-      })();
-      if (!now?.equals(content)) writeFileSync(join(worktree, p), content);
+      if (keep(p)) continue;
+      if (!readInside(worktree, p)?.equals(content)) writeInside(worktree, p, content);
     }
   }
   await mirror.excludeFromCommits(
@@ -219,6 +226,47 @@ export async function runSetup(
   );
   if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
   return r!;
+}
+
+/** Whether `p`'s folder really is inside `worktree` (no symlinked folder on the way). */
+function folderInside(worktree: string, p: string): boolean {
+  try {
+    const root = realpathSync(worktree);
+    const dir = realpathSync(dirname(join(worktree, p)));
+    return dir === root || dir.startsWith(root + sep);
+  } catch {
+    return false;
+  }
+}
+
+/** A regular file's content inside the worktree, never through a symlink; null otherwise. */
+function readInside(worktree: string, p: string): Buffer | null {
+  if (!folderInside(worktree, p)) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(worktree, p), constants.O_RDONLY | constants.O_NOFOLLOW);
+    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+  } catch {
+    return null; // deleted, a symlink, or unreadable: nothing to keep
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Write a regular file inside the worktree; a symlink in its place is removed, never followed. */
+function writeInside(worktree: string, p: string, content: Buffer): void {
+  if (!folderInside(worktree, p)) return;
+  const path = join(worktree, p);
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(path);
+  const fd = openSync(
+    path,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+  );
+  try {
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Runs one shell command; the seam a sandbox (or a test) replaces. */

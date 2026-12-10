@@ -53,7 +53,14 @@ export type Confirm =
       /** `sandbox.enabled`: the dialog says what the run can reach. */
       sandboxed: boolean;
     }
-  | { type: 'runChecks'; itemId: number; ref: string; checks: string[]; checksHash: string }
+  | {
+      type: 'runChecks';
+      itemId: number;
+      ref: string;
+      checks: string[];
+      checksHash: string;
+      sandboxed: boolean;
+    }
   /** `again`: a reproduction exists. `y` still lets the cache answer; `F` forces a new run. */
   | {
       type: 'reproduce';

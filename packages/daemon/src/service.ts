@@ -920,8 +920,9 @@ export class DaemonService {
           }),
       ),
       // Re-run the repo's checks on the current implementation: no Claude call, no cost.
-      // Exactly what `implement.run` or `implement.check` will run for this item (the repo's checks
-      // and a reproduction's test): what the confirmations show and pin with `checksHash`.
+      // Exactly what `implement.run`, `implement.check` or (purpose 'reproduce') `reproduce.run` will
+      // run for this item: the setup step first, then the repo's checks and a reproduction's test.
+      // What the confirmations show and pin with `checksHash`.
       'implement.checks': h(
         z.object({ itemId: Id, purpose: z.enum(['implement', 'check', 'reproduce']) }).strict(),
         ({ itemId, purpose }) => ({
