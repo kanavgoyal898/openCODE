@@ -444,7 +444,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
 
     // e edits title and body together and comes back to the dialog with the saved text.
     await ui.press('I');
-    await ui.waitFor('Title: Broken link in README');
+    // Wait for the dialog itself: the titles are in the detail pane's preview too.
+    await ui.waitFor('File this as a new issue in octo/repo on GitHub?');
     await ui.press('e');
     s = await ui.waitFor('Title: Crash on start');
     expect(s).toContain('The app crashes on start, and the link 404s.');
@@ -461,8 +462,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
 
     // The other one: x asks to discard it; nothing is filed.
     await ui.press('I');
-    s = await ui.waitFor('Title: Missing test for parse()');
-    expect(s).toContain('Proposed issue 1 of 1');
+    s = await ui.waitFor('Proposed issue 1 of 1');
+    expect(s).toContain('Title: Missing test for parse()');
     // Safety: a "y" typed with the "x" never answers the discard dialog that "x" opens.
     ui.burst('x', 'y');
     await ui.waitFor(/Discard draft #\d+ for octo\/repo#1\?/);
