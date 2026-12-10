@@ -7,6 +7,8 @@ import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
 
 /** Minimum Claude Code CLI version whose flags this runner relies on. */
 export const MIN_CLAUDE_VERSION = [2, 1, 0] as const;
+/** Oldest Claude Code whose sandbox settings (`failIfUnavailable`, filesystem and network rules) were checked (ADR 0014). */
+export const MIN_CLAUDE_SANDBOX_VERSION = [2, 1, 341] as const;
 
 /**
  * Tools for analysis runs (profile / triage / plan / refine): read-only.
@@ -480,7 +482,10 @@ function tryParseJson(s: string | undefined): unknown {
 }
 
 /** Verify the CLI is installed and new enough; returns its version string. */
-export async function checkClaudeCli(bin = 'claude'): Promise<string> {
+export async function checkClaudeCli(
+  bin = 'claude',
+  min: readonly [number, number, number] = MIN_CLAUDE_VERSION,
+): Promise<string> {
   let out: string;
   try {
     out = await run(bin, ['--version']);
@@ -493,9 +498,9 @@ export async function checkClaudeCli(bin = 'claude'): Promise<string> {
   if (!m) throw new ClaudeCliError(`Could not parse Claude Code version from: ${out.trim()}`);
   const v = [Number(m[1]), Number(m[2]), Number(m[3])];
   for (let i = 0; i < 3; i++) {
-    if (v[i]! > MIN_CLAUDE_VERSION[i]!) break;
-    if (v[i]! < MIN_CLAUDE_VERSION[i]!) {
-      throw new ClaudeCliError(`Claude Code ${m[0]} is too old; need >= ${MIN_CLAUDE_VERSION.join('.')}.`);
+    if (v[i]! > min[i]!) break;
+    if (v[i]! < min[i]!) {
+      throw new ClaudeCliError(`Claude Code ${m[0]} is too old; need >= ${min.join('.')}.`);
     }
   }
   return m[0];

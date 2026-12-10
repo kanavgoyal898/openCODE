@@ -2,29 +2,59 @@ import { describe, expect, it } from 'vitest';
 import { buildClaudeArgs } from '../claude/runner.js';
 import { ConfigSchema, DEFAULT_ALLOWED_DOMAINS } from '../config.js';
 import { sandboxAvailability } from './detect.js';
-import { claudeSandboxSettings, sandboxPolicy, srtSettings } from './policy.js';
+import { claudeSandboxSettings, sandboxEnv, sandboxPolicy, srtSettings } from './policy.js';
 
+// The real layout: worktrees live inside openCODE's home.
 const where = {
-  worktree: '/oc/repos/wt/impl-issue-1',
+  worktree: '/home/u/.opencode/repos/o/r/wt/impl-issue-1',
+  repoRoot: '/home/u/.opencode/repos/o/r',
+  gitDir: '/home/u/.opencode/repos/o/r/mirror.git',
   tmpDir: '/tmp/oc-run',
   home: '/home/u',
   opencodeHome: '/home/u/.opencode',
 };
 
 describe('sandbox policy', () => {
-  it('writes only in the worktree and a temp folder, and never reads credentials or openCODE data', () => {
+  it("keeps the run's own repository usable, and everything else of openCODE's and the user's secrets out", () => {
     const p = sandboxPolicy({ allowedDomains: ['registry.npmjs.org', 'registry.npmjs.org'] }, where);
-    expect(p.allowWrite).toEqual(['/oc/repos/wt/impl-issue-1', '/tmp/oc-run']);
+    expect(p.allowWrite).toEqual([
+      '/home/u/.opencode/repos/o/r/wt/impl-issue-1',
+      '/home/u/.opencode/repos/o/r/mirror.git/worktrees/impl-issue-1', // git index and HEAD
+      '/home/u/.opencode/repos/o/r/mirror.git/objects',
+      '/home/u/.opencode/repos/o/r/cache',
+      '/tmp/oc-run',
+    ]);
+    expect(p.allowWrite).not.toContain('/home/u/.opencode/repos/o/r/mirror.git'); // refs stay read-only
     expect(p.denyRead).toEqual(
       expect.arrayContaining([
         '/home/u/.ssh',
-        '/home/u/.aws',
         '/home/u/.config/gh',
-        '/home/u/.netrc',
+        '/home/u/.claude/.credentials.json',
         '/home/u/.opencode',
       ]),
     );
+    // The worktree is inside the denied home: this repository's folder is readable again.
+    expect(p.allowRead).toEqual(['/home/u/.opencode/repos/o/r']);
+    // The file tools can't carve out an exception, so they are denied openCODE's data files only.
+    expect(p.denyFileTools).toEqual(
+      expect.arrayContaining(['/home/u/.opencode/opencode.db', '/home/u/.opencode/config.json']),
+    );
+    expect(p.denyFileTools.some((d) => where.worktree.startsWith(d))).toBe(false);
     expect(p.allowedDomains).toEqual(['registry.npmjs.org']);
+  });
+
+  it("points package managers' caches at the repository's cache and the run's temp folder", () => {
+    const env = sandboxEnv(sandboxPolicy({ allowedDomains: [] }, where));
+    expect(env).toMatchObject({
+      TMPDIR: '/tmp/oc-run',
+      npm_config_cache: '/home/u/.opencode/repos/o/r/cache/npm',
+      PIP_CACHE_DIR: '/home/u/.opencode/repos/o/r/cache/pip',
+      GOMODCACHE: '/home/u/.opencode/repos/o/r/cache/go/mod',
+      CARGO_HOME: '/home/u/.opencode/repos/o/r/cache/cargo',
+    });
+    expect(
+      Object.values(env).every((v) => v.includes('/home/u/.opencode/repos/o/r/cache') || v === '/tmp/oc-run'),
+    ).toBe(true);
   });
 
   it("renders Claude Code's settings: no unsandboxed fallback, and the same paths denied to the file tools", () => {
@@ -52,7 +82,10 @@ describe('sandbox policy', () => {
     const s = srtSettings(sandboxPolicy({ allowedDomains: ['crates.io'] }, where));
     expect(s).toMatchObject({
       network: { allowedDomains: ['crates.io'] },
-      filesystem: { allowWrite: ['/oc/repos/wt/impl-issue-1', '/tmp/oc-run'] },
+      filesystem: {
+        allowRead: ['/home/u/.opencode/repos/o/r'],
+        denyRead: expect.arrayContaining(['/home/u/.opencode']),
+      },
     });
   });
 

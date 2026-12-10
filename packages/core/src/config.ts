@@ -123,7 +123,13 @@ export const ConfigSchema = z.object({
       enabled: z.preprocess((v) => (v === 'off' ? false : v === 'on' ? true : v), z.boolean()).default(true),
       /** The only hosts a sandboxed run can reach: package registries, for installing dependencies. */
       allowedDomains: z
-        .array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/i, 'a host name, optionally starting with *.'))
+        .array(
+          z.string().regex(
+            // Dot-separated labels; `*.` only in front of at least two labels (never `*.com`).
+            /^(?:\*\.(?=[^.]+\.[^.]+))?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i,
+            'a host name such as registry.npmjs.org, optionally starting with *. (e.g. *.example.org)',
+          ),
+        )
         .default([...DEFAULT_ALLOWED_DOMAINS]),
     })
     .prefault({}),
