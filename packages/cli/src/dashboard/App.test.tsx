@@ -1,7 +1,8 @@
+import chalk from 'chalk';
 import { EventEmitter } from 'node:events';
 import { eq } from 'drizzle-orm';
 import { render } from 'ink';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { stripAnsi } from '../format.js';
 import {
   issues,
@@ -849,6 +850,28 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const ui = mount({ columns: 140, rows: 20 });
     const s = await ui.waitFor(/octo\/repo +\d+ new/);
     expect(s).not.toContain('stars');
+    ui.app.unmount();
+  });
+
+  it('underlines only the selected tab, not the gap before it', async () => {
+    await addRepo();
+    const level = chalk.level;
+    chalk.level = 1; // colour is off in tests; the underline is what this checks
+    onTestFinished(() => {
+      chalk.level = level;
+    });
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    const ESC = String.fromCharCode(27);
+    // The underlined text in the raw frame (SGR 4 on, 24 off).
+    const underlined = () =>
+      [...ui.stdout.frame.matchAll(new RegExp(`${ESC}\\[4m([\\s\\S]*?)${ESC}\\[24m`, 'g'))].map((m) =>
+        stripAnsi(m[1]!),
+      );
+    expect(underlined()).toContain('Issues 2');
+    await ui.press(KEY.tab);
+    await ui.waitFor('▸ Backlog (1)'); // the Pull requests tab
+    expect(underlined()).toContain('Pull requests 1'); // was '   Pull requests 1'
     ui.app.unmount();
   });
 
