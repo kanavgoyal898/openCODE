@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { run } from '../util/exec.js';
 
 /**
@@ -86,7 +86,8 @@ export class RepoMirror {
    * must still point into this mirror (`assertWorktree`).
    */
   git(args: readonly string[], cwd?: string, input?: string): Promise<string> {
-    if (cwd && this.isWorktree(cwd)) {
+    // Every `cwd` is one of this mirror's worktrees: check it, however its path is spelled.
+    if (cwd) {
       try {
         this.assertWorktree(cwd);
       } catch (err) {
@@ -98,11 +99,6 @@ export class RepoMirror {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
     });
-  }
-
-  private isWorktree(path: string): boolean {
-    const wt = join(this.root, 'wt') + sep;
-    return resolve(path).startsWith(wt);
   }
 
   /**
@@ -138,7 +134,8 @@ export class RepoMirror {
     if (dirname(admin) !== worktrees) fail('its .git points outside this mirror');
     let back: string;
     try {
-      back = realpathSync(dirname(readFileSync(join(admin, 'gitdir'), 'utf8').trim()));
+      // git may write this pointer relative to the admin folder (worktree.useRelativePaths).
+      back = realpathSync(dirname(resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())));
     } catch {
       return fail('its admin folder has no way back');
     }

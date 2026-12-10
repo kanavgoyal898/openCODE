@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 /** Package registries: what a sandboxed run may download dependencies from. */
 export const DEFAULT_ALLOWED_DOMAINS = [
@@ -58,6 +58,7 @@ export const SECRET_HOME_PATHS = [
   '.config/gcloud',
   '.netrc',
   '.git-credentials',
+  '.config/git/credentials',
   '.docker',
   '.kube',
   '.npmrc',
@@ -92,6 +93,39 @@ export interface SandboxPlace {
   tmpDir: string;
   home: string;
   opencodeHome: string;
+  /** For tools' own config locations (XDG_CONFIG_HOME, GH_CONFIG_DIR, DOCKER_CONFIG, …). */
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Credentials where the environment moved them: the same tools, configured elsewhere. */
+function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
+  const out: string[] = [];
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  if (xdg)
+    out.push(
+      join(xdg, 'gh'),
+      join(xdg, 'hub'),
+      join(xdg, 'glab-cli'),
+      join(xdg, 'gcloud'),
+      join(xdg, 'git', 'credentials'),
+    );
+  for (const k of [
+    'GH_CONFIG_DIR',
+    'CLOUDSDK_CONFIG',
+    'DOCKER_CONFIG',
+    'AWS_SHARED_CREDENTIALS_FILE',
+    'AWS_CONFIG_FILE',
+    'AZURE_CONFIG_DIR',
+    'GNUPGHOME',
+    'NPM_CONFIG_USERCONFIG',
+    'npm_config_userconfig',
+  ]) {
+    const v = env[k]?.trim();
+    if (v) out.push(v);
+  }
+  // KUBECONFIG is a list of files.
+  for (const f of (env.KUBECONFIG ?? '').split(delimiter)) if (f.trim()) out.push(f.trim());
+  return out.filter((p) => isAbsolute(p));
 }
 
 export function sandboxPolicy(
@@ -99,16 +133,16 @@ export function sandboxPolicy(
   at: SandboxPlace,
 ): SandboxPolicy {
   const cacheDir = join(at.repoRoot, 'cache');
+  const secrets = [
+    ...new Set([...SECRET_HOME_PATHS.map((p) => join(at.home, p)), ...secretEnvPaths(at.env ?? {})]),
+  ];
   const dotGit = join(at.worktree, '.git');
   return {
     allowWrite: [at.worktree, cacheDir, at.tmpDir],
     denyWrite: [dotGit],
-    denyRead: [...SECRET_HOME_PATHS.map((p) => join(at.home, p)), at.opencodeHome],
+    denyRead: [...secrets, at.opencodeHome],
     allowRead: [at.repoRoot],
-    denyFileTools: [
-      ...SECRET_HOME_PATHS.map((p) => join(at.home, p)),
-      ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p)),
-    ],
+    denyFileTools: [...secrets, ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p))],
     denyFileToolWrites: [dotGit],
     allowedDomains: [...new Set(config.allowedDomains)],
     cacheDir,

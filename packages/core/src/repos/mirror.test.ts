@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RepoMirror, WorktreeTamperedError } from './mirror.js';
 
@@ -77,6 +77,24 @@ describe('RepoMirror', () => {
     expect(readFileSync(join(wt, '.git'), 'utf8')).toBe(original);
     expect(existsSync(evil)).toBe(false);
     await expect(mirror.git(['status', '--short'], wt)).resolves.toBe('');
+  });
+
+  it('accepts worktrees whose pointers git wrote as relative paths', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-2', 'main');
+    const admin = join(mirror.gitDir, 'worktrees', 'impl-issue-2');
+    // What git writes with worktree.useRelativePaths=true.
+    writeFileSync(join(wt, '.git'), `gitdir: ${relative(wt, admin)}\n`);
+    writeFileSync(join(admin, 'gitdir'), `${relative(admin, join(wt, '.git'))}\n`);
+    expect(() => mirror.assertWorktree(wt)).not.toThrow();
+  });
+
+  it('checks a worktree however its path is spelled', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-3', 'main');
+    writeFileSync(join(wt, '.git'), 'gitdir: /nowhere\n');
+    const spelled = join(wt, '..', 'impl-issue-3');
+    await expect(mirror.git(['status'], spelled)).rejects.toBeInstanceOf(WorktreeTamperedError);
   });
 
   it('never runs a hook or an fsmonitor command in a worktree', async () => {

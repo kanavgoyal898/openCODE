@@ -12,6 +12,41 @@ const where = {
   opencodeHome: '/home/u/.opencode',
 };
 
+describe('sandboxPolicy secrets moved by the environment', () => {
+  it("denies the credentials where XDG and the tools' own variables put them", () => {
+    const p = sandboxPolicy(
+      { allowedDomains: [] },
+      {
+        worktree: '/h/.opencode/repos/o/r/wt/x',
+        repoRoot: '/h/.opencode/repos/o/r',
+        tmpDir: '/t',
+        home: '/h',
+        opencodeHome: '/h/.opencode',
+        env: {
+          XDG_CONFIG_HOME: '/h/.xdg',
+          GH_CONFIG_DIR: '/h/ghc',
+          DOCKER_CONFIG: '/h/dk',
+          KUBECONFIG: '/h/k1:/h/k2',
+          CLOUDSDK_CONFIG: 'relative/ignored',
+        },
+      },
+    );
+    for (const d of [
+      '/h/.xdg/gh',
+      '/h/.xdg/git/credentials',
+      '/h/ghc',
+      '/h/dk',
+      '/h/k1',
+      '/h/k2',
+      '/h/.config/git/credentials',
+    ]) {
+      expect(p.denyRead).toContain(d);
+      expect(p.denyFileTools).toContain(d);
+    }
+    expect(p.denyRead.some((d) => d.includes('relative'))).toBe(false);
+  });
+});
+
 describe('sandbox policy', () => {
   it("keeps the run's own repository usable, and everything else of openCODE's and the user's secrets out", () => {
     const p = sandboxPolicy({ allowedDomains: ['registry.npmjs.org', 'registry.npmjs.org'] }, where);

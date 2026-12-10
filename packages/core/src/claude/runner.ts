@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { z } from 'zod';
 import { run } from '../util/exec.js';
-import { claudeSandboxSettings, type SandboxPolicy } from '../sandbox/policy.js';
+import { claudeSandboxSettings, sandboxEnv, type SandboxPolicy } from '../sandbox/policy.js';
 import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
 
 /** Minimum Claude Code CLI version whose flags this runner relies on. */
@@ -379,7 +380,15 @@ function parseEnvelope(raw: RawRun): Envelope {
  */
 export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise<ClaudeRunResult<T>> {
   const bin = opts.claudeBin ?? 'claude';
-  const env = scrubEnv(opts.env ?? process.env);
+  let env = scrubEnv(opts.env ?? process.env);
+  const sandbox = opts.mode === 'implement' ? opts.sandbox : undefined;
+  if (sandbox) {
+    // An older CLI could ignore sandbox settings it doesn't know and run Bash unsandboxed.
+    await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION);
+    // Package managers cache in the repository's cache, which the sandbox lets them write.
+    for (const d of [sandbox.cacheDir, sandbox.tmpDir]) mkdirSync(d, { recursive: true });
+    env = { ...env, ...sandboxEnv(sandbox) };
+  }
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const jsonSchema = opts.schema ? toCliJsonSchema(opts.schema) : undefined;
 

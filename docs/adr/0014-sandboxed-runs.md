@@ -19,7 +19,8 @@ Implementation and reproduction runs, and openCODE's own runs of a repository's 
   - **network** only to package registries (`sandbox.allowedDomains`, default npm, Yarn, PyPI, crates.io, the Go proxy, RubyGems and Maven Central), so dependencies can install but nothing else is reachable, GitHub included.
 - Claude's file tools (Read, Edit, Write) don't go through the OS sandbox. The credentials and openCODE's data files are denied to all three as permission rules, the worktree's `.git` to Edit and Write, and `--restricted` already confines them to the worktree.
 - **openCODE's own git never trusts a worktree.** Before running git in one, it checks that `.git` is a plain file pointing at an admin folder of that repository's mirror whose own pointer leads back; a tampered worktree is refused, and recreated for the next run. git there runs with hooks and fsmonitor turned off.
-- Sandboxed runs need Claude Code 2.1.341 or later, the version these settings were checked on: an older CLI could ignore settings it doesn't know.
+- Credentials are also denied where the environment moved them (`XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `DOCKER_CONFIG`, `KUBECONFIG`, the AWS and npm config variables, `GNUPGHOME`), as read by the daemon when the run starts.
+- Sandboxed runs need Claude Code 2.1.341 or later, the version these settings were checked on: an older CLI could ignore settings it doesn't know, so the runner checks the version before every sandboxed run.
 - **A machine that can't sandbox refuses the run**, before any Claude spend, with the fix (Linux: install bubblewrap and socat). Running without the sandbox takes an explicit `opencode config set sandbox.enabled off`, and the confirmation then says the repository's code runs as the user.
 - Analysis runs are unchanged: they have no writes and no Bash beyond `git log` and `git diff` (ADR 0003).
 
