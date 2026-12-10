@@ -612,7 +612,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('New note:');
     ui.stdout.write = write;
     await ui.press(...'Maintainers', KEY.enter);
-    await ui.waitFor(/Repo notes \(1\)[\s\S]*  Maintainers/);
+    await ui.waitFor(/Repo notes \(1\)[\s\S]* {2}Maintainers/);
     ui.app.unmount();
   });
 
