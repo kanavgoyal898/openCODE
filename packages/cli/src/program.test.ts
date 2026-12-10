@@ -468,12 +468,15 @@ describe('opencode CLI (end-to-end over RPC)', () => {
 
   it('update checks the latest release, asks, installs it and restarts a running daemon', async () => {
     const installed: string[] = [];
-    const updater = (latest: string, fromSource = false) => ({
+    const order: string[] = [];
+    const updater = (latest: string, fromSource = false, platform: NodeJS.Platform = 'linux') => ({
       latest: async () => latest,
       install: async (url: string) => {
+        order.push('install');
         installed.push(url);
       },
       fromSource,
+      platform,
     });
     const linux = {
       platform: 'linux' as const,
@@ -499,9 +502,23 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     // A git checkout is updated with git, never by npm installing over it.
     const source = await cli('update --yes', {}, { updater: updater('10.0.0', true) });
     expect(source.err).toContain('git pull');
+    // Windows: the command to run by hand.
+    const win = await cli('update --yes', {}, { updater: updater('10.0.0', false, 'win32') });
+    expect(win.err).toContain(
+      'npm install -g https://github.com/kanavgoyal898/openCODE/releases/download/v10.0.0/',
+    );
     expect(installed).toEqual([]);
 
-    const stop = vi.spyOn(control, 'stop').mockResolvedValue(true);
+    // A daemon still finishing a job: nothing is installed.
+    const busy = vi.spyOn(control, 'stop').mockRejectedValueOnce(new Error('still finishing a job'));
+    expect((await cli('update --yes', {}, { updater: updater('10.0.0') })).err).toContain('still finishing');
+    expect(installed).toEqual([]);
+    busy.mockRestore();
+
+    const stop = vi.spyOn(control, 'stop').mockImplementation(async () => {
+      order.push('stop');
+      return true;
+    });
     const start = vi.spyOn(control, 'start').mockResolvedValue({ pid: 4242 } as never);
     try {
       const r = await cli('update --yes', {}, { updater: updater('10.0.0'), serviceHost: linux });
@@ -514,7 +531,7 @@ describe('opencode CLI (end-to-end over RPC)', () => {
       );
       expect(r.out).toContain('Installed openCODE 10.0.0.');
       expect(r.out).toContain('Restarted the daemon (pid 4242).');
-      expect(stop).toHaveBeenCalledOnce();
+      expect(order).toEqual(['stop', 'install']); // never install under a running daemon
     } finally {
       stop.mockRestore();
       start.mockRestore();

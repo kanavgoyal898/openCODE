@@ -146,7 +146,7 @@ It restarts the daemon if it crashes, but `opencode daemon stop` still stops it.
 opencode update            # asks before installing; --yes for scripts, --check to only look
 ```
 
-`opencode update` asks GitHub for the latest release (one anonymous request, no token sent). If it is newer than yours, it shows the exact `npm install -g …` command and asks before running it, then restarts the daemon if it is running (through launchd or systemd if you installed the login service). If openCODE runs from a git checkout, it tells you to update with git instead. By hand, the same thing is:
+`opencode update` asks GitHub for the latest release (one anonymous request, no token sent). If it is newer than yours, it shows the exact `npm install -g …` command and asks before running it. A running daemon is stopped first (if it is still finishing a job, nothing is installed: try again when it's done) and started again afterwards, through launchd or systemd if you installed the login service. On Windows it prints the command for you to run. If openCODE runs from a git checkout, it tells you to update with git instead. By hand, the same thing is:
 
 ```bash
 npm install -g https://github.com/kanavgoyal898/openCODE/releases/latest/download/opencode.tgz
