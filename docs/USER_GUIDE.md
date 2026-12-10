@@ -261,7 +261,7 @@ Run `opencode` (or `opencode dashboard`, or `opencode ui`). It needs an interact
 openCODE ● connected  queue 1 running, 0 waiting · today $0.12 of $5.00 · Claude 5-hour ████░░ 77% left · Weekly ███░░░ 48% left
 ┌ Repositories ────┐┌ owner/name · polled 2m ago ──────────────┐┌ The selected item ─────────────────────┐
 │ ▾ owner (2)      ││ Issues 41   Pull requests 2              ││ Crash when the config is empty         │
-│     name   2 new ││ ●* ◐   #12  Crash when the config…   2h ││ Next · Waiting for you                 │
+│ ●   name         ││ ●* ◐   #12  Crash when the config…   2h ││ Next · Waiting for you                 │
 │ ‖   old          ││    ·  #108  Question about the roa…   3d ││ Plan · Triage · Description · Comments │
 │                  ││ ▸ Backlog (37)                           ││                                        │
 │                  ││ ▸ Done and ignored (12)                  ││                                        │
@@ -271,7 +271,7 @@ Plan ready ($0.05). A draft reply is waiting (a to review).
 ```
 
 - **Top line:** the connection to the daemon, the job queue (only while something runs or waits), today's Claude spend (and your daily limit, if you have one), and how much of your Claude plan is left.
-- **Repositories pane:** your watched repos, grouped by owner: an owner with several repos has a row of its own (**enter** shows or hides its repos), and an owner with one repo is shown as `owner/name`. Repo keys (**space**, **u**, **R**, **m**) need the cursor on a repo, not on an owner. `2 new` is the number of open items you haven't looked at; `2 notes` (in magenta) means two suggested notes are waiting for your review; `‖` means paused.
+- **Repositories pane:** your watched repos, grouped by owner: an owner with several repos has a row of its own (**enter** shows or hides its repos), and an owner with one repo is shown as `owner/name`. Repo keys (**space**, **u**, **R**, **m**) need the cursor on a repo, not on an owner. A `●` before a repo means something is waiting for you there: new items (yellow) or suggested notes (magenta); `‖` means paused. Under the list, a **details panel** describes the selected repo: how many items are new and how many suggested notes wait for review, then what GitHub says (description, stars, forks, contributors, language, license, last push), the open issues and PRs, and when it was last polled. The GitHub part is fetched when the cursor rests on a repo and kept for an hour; it needs no Claude.
 - **Items pane:** the selected repo's **Issues** and **Pull requests**, as on GitHub's tabs. Active items come first; **▸ Backlog** and **▸ Done and ignored** are collapsed groups underneath (**enter** expands one). Each row lines up in fixed columns: `●` if you haven't looked at it, `*` if starred, a **progress mark**, the number, the title and the time since the last activity. A long title continues on a second line under itself (only a title longer than two lines is cut with `…`). The progress marks are `·` nothing done yet, `○` triaged, `◐` planned, `◆` implemented in a local worktree, `✓` done, `–` ignored and `⋯` waiting in the analysis queue (**?** shows this legend). Labels, comments and the triage are in the detail pane. Items triaged as not relevant, and draft pull requests, are dimmed. An empty group is not shown.
 - **Detail pane:** what to do first, then reference. The item's header, then **Next** (the keys that fit the item now) and **Waiting for you** (the reply draft, proposed issues and suggested notes, each previewed in a few lines; the dialog that asks before posting shows all of it). Then the newest work first: the implementation, the reproduction, the plan and the triage. Then the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), a history of what was posted, and your notes.
 - **Bottom:** the latest message, then only the keys that work now, for the focused pane and the selected item (for example **a post reply** appears only when a reply draft is waiting). As many as fit the width are shown; **? keys** always opens the full list, grouped by what the keys are for.
@@ -542,7 +542,7 @@ Notes go into every prompt for that repo or item. Adding or editing one changes 
 
 ### Review Claude's suggested notes
 
-After a run that suggested notes, openCODE tells you, and the repo shows `2 notes` in magenta. Review them with **m** in the dashboard, or:
+After a run that suggested notes, openCODE tells you, the repo gets a magenta `●`, and its details panel says `2 notes to review`. Review them with **m** in the dashboard, or:
 
 ```bash
 opencode memory owner/name          # profile, notes in use, suggestions waiting

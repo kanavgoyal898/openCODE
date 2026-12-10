@@ -726,6 +726,74 @@ describe('handlers', () => {
     expect(got.spentUsd).toBeCloseTo(0.75);
   });
 
+  it('serves repository details for the dashboard, shared and cached', async () => {
+    let repoFetches = 0;
+    const counting: RequestFn = async (route, params) => {
+      if (route === 'GET /repos/{owner}/{repo}') {
+        repoFetches++;
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            name: 'Repo',
+            owner: { login: 'Octo' },
+            default_branch: 'main',
+            description: 'A tool',
+            stargazers_count: 1500,
+            forks_count: 20,
+            open_issues_count: 3,
+            html_url: 'https://github.com/Octo/Repo',
+          },
+        };
+      }
+      if (route === 'GET /repos/{owner}/{repo}/contributors')
+        return { status: 200, headers: { link: '<https://x/?page=12>; rel="last"' }, data: [{}] };
+      return request(route, params);
+    };
+    svc = makeService({ request: counting });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const before = repoFetches; // repos.add looked the repo up once
+    const [a, b] = await Promise.all([
+      call('repos.details', { id: repo.id }),
+      call('repos.details', { id: repo.id }),
+    ]);
+    expect(a).toMatchObject({ description: 'A tool', stars: 1500, forks: 20, contributors: 12 });
+    expect(b).toEqual(a);
+    expect(repoFetches - before).toBe(1); // shared, then cached
+    await call('repos.details', { id: repo.id });
+    expect(repoFetches - before).toBe(1);
+    await expect(async () => call('repos.details', { id: 999 })).rejects.toThrow('repo 999 not found');
+  });
+
+  it('does not cache a failed repository details fetch', async () => {
+    let fail = true;
+    const flaky: RequestFn = async (route, params) => {
+      if (route === 'GET /repos/{owner}/{repo}' && params.per_page === undefined && fail && svcReady) {
+        fail = false;
+        throw new Error('GitHub is down');
+      }
+      if (route === 'GET /repos/{owner}/{repo}/contributors') return { status: 204, headers: {}, data: '' };
+      if (route === 'GET /repos/{owner}/{repo}' && svcReady)
+        return {
+          status: 200,
+          headers: {},
+          data: { stargazers_count: 1, forks_count: 0, open_issues_count: 0, html_url: 'u' },
+        };
+      return request(route, params);
+    };
+    let svcReady = false;
+    svc = makeService({ request: flaky });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    svcReady = true;
+    await expect(call('repos.details', { id: repo.id })).rejects.toThrow('GitHub is down');
+    await expect(call('repos.details', { id: repo.id })).resolves.toMatchObject({
+      stars: 1,
+      contributors: null,
+    });
+  });
+
   it('reproduces a planned issue on request, checking the command itself', async () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();

@@ -68,6 +68,8 @@ const request: RequestFn = async (route, params) => {
       data: { html_url: 'https://github.com/octo/repo/issues/1#issuecomment-9' },
     };
   }
+  if (route === 'GET /repos/{owner}/{repo}/contributors')
+    return { status: 200, headers: { link: '<https://x/?per_page=1&page=7>; rel="last"' }, data: [{}] };
   if (route === 'GET /repos/{owner}/{repo}') {
     return {
       status: 200,
@@ -77,6 +79,13 @@ const request: RequestFn = async (route, params) => {
         name: String(params.repo).toLowerCase(),
         owner: { login: String(params.owner).toLowerCase() },
         default_branch: 'main',
+        description: 'A test repository',
+        stargazers_count: 1234,
+        forks_count: 56,
+        open_issues_count: 3,
+        language: 'TypeScript',
+        license: { spdx_id: 'MIT' },
+        html_url: `https://github.com/${String(params.owner)}/${String(params.repo)}`,
       },
     };
   }

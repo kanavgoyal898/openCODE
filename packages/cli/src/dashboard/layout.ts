@@ -40,11 +40,3 @@ export function paneLayout(columns: number, focus: Pane, repoLabel: number): Pan
   }
   return { show: [focus], repos: columns, items: columns, detail: columns };
 }
-
-/** A repo row's badges: unseen items and suggested notes waiting for review. */
-export function repoBadges(c: { unseen?: number; suggestedNotes?: number } | undefined): string[] {
-  return [
-    c?.unseen ? `${c.unseen} new` : '',
-    c?.suggestedNotes ? `${c.suggestedNotes} note${c.suggestedNotes === 1 ? '' : 's'}` : '',
-  ].filter(Boolean);
-}
