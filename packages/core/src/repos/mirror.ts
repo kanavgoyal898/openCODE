@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -241,21 +242,27 @@ export class RepoMirror {
   }
 
   /**
-   * Write the worktree's HEAD version of `paths` under `dest` (a private folder), keeping modes
-   * and symlinks. A temporary index in `dest`, so the worktree's own index is never touched; the
-   * content comes from the object store, never from the worktree's files.
+   * Write the worktree's index version of `paths` (what `git checkout -- <path>` would restore,
+   * staged changes included) under `dest`, a private folder, keeping modes and symlinks. It works
+   * from a copy of the worktree's index, so that index is never touched, and the content comes
+   * from the object store, never from the worktree's files.
    */
-  async exportHead(worktree: string, paths: readonly string[], dest: string): Promise<void> {
-    const sha = (await this.git(['rev-parse', 'HEAD'], worktree)).trim();
+  async exportIndexed(worktree: string, paths: readonly string[], dest: string): Promise<void> {
+    const index = resolve(worktree, (await this.git(['rev-parse', '--git-path', 'index'], worktree)).trim());
     mkdirSync(dest, { recursive: true });
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: join(dest, '.opencode-index') };
-    const bare = [...CRED_ARGS, '--git-dir', this.gitDir];
-    await run(this.gitBin, [...bare, 'read-tree', sha], { env });
-    // A path HEAD doesn't have is left out (git says so and goes on); the restore reports it.
-    await run(this.gitBin, [...bare, '--work-tree', dest, 'checkout-index', '-z', '--stdin'], {
-      env,
-      input: paths.join('\0'),
-    }).catch(() => {});
+    const copy = join(dest, '.opencode-index');
+    copyFileSync(index, copy);
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: copy };
+    // A path the index doesn't have is left out (git says so and goes on); the restore reports it.
+    await run(
+      this.gitBin,
+      [...CRED_ARGS, '--git-dir', this.gitDir, '--work-tree', dest, 'checkout-index', '-z', '--stdin'],
+      {
+        env,
+        input: paths.join('\0'),
+      },
+    ).catch(() => {});
+    rmSync(copy, { force: true });
   }
 
   /** The paths setup steps excluded in this worktree (relative, as git listed them). */

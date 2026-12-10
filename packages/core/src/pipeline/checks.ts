@@ -193,8 +193,8 @@ export function writesKeptOut(
 /** What `runSetup` needs from the mirror. */
 export interface SetupMirror {
   git(args: readonly string[], cwd?: string, input?: string): Promise<string>;
-  /** Write the worktree's HEAD version of these paths under `dest` (modes and symlinks kept). */
-  exportHead(worktree: string, paths: readonly string[], dest: string): Promise<void>;
+  /** Write the worktree's index version of these paths under `dest` (modes and symlinks kept). */
+  exportIndexed(worktree: string, paths: readonly string[], dest: string): Promise<void>;
   /** Keep these untracked paths out of everything openCODE commits in the worktree. */
   excludeFromCommits(worktree: string, paths: readonly string[]): Promise<void>;
   /** Stop excluding the paths an earlier setup excluded that `which` picks. */
@@ -209,10 +209,16 @@ export interface SetupDirs {
   saveDir: string;
 }
 
-const SNAPSHOT_RESULT = z.object({ snap: z.string(), copied: z.array(z.number().int()) });
+const SNAPSHOT_RESULT = z.object({
+  snap: z.string(),
+  copied: z.array(z.object({ i: z.number().int(), sha: z.string() })),
+});
 const RESTORE_RESULT = z.object({
   lost: z.array(z.string()),
+  lostCount: z.number().int(),
+  untrustedCount: z.number().int(),
   unrestored: z.array(z.string()),
+  unrestoredCount: z.number().int(),
   saved: z.string().optional(),
 });
 const RESTORE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -246,7 +252,13 @@ export async function runSetup(
    */
   keepTracked = false,
 ): Promise<CheckResult> {
-  const stop = fail ?? ((m: string) => new Error(m));
+  // Before Claude (`fail` given) a problem stops the run. A later install never throws: the run
+  // has spent already, and throwing would drop it; the problem goes into the setup's result.
+  const problems: string[] = [];
+  const problem = (message: string) => {
+    if (fail) throw fail(message);
+    problems.push(message);
+  };
   // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
   const list = async (args: string[]) =>
     (await mirror.git([...args, '-z'], worktree)).split('\0').filter(Boolean);
@@ -274,20 +286,30 @@ export async function runSetup(
       ? await runScript('snapshot', { stage: opts.stageDir, paths: userFiles }, SNAPSHOT_RESULT)
       : null;
     if (userFiles.length && !snapshot) {
-      throw stop(
-        "openCODE couldn't keep a copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.",
-      );
+      const message =
+        "openCODE couldn't keep a copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
+      problem(message);
+      return {
+        kind: 'setup',
+        command: setup.command,
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        outputTail: message,
+      };
     }
+    const copies = new Map(snapshot?.copied.map((c) => [c.i, c.sha]));
 
     const [r] = await runChecks(worktree, [setup], opts);
     const keep = (p: string) => keepTracked && isDependencyFile(p);
     const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
-    const headDir = join(dir, 'head');
-    if (rewritten.length) await mirror.exportHead(worktree, rewritten, headDir);
+    const indexed = join(dir, 'indexed');
+    // A failed export leaves a path out; the restore then reports it as not undone.
+    if (rewritten.length) await mirror.exportIndexed(worktree, rewritten, indexed).catch(() => {});
     const entries = [
-      ...rewritten.map((p) => ({ kind: 'head', path: p, file: join(headDir, p) })),
+      ...rewritten.map((p) => ({ kind: 'head', path: p, file: join(indexed, p) })),
       ...userFiles.flatMap((p, i) =>
-        keep(p) || !snapshot?.copied.includes(i) ? [] : [{ kind: 'user', path: p, i }],
+        keep(p) || !copies.has(i) ? [] : [{ kind: 'user', path: p, i, sha: copies.get(i) }],
       ),
       ...deletedBefore.flatMap((p) => (keep(p) ? [] : [{ kind: 'delete', path: p }])),
     ];
@@ -297,21 +319,26 @@ export async function runSetup(
         { entries, snap: snapshot?.snap ?? '', saveRoot: opts.saveDir },
         RESTORE_RESULT,
       );
+      const name = (ps: string[], count: number) =>
+        `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       if (!done) {
-        throw stop(
-          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were.${snapshot ? ` A copy of your uncommitted changes is in ${snapshot.snap} until the run ends.` : ''}`,
+        problem(
+          "The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at `git status` in the worktree before you commit.",
         );
-      }
-      const name = (ps: string[]) => ps.map((p) => showDeceptiveChars(p)).join(', ');
-      if (done.lost.length) {
-        throw stop(
-          `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost)}. Your versions are saved in ${done.saved ?? 'nowhere (saving them failed too)'}.`,
-        );
-      }
-      if (done.unrestored.length) {
-        throw stop(
-          `The setup step changed committed files, and openCODE couldn't undo it: ${name(done.unrestored)}. Restore them with \`git checkout -- <file>\` in the worktree.`,
-        );
+      } else {
+        if (done.lostCount) {
+          const changed = done.untrustedCount
+            ? ` The setup step changed openCODE's copy of ${done.untrustedCount === done.lostCount ? 'them' : `${done.untrustedCount} of them`}, so ${done.untrustedCount === done.lostCount ? 'they were' : 'those were'} not written back.`
+            : '';
+          problem(
+            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${done.saved ? ` Your versions are saved in ${done.saved}.` : ''}${changed}`,
+          );
+        }
+        if (done.unrestoredCount) {
+          problem(
+            `The setup step changed committed files, and openCODE couldn't undo it: ${name(done.unrestored, done.unrestoredCount)}. Restore them with \`git checkout -- <file>\` in the worktree.`,
+          );
+        }
       }
     }
     // After a dependency change, a lockfile the install made is part of the change, even a new one.
@@ -321,6 +348,9 @@ export async function runSetup(
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
+    if (problems.length) {
+      return { ...r!, exitCode: null, outputTail: tail(`${r!.outputTail}\n${problems.join('\n')}`) };
+    }
     return r!;
   } finally {
     rmSync(dir, { recursive: true, force: true });

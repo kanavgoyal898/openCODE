@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -147,6 +148,52 @@ describe('runSetup', () => {
     );
     expect(read('package-lock.json')).toBe('{"foo":1}\n');
     expect(read('README.md')).toBe('v1\n');
+  });
+
+  it('puts back the staged version of a file, not the committed one', async () => {
+    writeFileSync(join(wt, 'README.md'), 'staged\n');
+    git(wt, 'add', 'README.md');
+    await run(() => writeFileSync(join(wt, 'README.md'), 'install output'));
+    expect(read('README.md')).toBe('staged\n');
+  });
+
+  it("never writes back a copy the setup changed, and isn't fooled by a wiped temp folder", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const snaps = () => readdirSync(dirs.stageDir).filter((n) => n.startsWith('snap-'));
+    // The install rewrites openCODE's copy of the edit, then the file itself.
+    const err = await run(() => {
+      for (const d of snaps()) writeFileSync(join(dirs.stageDir, d, '0'), 'tampered');
+      writeFileSync(join(wt, 'README.md'), 'install output');
+    }).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/changed openCODE's copy of them, so they were not written back/);
+    expect(read('README.md')).not.toBe('tampered');
+    // Wiping the temp folder alone loses nothing: the user's file is as they left it.
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    await run(() => {
+      for (const d of snaps()) rmSync(join(dirs.stageDir, d), { recursive: true });
+    });
+    expect(read('README.md')).toBe('the user edit');
+  });
+
+  it('a later install never throws: a problem goes into its result, and long lists are capped', async () => {
+    const src = join(base, 'src');
+    mkdirSync(join(src, 'many'));
+    for (let i = 0; i < 60; i++) writeFileSync(join(src, 'many', `f${i}.txt`), `${i}\n`);
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'many');
+    await mirror.sync();
+    wt = await mirror.worktree('impl-issue-1', 'main');
+    const outside = mkdtempSync(join(base, 'outside-'));
+    const r = await run(
+      () => {
+        rmSync(join(wt, 'many'), { recursive: true });
+        symlinkSync(outside, join(wt, 'many'));
+      },
+      { fail: false },
+    );
+    expect(r.exitCode).toBeNull();
+    expect(r.outputTail).toMatch(/couldn't undo it: many\/f\d+\.txt.* and 10 more\./);
+    expect(readdirSync(outside)).toEqual([]);
   });
 
   it("stops the run only for the user's own command, with its output made safe to print", async () => {

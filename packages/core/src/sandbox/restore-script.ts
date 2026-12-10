@@ -16,8 +16,12 @@ export const RESULT_MARK = 'OPENCODE_RESULT ';
  * Plain CommonJS with no imports beyond node's own, so any node can run it as it is.
  */
 const SOURCE = String.raw`'use strict';
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// Lists in the result are capped: it travels in the command's output, which is cut at its tail.
+const MAX_LISTED = 50;
 const [op, manifestFile] = process.argv.slice(2);
 const m = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
 const safe = (p) =>
@@ -52,12 +56,15 @@ if (op === 'snapshot') {
   // The user's files as they are now, copied where only this script and its sandbox write.
   // Only regular files: a deleted path or a symlink has nothing of the user's to copy.
   const dir = fs.mkdtempSync(path.join(m.stage, 'snap-'));
+  // Each copy's hash goes to openCODE now, before the setup runs: the setup can write where the
+  // copies are, so the restore only trusts a copy that still matches it.
   const copied = [];
   m.paths.forEach((p, i) => {
     const st = safe(p) ? lst(p) : null;
     if (st && st.isFile()) {
-      fs.copyFileSync(p, path.join(dir, String(i)));
-      copied.push(i);
+      const to = path.join(dir, String(i));
+      fs.copyFileSync(p, to);
+      copied.push({ i, sha: sha(to) });
     }
   });
   result.snap = dir;
@@ -74,9 +81,13 @@ if (op === 'snapshot') {
         continue;
       }
       if (e.kind === 'user') {
-        const src = path.join(m.snap, String(e.i));
         const st = lst(e.path);
-        if (st && st.isFile() && fs.readFileSync(e.path).equals(fs.readFileSync(src))) continue;
+        if (st && st.isFile() && sha(e.path) === e.sha) continue; // as the user left it
+        const src = path.join(m.snap, String(e.i));
+        if (!lst(src) || sha(src) !== e.sha) {
+          e.untrusted = true; // the copy was changed or removed since: never written back
+          throw new Error('copy changed');
+        }
         place(e.path, (p) => fs.copyFileSync(src, p));
         continue;
       }
@@ -95,18 +106,22 @@ if (op === 'snapshot') {
     }
   }
   // Lost edits are kept where the user can find them, in openCODE's cache for this repo.
-  if (lost.length) {
+  if (lost.some((e) => !e.untrusted)) {
     fs.mkdirSync(m.saveRoot, { recursive: true });
     const dir = fs.mkdtempSync(path.join(m.saveRoot, 'edits-'));
     for (const e of lost) {
+      if (e.untrusted) continue;
       try {
         fs.copyFileSync(path.join(m.snap, String(e.i)), path.join(dir, encodeURIComponent(e.path)));
       } catch {}
     }
     result.saved = dir;
   }
-  result.lost = lost.map((e) => e.path);
-  result.unrestored = unrestored;
+  result.lost = lost.slice(0, MAX_LISTED).map((e) => e.path);
+  result.lostCount = lost.length;
+  result.untrustedCount = lost.filter((e) => e.untrusted).length;
+  result.unrestored = unrestored.slice(0, MAX_LISTED);
+  result.unrestoredCount = unrestored.length;
 }
 process.stdout.write('\n${RESULT_MARK}' + JSON.stringify(result) + '\n');
 `;
