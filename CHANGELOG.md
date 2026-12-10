@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.6.0](https://github.com/kanavgoyal898/openCODE/compare/v3.5.1...v3.6.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** group the dashboard's repositories by owner ([#85](https://github.com/kanavgoyal898/openCODE/issues/85)) ([027a8a2](https://github.com/kanavgoyal898/openCODE/commit/027a8a2a01ef184436d19a6e0bbf440ff69797a6))
+* **cli:** show repository details under the repository list ([#88](https://github.com/kanavgoyal898/openCODE/issues/88)) ([922450d](https://github.com/kanavgoyal898/openCODE/commit/922450ddefcd04579fa8505a1fdceb869b2a9304))
+* **cli:** show the issues and PRs linked to an item ([#89](https://github.com/kanavgoyal898/openCODE/issues/89)) ([d7b79c4](https://github.com/kanavgoyal898/openCODE/commit/d7b79c44b6ff054b97bb3b0a18fbf8c8ff5d5d21))
+* **cli:** wrap long titles in the issues and PRs list ([#87](https://github.com/kanavgoyal898/openCODE/issues/87)) ([35dc07e](https://github.com/kanavgoyal898/openCODE/commit/35dc07ed77f7b1c4611784e4a6d69ae22c69445c))
+
 ## [3.5.1](https://github.com/kanavgoyal898/openCODE/compare/v3.5.0...v3.5.1) (2026-12-10)
 
 
