@@ -1,11 +1,15 @@
 import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { z } from 'zod';
 import { run } from '../util/exec.js';
+import { claudeSandboxSettings, sandboxEnv, type SandboxPolicy } from '../sandbox/policy.js';
 import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
 
 /** Minimum Claude Code CLI version whose flags this runner relies on. */
 export const MIN_CLAUDE_VERSION = [2, 1, 0] as const;
+/** Oldest Claude Code whose sandbox settings (`failIfUnavailable`, filesystem and network rules) were checked (ADR 0014). */
+export const MIN_CLAUDE_SANDBOX_VERSION = [2, 1, 341] as const;
 
 /**
  * Tools for analysis runs (profile / triage / plan / refine): read-only.
@@ -90,6 +94,8 @@ export interface ClaudeRunOptions<T> {
   maxBudgetUsd?: number;
   /** Tool set: read-only analysis (default), or an approved implementation run. */
   mode?: RunMode;
+  /** The OS sandbox for an approved run (`mode: 'implement'`); absent when the user turned it off. */
+  sandbox?: SandboxPolicy;
   timeoutMs?: number;
   claudeBin?: string;
   env?: NodeJS.ProcessEnv;
@@ -167,6 +173,8 @@ export function buildClaudeArgs(opts: {
   resumeSessionId?: string;
   maxBudgetUsd?: number;
   mode?: RunMode;
+  /** Approved runs only: Claude Code's OS sandbox for Bash, and file-tool denials (ADR 0014). */
+  sandbox?: SandboxPolicy;
 }): string[] {
   const args = [
     '-p',
@@ -184,6 +192,9 @@ export function buildClaudeArgs(opts: {
   if (opts.jsonSchema) args.push('--json-schema', JSON.stringify(opts.jsonSchema));
   if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
   if (opts.maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(opts.maxBudgetUsd));
+  // Analysis runs have no Bash beyond git log/diff and no writes, so the sandbox is for approved runs.
+  if (opts.sandbox && opts.mode === 'implement')
+    args.push('--settings', JSON.stringify(claudeSandboxSettings(opts.sandbox)));
   // Variadic flags last so they can't swallow other options.
   const implement = opts.mode === 'implement';
   args.push('--tools', (implement ? IMPLEMENT_TOOLS : ANALYSIS_TOOLS).join(','));
@@ -369,7 +380,15 @@ function parseEnvelope(raw: RawRun): Envelope {
  */
 export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise<ClaudeRunResult<T>> {
   const bin = opts.claudeBin ?? 'claude';
-  const env = scrubEnv(opts.env ?? process.env);
+  let env = scrubEnv(opts.env ?? process.env);
+  const sandbox = opts.mode === 'implement' ? opts.sandbox : undefined;
+  if (sandbox) {
+    // An older CLI could ignore sandbox settings it doesn't know and run Bash unsandboxed.
+    await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION, env);
+    // Package managers cache in the repository's cache, which the sandbox lets them write.
+    for (const d of [sandbox.cacheDir, sandbox.tmpDir]) mkdirSync(d, { recursive: true });
+    env = { ...env, ...sandboxEnv(sandbox) };
+  }
   const timeoutMs = opts.timeoutMs ?? 15 * 60 * 1000;
   const jsonSchema = opts.schema ? toCliJsonSchema(opts.schema) : undefined;
 
@@ -389,6 +408,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       resumeSessionId: resume,
       maxBudgetUsd: opts.maxBudgetUsd,
       mode: opts.mode,
+      sandbox: opts.sandbox,
     });
     const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
     limits = raw.limits ?? limits;
@@ -471,10 +491,15 @@ function tryParseJson(s: string | undefined): unknown {
 }
 
 /** Verify the CLI is installed and new enough; returns its version string. */
-export async function checkClaudeCli(bin = 'claude'): Promise<string> {
+export async function checkClaudeCli(
+  bin = 'claude',
+  min: readonly [number, number, number] = MIN_CLAUDE_VERSION,
+  /** The environment the run itself uses, so PATH finds the same binary. */
+  env?: NodeJS.ProcessEnv,
+): Promise<string> {
   let out: string;
   try {
-    out = await run(bin, ['--version']);
+    out = await run(bin, ['--version'], env ? { env } : {});
   } catch {
     throw new ClaudeCliError(
       `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,
@@ -484,9 +509,9 @@ export async function checkClaudeCli(bin = 'claude'): Promise<string> {
   if (!m) throw new ClaudeCliError(`Could not parse Claude Code version from: ${out.trim()}`);
   const v = [Number(m[1]), Number(m[2]), Number(m[3])];
   for (let i = 0; i < 3; i++) {
-    if (v[i]! > MIN_CLAUDE_VERSION[i]!) break;
-    if (v[i]! < MIN_CLAUDE_VERSION[i]!) {
-      throw new ClaudeCliError(`Claude Code ${m[0]} is too old; need >= ${MIN_CLAUDE_VERSION.join('.')}.`);
+    if (v[i]! > min[i]!) break;
+    if (v[i]! < min[i]!) {
+      throw new ClaudeCliError(`Claude Code ${m[0]} is too old; need >= ${min.join('.')}.`);
     }
   }
   return m[0];

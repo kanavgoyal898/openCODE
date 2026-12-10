@@ -22,6 +22,7 @@ const CODES: Record<string, number> = {
   ImplementError: RpcErrorCode.Failed,
   ReproduceError: RpcErrorCode.Failed,
   OpenPrError: RpcErrorCode.Failed,
+  WorktreeTamperedError: RpcErrorCode.Failed,
   DaemonAlreadyRunningError: RpcErrorCode.Failed,
 };
 

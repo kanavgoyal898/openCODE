@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   toCliJsonSchema,
@@ -12,7 +12,9 @@ import {
   ClaudeRunError,
   runClaude,
   implementRunEnv,
+  MIN_CLAUDE_SANDBOX_VERSION,
 } from './runner.js';
+import { sandboxPolicy } from '../sandbox/policy.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'opencode-claude-'));
 
@@ -200,6 +202,40 @@ describe('runClaude', () => {
       subtype: 'timeout',
     });
     await expect(runClaude({ ...base, claudeBin: join(dir, 'nope') })).rejects.toBeInstanceOf(ClaudeCliError);
+  });
+});
+
+describe('runClaude with a sandbox', () => {
+  const policy = () =>
+    sandboxPolicy(
+      { allowedDomains: ['registry.npmjs.org'] },
+      {
+        worktree: dir,
+        repoRoot: join(dir, 'repo'),
+        tmpDir: join(dir, 'run-tmp'),
+        home: join(dir, 'home'),
+        opencodeHome: join(dir, 'oc'),
+      },
+    );
+  afterEach(() => {
+    delete process.env.FAKE_VERSION;
+  });
+
+  it('refuses a Claude Code too old to honour the sandbox settings, before running', async () => {
+    process.env.FAKE_VERSION = '2.1.336 (Claude Code)';
+    await expect(
+      runClaude({ ...base, mode: 'implement', sandbox: policy(), env: withMode('ok') }),
+    ).rejects.toThrow(/too old/);
+  });
+
+  it('passes the settings and creates the cache and temp folders it points the run at', async () => {
+    process.env.FAKE_VERSION = `${MIN_CLAUDE_SANDBOX_VERSION.join('.')} (Claude Code)`;
+    const p = policy();
+    const r = await runClaude({ ...base, mode: 'implement', sandbox: p, env: withMode('ok') });
+    const { argv } = JSON.parse(r.text) as { argv: string[] };
+    expect(argv).toContain('--settings');
+    expect(existsSync(p.cacheDir)).toBe(true);
+    expect(existsSync(p.tmpDir)).toBe(true);
   });
 });
 

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { RepoMirror } from './mirror.js';
+import { RepoMirror, WorktreeTamperedError } from './mirror.js';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
@@ -50,6 +50,121 @@ describe('RepoMirror', () => {
     await mirror.worktree('analysis', 'main');
     expect(readFileSync(join(wt, 'README.md'), 'utf8')).toBe('v1\n');
     expect(existsSync(join(wt, 'junk.txt'))).toBe(false);
+  });
+
+  it('refuses git in a worktree whose .git was redirected, and recreates it for the next run', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-1', 'main');
+    const original = readFileSync(join(wt, '.git'), 'utf8');
+    // What a run's code could try: point .git at a repository whose config runs a command.
+    const evil = join(wt, 'evil');
+    execFileSync('git', ['init', '-q', evil]);
+    writeFileSync(join(wt, '.git'), `gitdir: ${join(evil, '.git')}\n`);
+    await expect(mirror.git(['status'], wt)).rejects.toBeInstanceOf(WorktreeTamperedError);
+    await expect(mirror.commitAll(wt, 'x')).rejects.toThrow(/points outside this mirror/);
+    // A .git that is a folder, or missing, is refused too.
+    rmSync(join(wt, '.git'));
+    mkdirSync(join(wt, '.git'));
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/not a file/);
+    rmSync(join(wt, '.git'), { recursive: true });
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/missing/);
+    // Another worktree's admin folder is refused: its pointer leads elsewhere.
+    const other = await mirror.worktree('analysis', 'main');
+    writeFileSync(join(wt, '.git'), readFileSync(join(other, '.git'), 'utf8'));
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/another worktree/);
+    // The next run starts from a fresh worktree instead of reusing the tampered one.
+    await mirror.worktree('impl-issue-1', 'main');
+    expect(readFileSync(join(wt, '.git'), 'utf8')).toBe(original);
+    expect(existsSync(evil)).toBe(false);
+    await expect(mirror.git(['status', '--short'], wt)).resolves.toBe('');
+  });
+
+  it('accepts worktrees whose pointers git wrote as relative paths', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-2', 'main');
+    const admin = join(mirror.gitDir, 'worktrees', 'impl-issue-2');
+    // What git writes with worktree.useRelativePaths=true.
+    writeFileSync(join(wt, '.git'), `gitdir: ${relative(wt, admin)}\n`);
+    writeFileSync(join(admin, 'gitdir'), `${relative(admin, join(wt, '.git'))}\n`);
+    expect(() => mirror.assertWorktree(wt)).not.toThrow();
+  });
+
+  it('checks a worktree however its path is spelled', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-3', 'main');
+    writeFileSync(join(wt, '.git'), 'gitdir: /nowhere\n');
+    const spelled = join(wt, '..', 'impl-issue-3');
+    await expect(mirror.git(['status'], spelled)).rejects.toBeInstanceOf(WorktreeTamperedError);
+  });
+
+  it("commits a nested repository's files, never the repository itself", async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-4', 'main');
+    const nested = join(wt, 'deep', 'sub');
+    mkdirSync(nested, { recursive: true });
+    execFileSync('git', ['init', '-q', nested]);
+    writeFileSync(join(nested, 'f'), 'x');
+    writeFileSync(join(wt, 'real.txt'), 'kept');
+    const sha = await mirror.commitAll(wt, 'work');
+    expect(sha).not.toBeNull();
+    const tree = git(wt, 'ls-tree', '-r', 'HEAD');
+    expect(tree).toContain('real.txt');
+    expect(tree).not.toContain('160000'); // no gitlink
+    expect(tree).toContain('deep/sub/f'); // its files, as ordinary files
+    expect(existsSync(join(nested, '.git'))).toBe(false);
+    expect(git(wt, 'status', '--porcelain')).toBe(''); // nothing left behind to look dirty
+    await mirror.worktree('impl-issue-4', 'main');
+    expect(existsSync(join(wt, 'deep'))).toBe(false);
+  });
+
+  it('drops a nested repository inside another, and one put at a tracked submodule path', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-7', 'main');
+    const head = git(wt, 'rev-parse', 'HEAD');
+    // A tracked submodule, committed by openCODE.
+    git(wt, 'update-index', '--add', '--cacheinfo', `160000,${head},vendored`);
+    await mirror.commitAll(wt, 'submodule');
+    // The run: a repo in a repo, and a repo (with its own commit) at the submodule's path.
+    for (const d of ['a', 'a/b', 'vendored']) {
+      mkdirSync(join(wt, d), { recursive: true });
+      execFileSync('git', ['init', '-q', join(wt, d)]);
+      writeFileSync(join(wt, d, `${d.replace('/', '-')}.txt`), 'x');
+    }
+    git(join(wt, 'vendored'), 'add', '.');
+    git(join(wt, 'vendored'), 'commit', '-qm', 'moved');
+    await mirror.commitAll(wt, 'work');
+    const tree = git(wt, 'ls-tree', '-r', 'HEAD');
+    expect(tree).toContain('a/b/a-b.txt');
+    expect(tree.match(/^160000 commit (\w+)\tvendored$/m)?.[1]).toBe(head); // the pointer didn't move
+    expect(tree.split('\n').filter((l) => l.startsWith('160000'))).toHaveLength(1);
+  });
+
+  it('removes a tampered worktree that git itself would refuse to remove', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-5', 'main');
+    writeFileSync(join(wt, '.git'), 'gitdir: /nowhere\n');
+    await mirror.removeWorktree('impl-issue-5');
+    expect(existsSync(wt)).toBe(false);
+    expect(git(mirror.gitDir, 'worktree', 'list')).not.toContain('impl-issue-5');
+  });
+
+  it('still sees a submodule pointer change, without looking inside the submodule', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-6', 'main');
+    const sha = git(wt, 'rev-parse', 'HEAD');
+    git(wt, 'update-index', '--add', '--cacheinfo', `160000,${sha},vendored`);
+    await expect(mirror.git(['diff', '--cached', '--name-only'], wt)).resolves.toContain('vendored');
+  });
+
+  it('never runs a hook or an fsmonitor command in a worktree', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('analysis', 'main');
+    const marker = join(wt, '..', 'fsmonitor-ran');
+    git(mirror.gitDir, 'config', 'core.fsmonitor', `touch ${marker}; false`);
+    writeFileSync(join(wt, 'new.txt'), 'x');
+    await mirror.git(['status', '--short'], wt);
+    await mirror.commitAll(wt, 'add');
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('fetches new commits and reports changes between them', async () => {

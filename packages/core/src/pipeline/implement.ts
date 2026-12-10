@@ -390,7 +390,7 @@ export async function implementItem(
       /** Undo a round that went wrong: the worktree is exactly the last good commit again. */
       const restore = async () => {
         await mirror.git(['reset', '--quiet', '--hard', previous], worktree);
-        await mirror.git(['clean', '--quiet', '-fd'], worktree);
+        await mirror.git(['clean', '--quiet', '-ffd'], worktree);
       };
       let fix: ClaudeRunResult<ImplementOutput>;
       try {

@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
 /**
@@ -51,6 +51,28 @@ const IMPLEMENT_REFSPEC = '^refs/heads/opencode/*';
 
 /** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
 const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+/**
+ * In a worktree, git never runs a command the repository chose: no hooks, no fsmonitor, and it
+ * never looks inside a submodule (a nested repository a run created has its own config).
+ */
+const NO_REPO_COMMANDS = [
+  '-c',
+  `core.hooksPath=${devNull}`,
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  // `dirty`: submodule pointer changes still count, but git never runs inside a submodule.
+  'diff.ignoreSubmodules=dirty',
+  '-c',
+  'submodule.recurse=false',
+  '-c',
+  'status.submoduleSummary=false',
+];
+
+/** A worktree's `.git` no longer points into its mirror: openCODE won't run git there. */
+export class WorktreeTamperedError extends Error {
+  override name = 'WorktreeTamperedError';
+}
 
 export class RepoMirror {
   readonly root: string;
@@ -73,13 +95,106 @@ export class RepoMirror {
     this.pushUrl = opts.pushUrl;
   }
 
-  /** Run git against the bare mirror. */
+  /**
+   * Run git against the bare mirror, or in one of its worktrees (`cwd`). A worktree is where an
+   * approved run's code ran, so git there never runs a hook or an fsmonitor command, and its `.git`
+   * must still point into this mirror (`assertWorktree`).
+   */
   git(args: readonly string[], cwd?: string, input?: string): Promise<string> {
-    const base = cwd ? ['-C', cwd] : ['--git-dir', this.gitDir];
+    // Every `cwd` is one of this mirror's worktrees: check it, however its path is spelled.
+    if (cwd) {
+      try {
+        this.assertWorktree(cwd);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+    const base = cwd ? ['-C', cwd, ...NO_REPO_COMMANDS] : ['--git-dir', this.gitDir];
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
     });
+  }
+
+  /**
+   * A worktree's `.git` must be a plain file pointing at an admin folder of THIS mirror, whose own
+   * pointer leads back to the worktree. Otherwise something rewrote it (a run's code, for example)
+   * to aim openCODE's git at another config: refuse instead of running git there.
+   */
+  assertWorktree(path: string): void {
+    const fail = (why: string) => {
+      throw new WorktreeTamperedError(
+        `Refusing to run git in ${path}: ${why}. Restart the run to recreate the worktree.`,
+      );
+    };
+    const dotGit = join(path, '.git');
+    let content: string;
+    try {
+      if (!lstatSync(dotGit).isFile()) fail('its .git is not a file');
+      content = readFileSync(dotGit, 'utf8');
+    } catch (err) {
+      if (err instanceof WorktreeTamperedError) throw err;
+      return fail('its .git is missing');
+    }
+    const m = /^gitdir: (.+?)\s*$/.exec(content);
+    if (!m) return fail('its .git is not a gitdir pointer');
+    let admin: string;
+    let worktrees: string;
+    try {
+      admin = realpathSync(resolve(path, m[1]!));
+      worktrees = realpathSync(join(this.gitDir, 'worktrees'));
+    } catch {
+      return fail('its .git points nowhere');
+    }
+    if (dirname(admin) !== worktrees) fail('its .git points outside this mirror');
+    let back: string;
+    try {
+      // git may write this pointer relative to the admin folder (worktree.useRelativePaths).
+      back = realpathSync(dirname(resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())));
+    } catch {
+      return fail('its admin folder has no way back');
+    }
+    if (back !== realpathSync(path)) fail('its admin folder belongs to another worktree');
+  }
+
+  private worktreeIntact(path: string): boolean {
+    try {
+      this.assertWorktree(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A nested repository a run created never becomes (or moves) a submodule, whose own config later
+   * git calls could run: its `.git` is removed, so its files count as ordinary files. Untracked
+   * ones are listed by git as `dir/` without looking inside, so this repeats until none is left
+   * (one inside another shows up once the outer one is gone); a repository put at a tracked
+   * submodule's path is removed too. Returns the tracked submodules' paths.
+   */
+  private async dropNestedRepos(path: string): Promise<string[]> {
+    const root = resolve(path);
+    const drop = (rel: string) => {
+      const dir = resolve(root, rel);
+      if (!dir.startsWith(root + sep)) return false;
+      const g = join(dir, '.git');
+      if (!existsSync(g)) return false;
+      rmSync(g, { recursive: true, force: true });
+      return true;
+    };
+    const gitlinks = (await this.git(['ls-files', '--stage', '-z'], path))
+      .split('\0')
+      .filter((l) => l.startsWith('160000 '))
+      .map((l) => l.slice(l.indexOf('\t') + 1));
+    for (const p of gitlinks) drop(p);
+    for (let i = 0; i < 100; i++) {
+      const nested = (await this.git(['ls-files', '--others', '--exclude-standard', '-z'], path))
+        .split('\0')
+        .filter((p) => p.endsWith('/'));
+      if (!nested.map(drop).includes(true)) break;
+    }
+    return gitlinks;
   }
 
   /** Run `fn` while holding this mirror's lock. */
@@ -184,9 +299,15 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
+      if (existsSync(join(path, '.git'))) await this.dropNestedRepos(path).catch(() => {});
+      // A worktree whose .git was tampered with is thrown away and created again, never reused.
+      if (existsSync(path) && !this.worktreeIntact(path)) {
+        rmSync(path, { recursive: true, force: true });
+      }
       if (existsSync(join(path, '.git'))) {
         await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
-        await this.git(['clean', '-fdxq'], path);
+        // -ff: nested repositories too.
+        await this.git(['clean', '-ffdxq'], path);
       } else {
         mkdirSync(join(this.root, 'wt'), { recursive: true });
         await this.git(['worktree', 'prune']);
@@ -213,7 +334,9 @@ export class RepoMirror {
    */
   async commitAll(path: string, message: string): Promise<string | null> {
     return this.locked(async () => {
-      await this.git(['add', '--all'], path);
+      const gitlinks = await this.dropNestedRepos(path);
+      // A tracked submodule's pointer is never changed here, whatever was put in its folder.
+      await this.git(['add', '--all', '--', '.', ...gitlinks.map((p) => `:(exclude,literal)${p}`)], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
       if (!staged.trim()) return null;
       const name = await this.git(['config', 'user.name'], path).catch(() => '');
@@ -280,7 +403,14 @@ export class RepoMirror {
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
     await this.locked(async () => {
-      if (existsSync(path)) await this.git(['worktree', 'remove', '--force', path]);
+      if (!existsSync(path)) return;
+      // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
+      if (!this.worktreeIntact(path)) {
+        rmSync(path, { recursive: true, force: true });
+        await this.git(['worktree', 'prune']);
+        return;
+      }
+      await this.git(['worktree', 'remove', '--force', path]);
     });
   }
 
