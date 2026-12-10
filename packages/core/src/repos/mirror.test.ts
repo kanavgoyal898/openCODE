@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { runSetup } from '../pipeline/checks.js';
 import { RepoMirror, WorktreeTamperedError } from './mirror.js';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -174,6 +175,23 @@ describe('RepoMirror', () => {
     await mirror.worktree('impl-issue-8', 'main');
     writeFileSync(join(wt, 'odd[1].txt'), 'x');
     expect(await mirror.git(['status', '--porcelain'], wt)).toContain('odd[1].txt');
+  });
+
+  it("a setup step keeps the user's new files and deletions as they were", async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-11', 'main');
+    const tracked = git(wt, 'ls-files').split('\n')[0]!;
+    const before = readFileSync(join(wt, tracked));
+    rmSync(join(wt, tracked)); // the user deleted it
+    writeFileSync(join(wt, 'config.local.js'), 'mine'); // and created this
+    const exec = async () => {
+      writeFileSync(join(wt, tracked), before); // the install writes both back
+      writeFileSync(join(wt, 'config.local.js'), 'generated');
+      return { exitCode: 0, timedOut: false, output: '' };
+    };
+    await runSetup(mirror, wt, { kind: 'setup', command: 'x', source: 'repo setting' }, { exec, env: {} });
+    expect(existsSync(join(wt, tracked))).toBe(false);
+    expect(readFileSync(join(wt, 'config.local.js'), 'utf8')).toBe('mine');
   });
 
   it('includes a path again on request, leaving the rest excluded', async () => {

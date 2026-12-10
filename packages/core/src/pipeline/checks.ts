@@ -211,11 +211,13 @@ export async function runSetup(
   // Edits already there (the user's, before a re-check) are put back as they were, not as HEAD has them.
   // The repository's code runs in between and may swap a path for a symlink: only regular files
   // inside the worktree are read or written, never through a link (this runs outside the sandbox).
+  // That covers files the user created (untracked) and deletions too.
   const edited = new Map<string, Buffer>();
-  for (const p of modifiedBefore) {
+  for (const p of [...modifiedBefore, ...(await list(['ls-files', '--others', '--exclude-standard']))]) {
     const content = readInside(worktree, p);
     if (content) edited.set(p, content);
   }
+  const deletedBefore = await list(['diff', '--name-only', '--diff-filter=D']);
   const [r] = await runChecks(worktree, [setup], opts);
   const keep = (p: string) => keepTracked && isDependencyFile(p);
   {
@@ -233,6 +235,8 @@ export async function runSetup(
       if (keep(p)) continue;
       if (!readInside(worktree, p)?.equals(content) && !writeInside(worktree, p, content)) lost.push(p);
     }
+    // A file the user deleted stays deleted, even if the install wrote it back.
+    for (const p of deletedBefore) if (!keep(p)) removeInside(worktree, p);
     if (lost.length) {
       // Never lose the user's work silently: keep it where they can find it, and say so.
       const saved = mkdtempSync(join(tmpdir(), 'opencode-edits-'));
@@ -309,6 +313,13 @@ function writeInside(worktree: string, p: string, content: Buffer): boolean {
   } catch {
     return false;
   }
+}
+
+/** Remove a file (or a symlink, never followed) inside the worktree, if one is there. */
+function removeInside(worktree: string, p: string): void {
+  if (!folderInside(worktree, p)) return;
+  const st = lstatSync(join(worktree, p), { throwIfNoEntry: false });
+  if (st && !st.isDirectory()) unlinkSync(join(worktree, p));
 }
 
 /** Runs one shell command; the seam a sandbox (or a test) replaces. */

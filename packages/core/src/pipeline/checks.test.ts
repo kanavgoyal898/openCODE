@@ -178,7 +178,11 @@ describe('runSetup', () => {
       setUntracked: (u: string[]) => (untracked = u),
       setModified: (m: string[]) => (modified = m),
       git: vi.fn(async (args: readonly string[]) =>
-        args[0] === 'ls-files' ? untracked.join('\0') : args[0] === 'diff' ? modified.join('\0') : '',
+        args[0] === 'ls-files'
+          ? untracked.join('\0')
+          : args[0] === 'diff' && !args.includes('--diff-filter=D') // no deletions here
+            ? modified.join('\0')
+            : '',
       ),
       excludeFromCommits: async (_w: string, paths: readonly string[]) => void excluded.push(...paths),
       includedAgain: [] as string[],
