@@ -56,19 +56,21 @@ if (op === 'snapshot') {
   // The user's files as they are now, copied where only this script and its sandbox write.
   // Only regular files: a deleted path or a symlink has nothing of the user's to copy.
   const dir = fs.mkdtempSync(path.join(m.stage, 'snap-'));
-  // Each copy's hash goes to openCODE now, before the setup runs: the setup can write where the
-  // copies are, so the restore only trusts a copy that still matches it.
-  const copied = [];
+  // The copies' hashes go in a file beside them, and only that file's digest in the result (a short
+  // line, whatever the number of files). openCODE reads the file before the setup runs and checks
+  // it against the digest; the restore then trusts a copy only if it still has its hash.
+  const copied = {};
   m.paths.forEach((p, i) => {
     const st = safe(p) ? lst(p) : null;
     if (st && st.isFile()) {
       const to = path.join(dir, String(i));
       fs.copyFileSync(p, to);
-      copied.push({ i, sha: sha(to) });
+      copied[i] = sha(to);
     }
   });
+  fs.writeFileSync(path.join(dir, 'hashes.json'), JSON.stringify(copied));
   result.snap = dir;
-  result.copied = copied;
+  result.digest = sha(path.join(dir, 'hashes.json'));
 } else if (op === 'restore') {
   const lost = [];
   const unrestored = [];
@@ -84,7 +86,7 @@ if (op === 'snapshot') {
         const st = lst(e.path);
         if (st && st.isFile() && sha(e.path) === e.sha) continue; // as the user left it
         const src = path.join(m.snap, String(e.i));
-        if (!lst(src) || sha(src) !== e.sha) {
+        if (!e.sha || !lst(src) || sha(src) !== e.sha) {
           e.untrusted = true; // the copy was changed or removed since: never written back
           throw new Error('copy changed');
         }
@@ -105,7 +107,7 @@ if (op === 'snapshot') {
       else if (e.kind === 'head') unrestored.push(e.path);
     }
   }
-  // Lost edits are kept where the user can find them, in openCODE's cache for this repo.
+  // Lost edits are saved beside the snapshot; openCODE moves them out of the sandbox's reach.
   if (lost.some((e) => !e.untrusted)) {
     fs.mkdirSync(m.saveRoot, { recursive: true });
     const dir = fs.mkdtempSync(path.join(m.saveRoot, 'edits-'));

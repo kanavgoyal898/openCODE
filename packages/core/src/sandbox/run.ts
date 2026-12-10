@@ -135,8 +135,9 @@ export function prepareSandbox(
   enabled: boolean,
   at: { worktree: string; repoRoot: string },
 ): RunSandbox {
-  // Edits a setup step couldn't put back are kept here, in openCODE's cache for the repo.
-  const saveDir = join(at.repoRoot, 'cache', 'saved-edits');
+  // Edits a setup step couldn't put back are kept here: beside the mirror, outside the sandbox's
+  // writable cache, so later commands can't change them.
+  const saveDir = join(at.repoRoot, 'saved-edits');
   if (!enabled) {
     const stageDir = mkdtempSync(join(tmpdir(), 'opencode-stage-'));
     return {

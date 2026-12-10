@@ -1,6 +1,20 @@
 import { spawn } from 'node:child_process';
-import { realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  cpSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
@@ -205,14 +219,11 @@ export interface SetupMirror {
 export interface SetupDirs {
   /** Writable by the (sandboxed) executor; temporary. */
   stageDir: string;
-  /** Lasting, in openCODE's cache for the repo: edits that couldn't be put back are kept here. */
+  /** Lasting, beside the repo's mirror and out of the sandbox's reach: edits that couldn't be put back. */
   saveDir: string;
 }
 
-const SNAPSHOT_RESULT = z.object({
-  snap: z.string(),
-  copied: z.array(z.object({ i: z.number().int(), sha: z.string() })),
-});
+const SNAPSHOT_RESULT = z.object({ snap: z.string(), digest: z.string() });
 const RESTORE_RESULT = z.object({
   lost: z.array(z.string()),
   lostCount: z.number().int(),
@@ -222,6 +233,47 @@ const RESTORE_RESULT = z.object({
   saved: z.string().optional(),
 });
 const RESTORE_TIMEOUT_MS = 5 * 60 * 1000;
+
+const MAX_HASHES_BYTES = 8 * 1024 * 1024;
+const HASHES = z.record(z.string(), z.string());
+
+/**
+ * The snapshot's hashes, read before the setup runs and only if the file matches the digest the
+ * script printed. The file is in the stage, so it is opened without following a link and capped.
+ */
+function snapshotHashes(snapshot: { snap: string; digest: string }, stageDir: string) {
+  if (dirname(snapshot.snap) !== resolve(stageDir)) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(snapshot.snap, 'hashes.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (fstatSync(fd).size > MAX_HASHES_BYTES) return null;
+    const data = readFileSync(fd);
+    if (createHash('sha256').update(data).digest('hex') !== snapshot.digest) return null;
+    const parsed = HASHES.safeParse(JSON.parse(data.toString('utf8')));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Move a folder of saved edits out of the stage (sandbox-writable) into `saveDir`. Only a real
+ * folder directly in the stage is moved: its name comes from the sandboxed script's output.
+ */
+function keepSaved(saved: string, dirs: SetupDirs): string | null {
+  if (dirname(saved) !== resolve(dirs.stageDir) || !basename(saved).startsWith('edits-')) return null;
+  if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
+  mkdirSync(dirs.saveDir, { recursive: true });
+  const to = join(dirs.saveDir, basename(saved));
+  try {
+    renameSync(saved, to);
+  } catch {
+    cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
+  }
+  return to;
+}
 
 /**
  * Run the setup step in the worktree. What the install changes is never part of the change:
@@ -251,12 +303,14 @@ export async function runSetup(
    * added a dependency, whose lockfile update belongs to the change. Other rewrites are put back.
    */
   keepTracked = false,
-): Promise<CheckResult> {
+): Promise<CheckResult & { restoreFailed?: boolean }> {
   // Before Claude (`fail` given) a problem stops the run. A later install never throws: the run
   // has spent already, and throwing would drop it; the problem goes into the setup's result.
   const problems: string[] = [];
+  let restoreFailed = false;
   const problem = (message: string) => {
     if (fail) throw fail(message);
+    restoreFailed = true;
     problems.push(message);
   };
   // NUL-separated: git would quote unusual names otherwise, and quoted names match nothing.
@@ -298,8 +352,21 @@ export async function runSetup(
         outputTail: message,
       };
     }
-    const copies = new Map(snapshot?.copied.map((c) => [c.i, c.sha]));
 
+    const hashes = snapshot ? snapshotHashes(snapshot, opts.stageDir) : null;
+    if (snapshot && !hashes) {
+      const message =
+        "openCODE couldn't check its copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
+      problem(message);
+      return {
+        kind: 'setup',
+        command: setup.command,
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        outputTail: message,
+      };
+    }
     const [r] = await runChecks(worktree, [setup], opts);
     const keep = (p: string) => keepTracked && isDependencyFile(p);
     const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
@@ -309,14 +376,14 @@ export async function runSetup(
     const entries = [
       ...rewritten.map((p) => ({ kind: 'head', path: p, file: join(indexed, p) })),
       ...userFiles.flatMap((p, i) =>
-        keep(p) || !copies.has(i) ? [] : [{ kind: 'user', path: p, i, sha: copies.get(i) }],
+        keep(p) || !hashes?.[i] ? [] : [{ kind: 'user', path: p, i, sha: hashes[i] }],
       ),
       ...deletedBefore.flatMap((p) => (keep(p) ? [] : [{ kind: 'delete', path: p }])),
     ];
     if (entries.length) {
       const done = await runScript(
         'restore',
-        { entries, snap: snapshot?.snap ?? '', saveRoot: opts.saveDir },
+        { entries, snap: snapshot?.snap ?? '', saveRoot: opts.stageDir },
         RESTORE_RESULT,
       );
       const name = (ps: string[], count: number) =>
@@ -326,12 +393,14 @@ export async function runSetup(
           "The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at `git status` in the worktree before you commit.",
         );
       } else {
+        // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
+        const saved = done.saved ? keepSaved(done.saved, opts) : null;
         if (done.lostCount) {
           const changed = done.untrustedCount
             ? ` The setup step changed openCODE's copy of ${done.untrustedCount === done.lostCount ? 'them' : `${done.untrustedCount} of them`}, so ${done.untrustedCount === done.lostCount ? 'they were' : 'those were'} not written back.`
             : '';
           problem(
-            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${done.saved ? ` Your versions are saved in ${done.saved}.` : ''}${changed}`,
+            `The setup step replaced files you had edited, and openCODE couldn't put them back: ${name(done.lost, done.lostCount)}.${saved ? ` Your versions are saved in ${saved}.` : ''}${changed}`,
           );
         }
         if (done.unrestoredCount) {
@@ -349,7 +418,12 @@ export async function runSetup(
     );
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
-      return { ...r!, exitCode: null, outputTail: tail(`${r!.outputTail}\n${problems.join('\n')}`) };
+      return {
+        ...r!,
+        exitCode: null,
+        outputTail: tail(`${r!.outputTail}\n${problems.join('\n')}`),
+        restoreFailed,
+      };
     }
     return r!;
   } finally {

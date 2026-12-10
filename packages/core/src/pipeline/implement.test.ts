@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -381,6 +382,31 @@ describe('implementItem', () => {
     });
     await implementItem(deps, item.id);
     expect(order).toEqual(['npm ci', 'npm ci', 'npm test', 'npm ci', 'npm test']);
+  });
+
+  it("commits nothing more and stops fix rounds when a reinstall's changes can't be undone", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    let installs = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      // The reinstall puts a folder where Claude's src.js was: it can't be put back.
+      if (command === 'npm ci' && ++installs === 2) {
+        rmSync(join(o.cwd, 'src.js'));
+        mkdirSync(join(o.cwd, 'src.js'));
+      }
+      const fail = command === 'npm test';
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(runner).toHaveBeenCalledTimes(1); // no fix round
+    expect(r.output.fixStopped).toMatch(/couldn't put back .* so no fix round ran/);
+    expect(r.output.setup?.exitCode).toBeNull();
+    expect(git(r.output.worktree, 'show', `${r.output.commitSha}:src.js`)).toBe('if (config) run(config)');
+    expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);
   });
 
   it('a re-check after the user changed a dependency keeps the lockfile update', async () => {

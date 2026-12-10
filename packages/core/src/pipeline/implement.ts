@@ -383,6 +383,7 @@ export async function implementItem(
     let installedAt = baseSha; // the commit whose dependency files the last install saw
     let reinstall = false; // a discarded fix round may have left its own dependencies installed
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
+    let setupBroke = false;
     const check = async () => {
       if (!commitSha) return [];
       // Claude changed what the install reads (a new dependency) since the last install: again.
@@ -390,7 +391,7 @@ export async function implementItem(
       if (setupCommand && (reinstall || depsChanged)) {
         // After a dependency change, the lockfile update belongs to the change: kept, and folded
         // into the commit. A reinstall only to undo a discarded round keeps nothing.
-        setup = await runSetup(
+        const { restoreFailed, ...result } = await runSetup(
           mirror,
           worktree,
           setupCommand,
@@ -398,6 +399,13 @@ export async function implementItem(
           undefined,
           depsChanged,
         );
+        setup = result;
+        // What the install changed couldn't be undone: committing now would put it in the change.
+        // The last commit stays as it was, and no fix round commits on top (see `fixRound`).
+        if (restoreFailed) {
+          setupBroke = true;
+          return runChecks(worktree, checkCommands, { exec, env });
+        }
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
@@ -426,6 +434,11 @@ export async function implementItem(
     ): Promise<boolean> => {
       const round = fixRounds.length + 1;
       if (!commitSha) return false; // nothing to fix
+      if (setupBroke) {
+        fixStopped =
+          "The setup step changed files openCODE couldn't put back (see the setup result), so no fix round ran. Look at `git status` in the worktree.";
+        return false;
+      }
       const previous: string = commitSha;
       let roundBudget;
       try {

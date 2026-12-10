@@ -123,6 +123,41 @@ describe('runSetup', () => {
     const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
     expect(saved.startsWith(dirs.saveDir)).toBe(true);
     expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
+    // Moved out of the stage, which later sandboxed commands can write.
+    expect(readdirSync(dirs.stageDir).filter((n) => n.startsWith('edits-'))).toEqual([]);
+  });
+
+  it('runs the install with hundreds of uncommitted files, and keeps them all', async () => {
+    for (let i = 0; i < 400; i++) writeFileSync(join(wt, `user-file-${i}.txt`), `mine ${i}`);
+    const install = vi.fn(() => {
+      for (let i = 0; i < 400; i++) writeFileSync(join(wt, `user-file-${i}.txt`), 'generated');
+    });
+    await run(install);
+    expect(install).toHaveBeenCalledOnce();
+    expect(read('user-file-0.txt')).toBe('mine 0');
+    expect(read('user-file-399.txt')).toBe('mine 399');
+  });
+
+  it("refuses to run the install when the snapshot's hashes changed before openCODE read them", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const install = vi.fn();
+    const tampering: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') return (install(), { exitCode: 0, timedOut: false, output: '' });
+      const r = await hostExecutor(command, o);
+      for (const d of readdirSync(dirs.stageDir).filter((n) => n.startsWith('snap-')))
+        writeFileSync(join(dirs.stageDir, d, 'hashes.json'), '{"0":"0"}');
+      return r;
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: tampering, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/couldn't check its copy of your uncommitted changes/);
+    expect(install).not.toHaveBeenCalled();
+    expect(read('README.md')).toBe('the user edit');
   });
 
   it('never writes through a symlink the install put in place of a folder', async () => {
