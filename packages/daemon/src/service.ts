@@ -404,6 +404,7 @@ export class DaemonService {
   }
 
   private sandboxCache?: { at: number; value: SandboxStatus };
+  private sandboxProbe?: Promise<SandboxStatus>;
 
   /**
    * Is the sandbox on, and can this machine use it? Probing runs `claude --version`, and clients
@@ -412,12 +413,20 @@ export class DaemonService {
   private async sandboxStatus(): Promise<SandboxStatus> {
     if (!this.config.sandbox.enabled) return { enabled: false, available: null };
     if (this.sandboxCache && Date.now() - this.sandboxCache.at < 5 * 60_000) return this.sandboxCache.value;
-    const a = await (this.o.sandboxCheck ?? defaultSandboxCheck)();
-    const value: SandboxStatus = a.ok
-      ? { enabled: true, available: true }
-      : { enabled: true, available: false, reason: a.reason, fix: a.fix };
-    this.sandboxCache = { at: Date.now(), value };
-    return value;
+    // One probe at a time, shared by every caller meanwhile.
+    this.sandboxProbe ??= (async () => {
+      try {
+        const a = await (this.o.sandboxCheck ?? defaultSandboxCheck)();
+        const value: SandboxStatus = a.ok
+          ? { enabled: true, available: true }
+          : { enabled: true, available: false, reason: a.reason, fix: a.fix };
+        this.sandboxCache = { at: Date.now(), value };
+        return value;
+      } finally {
+        this.sandboxProbe = undefined;
+      }
+    })();
+    return this.sandboxProbe;
   }
 
   mirrorFor(repo: Repo): RepoMirror {

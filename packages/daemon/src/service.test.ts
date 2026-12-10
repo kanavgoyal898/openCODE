@@ -556,9 +556,12 @@ describe('repos.add + polling', () => {
     expect(await call('status')).toMatchObject({ sandbox: want });
     expect(await call('status')).toMatchObject({ sandbox: want });
     expect(check).toHaveBeenCalledOnce(); // clients poll status: the probe is kept
+    await call('config.update', { patch: { pollIntervalSec: 120 } }); // drops the kept answer
+    await Promise.all([call('status'), call('status'), call('status')]);
+    expect(check).toHaveBeenCalledTimes(2); // one probe, shared
     await call('config.update', { patch: { sandbox: { enabled: false } } });
     expect(await call('status')).toMatchObject({ sandbox: { enabled: false, available: null } });
-    expect(check).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the Claude plan's usage each run reports, failed runs included", async () => {

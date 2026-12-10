@@ -499,7 +499,8 @@ export async function checkClaudeCli(
 ): Promise<string> {
   let out: string;
   try {
-    out = await run(bin, ['--version'], env ? { env } : {});
+    // A hung CLI (an update prompt, say) must not hang whoever asked.
+    out = await run(bin, ['--version'], { timeout: 15_000, ...(env ? { env } : {}) });
   } catch {
     throw new ClaudeCliError(
       `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,

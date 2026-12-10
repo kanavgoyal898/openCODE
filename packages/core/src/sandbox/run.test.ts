@@ -11,6 +11,7 @@ import {
   sandboxExecutor,
   sandboxRuntimeCli,
   SandboxUnavailableError,
+  probeSandbox,
   settingsDirOf,
 } from './run.js';
 
@@ -127,5 +128,18 @@ describe('prepareSandbox', () => {
     } finally {
       sb.cleanup();
     }
+  });
+});
+
+describe('probeSandbox', () => {
+  it('starts the runtime once: a failure says why, a success is remembered', async () => {
+    const failing = join(base, 'fail-srt.mjs');
+    writeFileSync(failing, "console.error('bwrap: setting up uid map: Permission denied'); process.exit(1);");
+    const r = await probeSandbox(failing);
+    expect(r).toMatchObject({ ok: false, reason: expect.stringContaining('uid map: Permission denied') });
+    const fine = join(base, 'ok-srt.mjs');
+    writeFileSync(fine, "if (process.argv.at(-1) !== 'true') process.exit(2);");
+    expect(await probeSandbox(fine)).toEqual({ ok: true });
+    expect(await probeSandbox(failing)).toEqual({ ok: true }); // remembered
   });
 });

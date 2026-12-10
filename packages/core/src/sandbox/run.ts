@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -55,7 +54,47 @@ export async function defaultSandboxCheck(claudeBin = 'claude'): Promise<Sandbox
       fix: 'update Claude Code (claude update), or run without the sandbox: opencode config set sandbox.enabled off',
     };
   }
-  return { ok: true };
+  return probeSandbox();
+}
+
+let lastProbeOk = 0;
+
+/**
+ * The tools being there isn't enough (Linux hosts that forbid unprivileged user namespaces have
+ * bubblewrap but can't use it): start the runtime once around `true`, with no permissions at
+ * all. A success is remembered for five minutes.
+ */
+export async function probeSandbox(cli: string = sandboxRuntimeCli()): Promise<SandboxAvailability> {
+  if (Date.now() - lastProbeOk < 5 * 60_000) return { ok: true };
+  const dir = mkdtempSync(join(tmpdir(), 'opencode-probe-'));
+  try {
+    const settings = join(dir, 'settings.json');
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        network: { allowedDomains: [], deniedDomains: [] },
+        filesystem: { denyRead: [], allowRead: [], allowWrite: [], denyWrite: [] },
+      }),
+      { mode: 0o600 },
+    );
+    const r = await spawnCommand(process.execPath, [cli, '--settings', settings, '-c', 'true'], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '', HOME: homedir() },
+      timeoutMs: 30_000,
+    });
+    if (r.exitCode === 0) {
+      lastProbeOk = Date.now();
+      return { ok: true };
+    }
+    const why = r.output.trim().split('\n').filter(Boolean).pop() ?? `exit ${String(r.exitCode)}`;
+    return {
+      ok: false,
+      reason: `the sandbox could not start (${r.timedOut ? 'timed out' : why.slice(0, 300)})`,
+      fix: 'on Linux, allow unprivileged user namespaces (Ubuntu 24.04: an AppArmor profile for bwrap), or run without the sandbox: opencode config set sandbox.enabled off',
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -89,26 +128,6 @@ const real = (p: string) => {
   }
 };
 
-/**
- * Cargo keeps its config in CARGO_HOME, which the sandbox moves into the repository's cache: copy
- * the user's config there (never their credentials, which live in a separate file), so registry
- * mirrors and linkers still apply.
- */
-function seedCargoConfig(cacheDir: string): void {
-  const userHome = process.env.CARGO_HOME?.trim() || join(homedir(), '.cargo');
-  for (const name of ['config.toml', 'config']) {
-    const from = join(userHome, name);
-    if (!existsSync(from)) continue;
-    const to = join(cacheDir, 'cargo', name);
-    mkdirSync(dirname(to), { recursive: true });
-    try {
-      copyFileSync(from, to);
-    } catch {
-      // unreadable: cargo runs with its defaults
-    }
-  }
-}
-
 export function prepareSandbox(
   deps: SandboxDeps,
   enabled: boolean,
@@ -137,7 +156,6 @@ export function prepareSandbox(
     denyFileToolWrites: [...built.denyFileToolWrites, settingsDir],
   };
   mkdirSync(policy.cacheDir, { recursive: true });
-  seedCargoConfig(policy.cacheDir);
   return {
     policy,
     // Never `deps.exec` here: with the sandbox on, the repository's code runs only in it.
