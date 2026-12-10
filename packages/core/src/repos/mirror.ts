@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
 /**
@@ -61,7 +61,8 @@ const NO_REPO_COMMANDS = [
   '-c',
   'core.fsmonitor=false',
   '-c',
-  'diff.ignoreSubmodules=all',
+  // `dirty`: submodule pointer changes still count, but git never runs inside a submodule.
+  'diff.ignoreSubmodules=dirty',
   '-c',
   'submodule.recurse=false',
   '-c',
@@ -301,12 +302,17 @@ export class RepoMirror {
    */
   async commitAll(path: string, message: string): Promise<string | null> {
     return this.locked(async () => {
-      // A nested repository is never committed (it would become a submodule, whose own config
-      // later git calls could run): git lists one as `dir/`, without looking inside.
+      // A nested repository a run created never becomes a submodule (whose own config later git
+      // calls could run): its .git is removed and its files are committed as ordinary files.
+      // git lists one as `dir/`, without looking inside.
       const nested = (await this.git(['ls-files', '--others', '--exclude-standard', '-z'], path))
         .split('\0')
         .filter((p) => p.endsWith('/'));
-      await this.git(['add', '--all', '--', '.', ...nested.map((p) => `:(exclude,literal)${p}`)], path);
+      for (const p of nested) {
+        const dir = resolve(path, p);
+        if (dir.startsWith(resolve(path) + sep)) rmSync(join(dir, '.git'), { recursive: true, force: true });
+      }
+      await this.git(['add', '--all'], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
       if (!staged.trim()) return null;
       const name = await this.git(['config', 'user.name'], path).catch(() => '');
@@ -373,7 +379,14 @@ export class RepoMirror {
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
     await this.locked(async () => {
-      if (existsSync(path)) await this.git(['worktree', 'remove', '--force', path]);
+      if (!existsSync(path)) return;
+      // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
+      if (!this.worktreeIntact(path)) {
+        rmSync(path, { recursive: true, force: true });
+        await this.git(['worktree', 'prune']);
+        return;
+      }
+      await this.git(['worktree', 'remove', '--force', path]);
     });
   }
 

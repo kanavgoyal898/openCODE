@@ -1,6 +1,6 @@
 /**
- * Can this machine sandbox a run? macOS has Seatbelt built in; Linux needs bubblewrap and socat
- * (Claude Code's sandbox uses both). Pure: the file probe is injected.
+ * Can this machine sandbox a run? macOS has Seatbelt built in; Linux needs bubblewrap, socat and
+ * ripgrep (the sandbox runtime refuses to start without any of them). Pure: the file probe is injected.
  */
 export type SandboxAvailability = { ok: true } | { ok: false; reason: string; fix: string };
 
@@ -15,12 +15,12 @@ export function sandboxAvailability(platform: NodeJS.Platform, has: ExecutablePr
     return { ok: false, reason: 'macOS sandbox-exec is missing', fix: OFF };
   }
   if (platform === 'linux') {
-    const missing = ['bwrap', 'socat'].filter((b) => !has(b));
+    const missing = ['bwrap', 'socat', 'rg'].filter((b) => !has(b));
     if (!missing.length) return { ok: true };
     return {
       ok: false,
-      reason: `${missing.join(' and ')} not found`,
-      fix: `install them (Debian/Ubuntu: sudo apt-get install bubblewrap socat; Fedora: sudo dnf install bubblewrap socat), ${OFF}`,
+      reason: `${missing.join(', ')} not found`,
+      fix: `install them (Debian/Ubuntu: sudo apt-get install bubblewrap socat ripgrep; Fedora: sudo dnf install bubblewrap socat ripgrep), ${OFF}`,
     };
   }
   return { ok: false, reason: `no sandbox on ${platform} (use macOS, Linux or WSL2)`, fix: OFF };

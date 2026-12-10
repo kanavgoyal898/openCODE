@@ -61,7 +61,10 @@ describe('sandbox policy', () => {
     ]);
     // No git metadata: openCODE runs git there afterwards, outside the sandbox.
     expect(p.denyWrite).toEqual(['/home/u/.opencode/repos/o/r/wt/impl-issue-1/.git']);
-    expect(p.denyFileToolWrites).toEqual(['/home/u/.opencode/repos/o/r/wt/impl-issue-1/.git']);
+    expect(p.denyFileToolWrites).toEqual([
+      '/home/u/.opencode/repos/o/r/wt/impl-issue-1/.git',
+      '/home/u/.opencode/repos/o/r/mirror.git',
+    ]);
     expect(p.allowWrite.some((w) => w.includes('mirror.git'))).toBe(false);
     expect(p.denyRead).toEqual(
       expect.arrayContaining([
@@ -142,12 +145,12 @@ describe('sandbox policy', () => {
 });
 
 describe('sandbox availability', () => {
-  it('uses Seatbelt on macOS, needs bubblewrap and socat on Linux, and refuses elsewhere', () => {
+  it('uses Seatbelt on macOS, needs bubblewrap, socat and ripgrep on Linux, and refuses elsewhere', () => {
     expect(sandboxAvailability('darwin', (b) => b === '/usr/bin/sandbox-exec')).toEqual({ ok: true });
     expect(sandboxAvailability('linux', () => true)).toEqual({ ok: true });
     const linux = sandboxAvailability('linux', (b) => b === 'socat');
-    expect(linux).toMatchObject({ ok: false, reason: 'bwrap not found' });
-    expect(linux.ok === false && linux.fix).toContain('apt-get install bubblewrap socat');
+    expect(linux).toMatchObject({ ok: false, reason: 'bwrap, rg not found' });
+    expect(linux.ok === false && linux.fix).toContain('apt-get install bubblewrap socat ripgrep');
     const win = sandboxAvailability('win32', () => true);
     expect(win.ok === false && win.fix).toContain('sandbox.enabled off');
   });

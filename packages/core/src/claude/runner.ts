@@ -384,7 +384,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
   const sandbox = opts.mode === 'implement' ? opts.sandbox : undefined;
   if (sandbox) {
     // An older CLI could ignore sandbox settings it doesn't know and run Bash unsandboxed.
-    await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION);
+    await checkClaudeCli(bin, MIN_CLAUDE_SANDBOX_VERSION, env);
     // Package managers cache in the repository's cache, which the sandbox lets them write.
     for (const d of [sandbox.cacheDir, sandbox.tmpDir]) mkdirSync(d, { recursive: true });
     env = { ...env, ...sandboxEnv(sandbox) };
@@ -494,10 +494,12 @@ function tryParseJson(s: string | undefined): unknown {
 export async function checkClaudeCli(
   bin = 'claude',
   min: readonly [number, number, number] = MIN_CLAUDE_VERSION,
+  /** The environment the run itself uses, so PATH finds the same binary. */
+  env?: NodeJS.ProcessEnv,
 ): Promise<string> {
   let out: string;
   try {
-    out = await run(bin, ['--version']);
+    out = await run(bin, ['--version'], env ? { env } : {});
   } catch {
     throw new ClaudeCliError(
       `Claude Code CLI not found (${bin}). Install it and run \`claude\` once to log in.`,

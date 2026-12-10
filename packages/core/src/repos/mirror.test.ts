@@ -97,7 +97,7 @@ describe('RepoMirror', () => {
     await expect(mirror.git(['status'], spelled)).rejects.toBeInstanceOf(WorktreeTamperedError);
   });
 
-  it('never commits a nested repository a run created, and a reset removes it', async () => {
+  it("commits a nested repository's files, never the repository itself", async () => {
     await mirror.sync();
     const wt = await mirror.worktree('impl-issue-4', 'main');
     const nested = join(wt, 'deep', 'sub');
@@ -110,9 +110,28 @@ describe('RepoMirror', () => {
     const tree = git(wt, 'ls-tree', '-r', 'HEAD');
     expect(tree).toContain('real.txt');
     expect(tree).not.toContain('160000'); // no gitlink
-    expect(tree).not.toContain('deep/sub');
+    expect(tree).toContain('deep/sub/f'); // its files, as ordinary files
+    expect(existsSync(join(nested, '.git'))).toBe(false);
+    expect(git(wt, 'status', '--porcelain')).toBe(''); // nothing left behind to look dirty
     await mirror.worktree('impl-issue-4', 'main');
     expect(existsSync(join(wt, 'deep'))).toBe(false);
+  });
+
+  it('removes a tampered worktree that git itself would refuse to remove', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-5', 'main');
+    writeFileSync(join(wt, '.git'), 'gitdir: /nowhere\n');
+    await mirror.removeWorktree('impl-issue-5');
+    expect(existsSync(wt)).toBe(false);
+    expect(git(mirror.gitDir, 'worktree', 'list')).not.toContain('impl-issue-5');
+  });
+
+  it('still sees a submodule pointer change, without looking inside the submodule', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-6', 'main');
+    const sha = git(wt, 'rev-parse', 'HEAD');
+    git(wt, 'update-index', '--add', '--cacheinfo', `160000,${sha},vendored`);
+    await expect(mirror.git(['diff', '--cached', '--name-only'], wt)).resolves.toContain('vendored');
   });
 
   it('never runs a hook or an fsmonitor command in a worktree', async () => {

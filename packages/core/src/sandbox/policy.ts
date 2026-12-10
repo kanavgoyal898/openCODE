@@ -14,6 +14,13 @@ export const DEFAULT_ALLOWED_DOMAINS = [
   'rubygems.org',
   'repo.maven.apache.org',
   'repo1.maven.org',
+  // Gradle: wrapper distributions, the plugin portal, and Google's Maven (Android).
+  'services.gradle.org',
+  'downloads.gradle.org',
+  'plugins.gradle.org',
+  'plugins-artifacts.gradle.org',
+  'dl.google.com',
+  'maven.google.com',
 ] as const;
 
 /**
@@ -73,6 +80,11 @@ export const SECRET_HOME_PATHS = [
   '.composer/auth.json',
   '.config/composer/auth.json',
   '.nuget/NuGet/NuGet.Config',
+  '.vault-token',
+  '.password-store',
+  '.local/share/keyrings',
+  '.oci',
+  '.config/doctl',
   '.pypirc',
   '.cargo/credentials',
   '.cargo/credentials.toml',
@@ -112,7 +124,7 @@ export interface SandboxPlace {
 function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [];
   const data = env.XDG_DATA_HOME?.trim();
-  if (data) out.push(join(data, 'gem', 'credentials'));
+  if (data) out.push(join(data, 'gem', 'credentials'), join(data, 'keyrings'));
   const xdg = env.XDG_CONFIG_HOME?.trim();
   if (xdg)
     out.push(
@@ -121,6 +133,9 @@ function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
       join(xdg, 'glab-cli'),
       join(xdg, 'gcloud'),
       join(xdg, 'git', 'credentials'),
+      join(xdg, 'pip', 'pip.conf'),
+      join(xdg, 'composer', 'auth.json'),
+      join(xdg, 'doctl'),
     );
   for (const k of [
     'GH_CONFIG_DIR',
@@ -132,10 +147,18 @@ function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
     'GNUPGHOME',
     'NPM_CONFIG_USERCONFIG',
     'npm_config_userconfig',
+    'PIP_CONFIG_FILE',
+    'BUNDLE_USER_CONFIG',
+    'CLAUDE_CONFIG_DIR',
+    'VAULT_CONFIG_PATH',
   ]) {
     const v = env[k]?.trim();
     if (v) out.push(v);
   }
+  const cargo = env.CARGO_HOME?.trim();
+  if (cargo) out.push(join(cargo, 'credentials'), join(cargo, 'credentials.toml'));
+  const gradle = env.GRADLE_USER_HOME?.trim();
+  if (gradle) out.push(join(gradle, 'gradle.properties'));
   // KUBECONFIG is a list of files.
   for (const f of (env.KUBECONFIG ?? '').split(delimiter)) if (f.trim()) out.push(f.trim());
   return out.filter((p) => isAbsolute(p));
@@ -156,7 +179,8 @@ export function sandboxPolicy(
     denyRead: [...secrets, at.opencodeHome],
     allowRead: [at.repoRoot],
     denyFileTools: [...secrets, ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p))],
-    denyFileToolWrites: [dotGit],
+    // Bash can't write any git metadata (above); neither can the file tools.
+    denyFileToolWrites: [dotGit, join(at.repoRoot, 'mirror.git')],
     allowedDomains: [...new Set(config.allowedDomains)],
     cacheDir,
     tmpDir: at.tmpDir,
