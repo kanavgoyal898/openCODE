@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.8.0](https://github.com/kanavgoyal898/openCODE/compare/v3.7.0...v3.8.0) (2026-12-10)
+
+
+### Features
+
+* **core:** install dependencies in a sandboxed setup step before a run ([#99](https://github.com/kanavgoyal898/openCODE/issues/99)) ([ca52e09](https://github.com/kanavgoyal898/openCODE/commit/ca52e091f77c6598b759d7514b1587f8fca7d64e))
+* **core:** run approved runs and their commands in the sandbox ([#98](https://github.com/kanavgoyal898/openCODE/issues/98)) ([66003cb](https://github.com/kanavgoyal898/openCODE/commit/66003cb02575d36284e4abb7500b92b3dfcc21a1))
+* **core:** sandbox policy and the sandbox for Claude's runs ([#96](https://github.com/kanavgoyal898/openCODE/issues/96)) ([d5899a4](https://github.com/kanavgoyal898/openCODE/commit/d5899a4726cc7b4e8b29be9885a32f61640b99af))
+
 ## [3.7.0](https://github.com/kanavgoyal898/openCODE/compare/v3.6.0...v3.7.0) (2026-12-10)
 
 
