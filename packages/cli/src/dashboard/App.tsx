@@ -1,5 +1,6 @@
 import {
   checksHash,
+  failedCheckKinds,
   draftBodyHash,
   draftText,
   RpcError,
@@ -806,9 +807,13 @@ export function Dashboard(props: DashboardProps) {
             'implement.check',
             { itemId: c.itemId, checksHash: c.checksHash },
           );
-          const failed = checks.filter((k) => k.exitCode !== 0).map((k) => k.kind);
+          const failed = failedCheckKinds(checks);
           if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
-          return `All checks passed (${checks.map((k) => k.kind).join(', ')}).`;
+          const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
+          return `All checks passed (${checks
+            .filter((k) => k.exitCode === 0)
+            .map((k) => k.kind)
+            .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
         });
       case 'openPr':
         return act(`Opening a pull request for ${c.ref}`, async (conn) => {

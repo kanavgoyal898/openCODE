@@ -162,6 +162,12 @@ describe('RepoMirror', () => {
       else process.env.XDG_CONFIG_HOME = saved.XDG_CONFIG_HOME;
     }
     expect(await mirror.git(['status', '--porcelain'], wt)).toBe(''); // what openCODE's own git sees
+    // A name with a line break can't be an ignore line: it stays visible, and hides nothing else.
+    writeFileSync(join(wt, 'x\n*'), 'x');
+    writeFileSync(join(wt, 'trailing '), 'x');
+    await mirror.excludeFromCommits(wt, ['x\n*', 'trailing ']);
+    expect(await mirror.git(['status', '--porcelain', '-z'], wt)).toBe('?? x\n*\0');
+    rmSync(join(wt, 'x\n*'));
     writeFileSync(join(wt, 'real.txt'), 'x');
     await mirror.commitAll(wt, 'work');
     expect(git(wt, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor');

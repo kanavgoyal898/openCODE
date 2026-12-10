@@ -244,6 +244,27 @@ describe('implementItem', () => {
     expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
   });
 
+  it('re-checks: a failed profile setup is returned as it is, a failed --setup-cmd stops first', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    let setupFails = false;
+    const ran: string[] = [];
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      ran.push(command);
+      return { exitCode: setupFails && command === 'npm ci' ? 1 : 0, timedOut: false, output: '' };
+    });
+    await implementItem(deps, item.id);
+    setupFails = true;
+    ran.length = 0;
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    await expect(recheck()).rejects.toThrow(/setup step `npm ci` exited 1/);
+    expect(ran).toEqual(['npm ci']); // the checks never ran
+  });
+
   it('installs again before checking when Claude changed a dependency file', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });

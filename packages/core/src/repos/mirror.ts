@@ -230,7 +230,12 @@ export class RepoMirror {
     // `core.excludesFile` replaces the user's global ignore file: start from a copy of it.
     if (!existsSync(file)) writeFileSync(file, `${await this.globalExcludes()}\n`);
     // Anchored, with gitignore's special characters escaped: each line matches that path only.
-    const lines = paths.map((p) => `/${p.replace(/[\\*?[\]!#]/g, (c) => `\\${c}`)}`);
+    // A line break can't be written in an ignore file (it would start a new pattern, maybe one
+    // matching everything): such paths stay visible rather than hiding what they'd match.
+    const lines = paths
+      .filter((p) => !/[\r\n]/.test(p))
+      .map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
+    if (!lines.length) return;
     appendFileSync(file, `${lines.join('\n')}\n`);
   }
 

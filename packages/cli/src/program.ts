@@ -25,6 +25,7 @@ import {
 } from '@opencode/core';
 import {
   checksHash,
+  failedCheckKinds,
   draftBodyHash,
   draftText,
   PROTOCOL_VERSION,
@@ -1322,8 +1323,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       });
       showChecks(res.checks);
       // A failed check exits non-zero, so scripts can rely on `opencode check`.
-      const failed = res.checks.filter((c) => c.exitCode !== 0).length;
-      if (failed) throw new UsageError(`${failed} of ${res.checks.length} checks failed.`);
+      const failed = failedCheckKinds(res.checks).length;
+      const total = res.checks.filter((c) => c.kind !== 'setup').length;
+      if (failed) throw new UsageError(`${failed} of ${total} checks failed.`);
     });
   program
     .command('reproduce <item>')

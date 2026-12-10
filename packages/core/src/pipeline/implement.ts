@@ -735,7 +735,13 @@ export async function recheckImplementation(
     // Install again first: the user (or Claude) may have changed the dependencies since.
     const setupCommand = commands.find((c) => c.kind === 'setup');
     const setup = setupCommand
-      ? await runSetup(deps.mirrorFor(repo), cur.record.worktree, setupCommand, { exec: sandbox.exec, env })
+      ? await runSetup(
+          deps.mirrorFor(repo),
+          cur.record.worktree,
+          setupCommand,
+          { exec: sandbox.exec, env },
+          (m) => new ImplementError(m),
+        )
       : cur.record.setup;
     const checks = await runChecks(
       cur.record.worktree,
