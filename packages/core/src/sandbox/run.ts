@@ -1,4 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +27,7 @@ export class SandboxUnavailableError extends Error {
 /** What the sandbox needs from the pipeline's dependencies (injected in tests). */
 export interface SandboxDeps {
   config: Config;
-  /** Runs check commands; replaces the sandbox's executor too (tests). */
+  /** Runs check commands when the sandbox is off (tests inject one). */
   exec?: CommandExecutor;
   /** Can this machine sandbox? Default: the platform's tools and Claude Code's version. */
   sandboxCheck?: () => Promise<SandboxAvailability>;
@@ -96,9 +106,13 @@ export function prepareSandbox(
   mkdirSync(policy.cacheDir, { recursive: true });
   return {
     policy,
-    exec: deps.exec ?? (deps.sandboxExec ?? sandboxExecutor)(policy),
+    // Never `deps.exec` here: with the sandbox on, the repository's code runs only in it.
+    exec: (deps.sandboxExec ?? sandboxExecutor)(policy),
     env: sandboxEnv(policy),
-    cleanup: () => rmSync(tmpDir, { recursive: true, force: true }),
+    cleanup: () => {
+      rmSync(tmpDir, { recursive: true, force: true });
+      rmSync(settingsDirOf(policy), { recursive: true, force: true });
+    },
   };
 }
 
@@ -107,19 +121,44 @@ export function sandboxRuntimeCli(): string {
   return join(dirname(fileURLToPath(import.meta.resolve('@anthropic-ai/sandbox-runtime'))), 'cli.js');
 }
 
+/** Where a run's sandbox settings live: next to its temp folder, never inside anything writable. */
+export const settingsDirOf = (p: SandboxPolicy) => `${p.tmpDir}-srt`;
+
 /**
  * Run openCODE's own commands (checks, a reproduction's command, setup) under the policy, through
- * the sandbox runtime: `srt --settings <file> -c <command>`. One settings file per run, private
- * to the user, in the run's temp folder (which the policy lets the command write, never read
- * elsewhere).
+ * the sandbox runtime: `srt --settings <file> -c <command>`.
+ *
+ * - The settings file is outside every writable path and explicitly write-denied: a command must
+ *   not be able to rewrite the rules the next command runs under.
+ * - The runtime exits 0 when its command was killed by a signal, so the command's real status is
+ *   written by the shell itself (an EXIT trap) to a file only this call reads; no status file
+ *   means the shell died, which is never a pass.
  */
 export function sandboxExecutor(policy: SandboxPolicy, cli: string = sandboxRuntimeCli()): CommandExecutor {
-  const settings = join(policy.tmpDir, 'sandbox-settings.json');
-  writeFileSync(settings, JSON.stringify(srtSettings(policy)), { mode: 0o600 });
+  const dir = settingsDirOf(policy);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const settings = join(dir, 'sandbox-settings.json');
+  const rendered = srtSettings({ ...policy, denyWrite: [...policy.denyWrite, dir] });
+  writeFileSync(settings, JSON.stringify(rendered), { mode: 0o600 });
   chmodSync(settings, 0o600);
-  return (command, opts) =>
-    spawnCommand(process.execPath, [cli, '--settings', settings, '-c', command], {
+  return async (command, opts) => {
+    const status = join(policy.tmpDir, `.opencode-status-${randomUUID()}`);
+    const script = `trap 'printf %s "$?" > "$OPENCODE_STATUS_FILE"' EXIT\n${command}`;
+    const r = await spawnCommand(process.execPath, [cli, '--settings', settings, '-c', script], {
       ...opts,
-      env: { ...opts.env, ...sandboxEnv(policy) },
+      env: { ...opts.env, ...sandboxEnv(policy), OPENCODE_STATUS_FILE: status },
     });
+    let written: string | null = null;
+    try {
+      written = readFileSync(status, 'utf8').trim();
+      rmSync(status, { force: true });
+    } catch {
+      // the shell never got to write it: killed
+    }
+    if (r.exitCode === 0) {
+      const code = written !== null && /^\d+$/.test(written) ? Number(written) : null;
+      return { ...r, exitCode: code };
+    }
+    return r;
+  };
 }

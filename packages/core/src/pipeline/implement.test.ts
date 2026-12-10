@@ -123,6 +123,8 @@ beforeEach(() => {
       ),
     runner,
     sandboxCheck: async () => ({ ok: true }),
+    // No real sandbox in tests: its executor is whatever the test put in `exec`.
+    sandboxExec: () => (command, o) => deps.exec!(command, o),
   };
 });
 afterEach(() => h.close());

@@ -11,6 +11,7 @@ import {
   sandboxExecutor,
   sandboxRuntimeCli,
   SandboxUnavailableError,
+  settingsDirOf,
 } from './run.js';
 
 const base = mkdtempSync(join(tmpdir(), 'opencode-sbrun-'));
@@ -27,30 +28,53 @@ const policy = () =>
   );
 
 describe('sandboxExecutor', () => {
-  it('runs `srt --settings <private file> -c <command>` with the cache environment', async () => {
-    // A stand-in for the runtime's CLI that echoes what it was given.
-    const fake = join(base, 'fake-srt.mjs');
-    writeFileSync(
-      fake,
-      'console.log(JSON.stringify({ argv: process.argv.slice(2), cache: process.env.npm_config_cache }))',
-    );
-    chmodSync(fake, 0o644);
+  // A stand-in for the runtime's CLI: records its argv, runs the script, and (like srt) exits 0
+  // when the script's shell was killed by a signal.
+  const fake = join(base, 'fake-srt.mjs');
+  writeFileSync(
+    fake,
+    `import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+writeFileSync(process.env.FAKE_ARGV, JSON.stringify({ argv: process.argv.slice(2), cache: process.env.npm_config_cache }));
+const r = spawnSync('sh', ['-c', process.argv[5]], { stdio: 'inherit' });
+process.exit(r.signal ? 0 : r.status);`,
+  );
+  chmodSync(fake, 0o644);
+  const runIt = async (command: string) => {
     const p = policy();
-    const r = await sandboxExecutor(p, fake)('npm test', {
+    const argvFile = join(base, `argv-${Math.random()}`);
+    const r = await sandboxExecutor(p, fake)(command, {
       cwd: base,
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, FAKE_ARGV: argvFile },
       timeoutMs: 30_000,
     });
+    return { p, r, seen: JSON.parse(readFileSync(argvFile, 'utf8')) as { argv: string[]; cache: string } };
+  };
+
+  it("runs `srt --settings <file> -c <command>` with the settings out of the command's reach", async () => {
+    const { p, r, seen } = await runIt('echo hi');
     expect(r.exitCode).toBe(0);
-    const seen = JSON.parse(r.output) as { argv: string[]; cache: string };
-    expect(seen.argv).toEqual(['--settings', join(p.tmpDir, 'sandbox-settings.json'), '-c', 'npm test']);
+    expect(r.output).toContain('hi');
+    const file = join(settingsDirOf(p), 'sandbox-settings.json');
+    expect(seen.argv.slice(0, 3)).toEqual(['--settings', file, '-c']);
+    expect(seen.argv[3]).toMatch(/echo hi$/);
     expect(seen.cache).toBe(join(p.cacheDir, 'npm'));
-    const file = join(p.tmpDir, 'sandbox-settings.json');
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
-      network: { allowedDomains: ['registry.npmjs.org'] },
-      filesystem: { denyWrite: [join(p.allowWrite[0]!, '.git')] },
-    });
+    const rendered = JSON.parse(readFileSync(file, 'utf8')) as {
+      network: unknown;
+      filesystem: { allowWrite: string[]; denyWrite: string[] };
+    };
+    expect(rendered).toMatchObject({ network: { allowedDomains: ['registry.npmjs.org'] } });
+    expect(rendered.filesystem.denyWrite).toContain(settingsDirOf(p));
+    expect(rendered.filesystem.allowWrite.some((w) => file.startsWith(w + '/'))).toBe(false);
+  });
+
+  it("reports the command's real status: never a pass when it was killed", async () => {
+    expect((await runIt('exit 3')).r.exitCode).toBe(3);
+    expect((await runIt('true')).r.exitCode).toBe(0);
+    expect((await runIt('sh -c "kill -TERM \\$\\$"')).r.exitCode).toBe(143);
+    // The shell itself killed: srt says 0, openCODE says it didn't finish.
+    expect((await runIt('kill -TERM $$')).r.exitCode).toBeNull();
   });
 
   it('finds the pinned runtime', () => {

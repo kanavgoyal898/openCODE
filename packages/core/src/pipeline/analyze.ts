@@ -75,7 +75,7 @@ export interface AnalysisDeps {
   mirrorFor: (repo: Repo) => RepoMirror;
   /** Injected for tests. */
   runner?: typeof runClaude;
-  /** Runs check commands (lint, tests); replaces the sandbox's executor too (tests). */
+  /** Runs check commands (lint, tests) when the sandbox is off; tests inject one. */
   exec?: CommandExecutor;
   /** Can this machine sandbox an approved run? Default: probe the OS and Claude Code (tests inject). */
   sandboxCheck?: () => Promise<SandboxAvailability>;
