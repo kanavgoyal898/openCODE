@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.7.0](https://github.com/kanavgoyal898/openCODE/compare/v3.6.0...v3.7.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** add an update command ([#90](https://github.com/kanavgoyal898/openCODE/issues/90)) ([d338a37](https://github.com/kanavgoyal898/openCODE/commit/d338a37d370cb9669f5a2a0d82c92e677a8e7b7f))
+
+
+### Bug Fixes
+
+* **cli:** keep a note prompt the Memory view opened during a reload ([#94](https://github.com/kanavgoyal898/openCODE/issues/94)) ([fd4ffa1](https://github.com/kanavgoyal898/openCODE/commit/fd4ffa19db52571a4bfd63ae8a59fc6a4c753e57))
+* **cli:** leave a row between the repository list and its details panel ([#91](https://github.com/kanavgoyal898/openCODE/issues/91)) ([0103b12](https://github.com/kanavgoyal898/openCODE/commit/0103b12b334beb07536631c0036c4acf71fadac9))
+* **cli:** underline only the selected tab's words ([#93](https://github.com/kanavgoyal898/openCODE/issues/93)) ([0e15fb5](https://github.com/kanavgoyal898/openCODE/commit/0e15fb5a68191424d45f20cf0060fa2a0b8ce97c))
+
 ## [3.6.0](https://github.com/kanavgoyal898/openCODE/compare/v3.5.1...v3.6.0) (2026-12-10)
 
 
