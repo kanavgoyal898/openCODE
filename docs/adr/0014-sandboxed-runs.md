@@ -1,6 +1,6 @@
 # 14. Approved runs execute in an OS sandbox
 
-- Status: accepted (extends [ADR 0004](0004-implementation-runs-follow-the-approved-plan.md), [ADR 0006](0006-verified-checks-and-fix-rounds.md) and [ADR 0007](0007-approved-reproduction-runs.md))
+- Status: proposed: accepted once the pipelines use it (extends [ADR 0004](0004-implementation-runs-follow-the-approved-plan.md), [ADR 0006](0006-verified-checks-and-fix-rounds.md) and [ADR 0007](0007-approved-reproduction-runs.md))
 - Date: 2026-12-10
 
 ## Context
@@ -13,14 +13,17 @@ Implementation and reproduction runs, and openCODE's own runs of a repository's 
   - Claude's Bash (and everything it starts) runs under Claude Code's sandbox, passed per run as `claude -p --settings`, with no unsandboxed fallback (`failIfUnavailable`, `allowUnsandboxedCommands: false`).
   - openCODE's own commands (checks, re-running a reproduction's command, the setup step) run under the same policy through `@anthropic-ai/sandbox-runtime`.
 - **One policy** (`sandboxPolicy`), rendered for both:
-  - **writes** only in the run's worktree and a temp folder;
-  - **reads** denied to the user's credentials (`~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`, `~/.netrc`, `~/.git-credentials`, `~/.docker`, `~/.kube`, `~/.npmrc`, `~/.pypirc`, cargo and gem credentials, the macOS keychains) and to openCODE's own data (`OPENCODE_HOME`);
+  - **writes** only in the run's worktree, a per-repository package cache (`<repo>/cache`, which the run's environment points npm, pip, Go, Cargo, Gradle, Maven and gems at) and a temp folder;
+  - **no git metadata**: the worktree's `.git`, its admin folder and the mirror's objects and refs are read-only, so a run can't redirect the git openCODE runs there afterwards or poison the shared mirror. Claude is told not to commit, and `git status` and `git diff` still work;
+  - **reads** denied to the user's credentials (Claude Code's own included: `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.config/gh`, `~/.config/gcloud`, `~/.netrc`, `~/.git-credentials`, `~/.docker`, `~/.kube`, `~/.npmrc`, `~/.pypirc`, cargo and gem credentials, the macOS keychains) and to openCODE's own data (`OPENCODE_HOME`), except this repository's folder, where the worktree and its mirror live;
   - **network** only to package registries (`sandbox.allowedDomains`, default npm, Yarn, PyPI, crates.io, the Go proxy, RubyGems and Maven Central), so dependencies can install but nothing else is reachable, GitHub included.
-- Claude's file tools (Read, Edit, Write) don't go through the OS sandbox. The same secret paths are denied to them as permission rules, and `--restricted` already confines them to the worktree.
+- Claude's file tools (Read, Edit, Write) don't go through the OS sandbox. The credentials and openCODE's data files are denied to all three as permission rules, the worktree's `.git` to Edit and Write, and `--restricted` already confines them to the worktree.
+- **openCODE's own git never trusts a worktree.** Before running git in one, it checks that `.git` is a plain file pointing at an admin folder of that repository's mirror whose own pointer leads back; a tampered worktree is refused, and recreated for the next run. git there runs with hooks and fsmonitor turned off.
+- Sandboxed runs need Claude Code 2.1.341 or later, the version these settings were checked on: an older CLI could ignore settings it doesn't know.
 - **A machine that can't sandbox refuses the run**, before any Claude spend, with the fix (Linux: install bubblewrap and socat). Running without the sandbox takes an explicit `opencode config set sandbox.enabled off`, and the confirmation then says the repository's code runs as the user.
 - Analysis runs are unchanged: they have no writes and no Bash beyond `git log` and `git diff` (ADR 0003).
 
-Checked on macOS with Claude Code 2.1.341 before deciding: inside a run, Bash and the Read tool could not read a denied path, `~/.config/gh` was hidden, writes in the home folder failed, a temp folder was writable, a registry answered and any other host was refused by the sandbox's proxy.
+Checked on macOS with Claude Code 2.1.341 and sandbox-runtime 0.0.83 before deciding: Bash and the Read tool could not read a denied path, `~/.config/gh` was hidden, writes in the home folder and to `.git` failed, the worktree, cache and temp folder were writable, `npm install` worked through the cache, `git status` and `git diff` worked, another repository's folder and openCODE's database were unreadable, a registry answered and any other host was refused by the sandbox's proxy.
 
 ## Consequences
 

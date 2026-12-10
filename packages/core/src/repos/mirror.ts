@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
 /**
@@ -51,6 +51,13 @@ const IMPLEMENT_REFSPEC = '^refs/heads/opencode/*';
 
 /** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
 const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+/** In a worktree, git never runs a command the repository chose: no hooks, no fsmonitor. */
+const NO_REPO_COMMANDS = ['-c', `core.hooksPath=${devNull}`, '-c', 'core.fsmonitor=false'];
+
+/** A worktree's `.git` no longer points into its mirror: openCODE won't run git there. */
+export class WorktreeTamperedError extends Error {
+  override name = 'WorktreeTamperedError';
+}
 
 export class RepoMirror {
   readonly root: string;
@@ -73,13 +80,78 @@ export class RepoMirror {
     this.pushUrl = opts.pushUrl;
   }
 
-  /** Run git against the bare mirror. */
+  /**
+   * Run git against the bare mirror, or in one of its worktrees (`cwd`). A worktree is where an
+   * approved run's code ran, so git there never runs a hook or an fsmonitor command, and its `.git`
+   * must still point into this mirror (`assertWorktree`).
+   */
   git(args: readonly string[], cwd?: string, input?: string): Promise<string> {
-    const base = cwd ? ['-C', cwd] : ['--git-dir', this.gitDir];
+    if (cwd && this.isWorktree(cwd)) {
+      try {
+        this.assertWorktree(cwd);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+    const base = cwd ? ['-C', cwd, ...NO_REPO_COMMANDS] : ['--git-dir', this.gitDir];
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
     });
+  }
+
+  private isWorktree(path: string): boolean {
+    const wt = join(this.root, 'wt') + sep;
+    return resolve(path).startsWith(wt);
+  }
+
+  /**
+   * A worktree's `.git` must be a plain file pointing at an admin folder of THIS mirror, whose own
+   * pointer leads back to the worktree. Otherwise something rewrote it (a run's code, for example)
+   * to aim openCODE's git at another config: refuse instead of running git there.
+   */
+  assertWorktree(path: string): void {
+    const fail = (why: string) => {
+      throw new WorktreeTamperedError(
+        `Refusing to run git in ${path}: ${why}. Restart the run to recreate the worktree.`,
+      );
+    };
+    const dotGit = join(path, '.git');
+    let content: string;
+    try {
+      if (!lstatSync(dotGit).isFile()) fail('its .git is not a file');
+      content = readFileSync(dotGit, 'utf8');
+    } catch (err) {
+      if (err instanceof WorktreeTamperedError) throw err;
+      return fail('its .git is missing');
+    }
+    const m = /^gitdir: (.+?)\s*$/.exec(content);
+    if (!m) return fail('its .git is not a gitdir pointer');
+    let admin: string;
+    let worktrees: string;
+    try {
+      admin = realpathSync(resolve(path, m[1]!));
+      worktrees = realpathSync(join(this.gitDir, 'worktrees'));
+    } catch {
+      return fail('its .git points nowhere');
+    }
+    if (dirname(admin) !== worktrees) fail('its .git points outside this mirror');
+    let back: string;
+    try {
+      back = realpathSync(dirname(readFileSync(join(admin, 'gitdir'), 'utf8').trim()));
+    } catch {
+      return fail('its admin folder has no way back');
+    }
+    if (back !== realpathSync(path)) fail('its admin folder belongs to another worktree');
+  }
+
+  private worktreeIntact(path: string): boolean {
+    try {
+      this.assertWorktree(path);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Run `fn` while holding this mirror's lock. */
@@ -184,6 +256,10 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
+      // A worktree whose .git was tampered with is thrown away and created again, never reused.
+      if (existsSync(path) && !this.worktreeIntact(path)) {
+        rmSync(path, { recursive: true, force: true });
+      }
       if (existsSync(join(path, '.git'))) {
         await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
         await this.git(['clean', '-fdxq'], path);

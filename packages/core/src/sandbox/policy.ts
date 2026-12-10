@@ -1,20 +1,44 @@
 import { join } from 'node:path';
 
+/** Package registries: what a sandboxed run may download dependencies from. */
+export const DEFAULT_ALLOWED_DOMAINS = [
+  'registry.npmjs.org',
+  'registry.yarnpkg.com',
+  'pypi.org',
+  'files.pythonhosted.org',
+  'crates.io',
+  'static.crates.io',
+  'index.crates.io',
+  'proxy.golang.org',
+  'sum.golang.org',
+  'rubygems.org',
+  'repo.maven.apache.org',
+  'repo1.maven.org',
+] as const;
+
 /**
- * What a sandboxed run may do (ADR 0014): write only in its worktree, its git metadata, a package
+ * What a sandboxed run may do (ADR 0014): write only in its worktree (never its `.git`), a package
  * cache and a temp folder; never read the user's credentials, openCODE's data or other
  * repositories; and reach only package registries. One policy, rendered for Claude Code's sandbox
  * (`--settings`) and for openCODE's own commands.
+ *
+ * No git metadata is writable: openCODE runs git in the worktree afterwards, outside the sandbox,
+ * so a run must not be able to redirect it (`.git`, the worktree's admin folder) or touch the
+ * shared object store. Claude is told not to commit; `git status` and `git diff` still work.
  */
 export interface SandboxPolicy {
-  /** Absolute paths the run may write. */
+  /** Absolute paths the run may write... */
   allowWrite: string[];
+  /** ...except these, inside them (the worktree's `.git`). */
+  denyWrite: string[];
   /** Absolute paths the run may never read... */
   denyRead: string[];
   /** ...except these, inside them (this repository's own folder). */
   allowRead: string[];
-  /** Files Claude's file tools may never read (they don't go through the OS sandbox). */
+  /** Paths Claude's file tools may never read or change (they don't go through the OS sandbox). */
   denyFileTools: string[];
+  /** Paths Claude's file tools may read but never change (the worktree's `.git`). */
+  denyFileToolWrites: string[];
   /** Hosts the run may reach; everything else is refused. */
   allowedDomains: string[];
   /** Where package managers keep their caches (written to the run's environment). */
@@ -64,8 +88,6 @@ export interface SandboxPlace {
   worktree: string;
   /** This repository's folder, `<repos>/<owner>/<name>` (the bare mirror and its worktrees). */
   repoRoot: string;
-  /** The bare mirror's git dir, `<repoRoot>/mirror.git`. */
-  gitDir: string;
   /** A temp folder for this run. */
   tmpDir: string;
   home: string;
@@ -76,24 +98,18 @@ export function sandboxPolicy(
   config: { allowedDomains: readonly string[] },
   at: SandboxPlace,
 ): SandboxPolicy {
-  const label = at.worktree.split(/[\\/]/).pop()!;
   const cacheDir = join(at.repoRoot, 'cache');
+  const dotGit = join(at.worktree, '.git');
   return {
-    allowWrite: [
-      at.worktree,
-      // git in a linked worktree writes its index and HEAD here, and new objects to the store.
-      // Refs stay read-only: openCODE commits the work itself, and other branches stay untouched.
-      join(at.gitDir, 'worktrees', label),
-      join(at.gitDir, 'objects'),
-      cacheDir,
-      at.tmpDir,
-    ],
+    allowWrite: [at.worktree, cacheDir, at.tmpDir],
+    denyWrite: [dotGit],
     denyRead: [...SECRET_HOME_PATHS.map((p) => join(at.home, p)), at.opencodeHome],
     allowRead: [at.repoRoot],
     denyFileTools: [
       ...SECRET_HOME_PATHS.map((p) => join(at.home, p)),
       ...OPENCODE_DATA.map((p) => join(at.opencodeHome, p)),
     ],
+    denyFileToolWrites: [dotGit],
     allowedDomains: [...new Set(config.allowedDomains)],
     cacheDir,
     tmpDir: at.tmpDir,
@@ -126,9 +142,9 @@ export function sandboxEnv(p: SandboxPolicy): Record<string, string> {
 
 /**
  * `claude --settings` for an approved run. The sandbox covers Bash and everything it starts;
- * the file tools (Read, Edit, Write) don't go through it, so openCODE's data and the credentials are
- * denied to them as permission rules (`//` marks an absolute path there); `--restricted` already
- * keeps them in the worktree.
+ * the file tools (Read, Edit, Write) don't go through it, so the credentials and openCODE's data are
+ * denied to them as permission rules, and the worktree's `.git` can't be changed with them either.
+ * `--restricted` already keeps them in the worktree.
  */
 export function claudeSandboxSettings(p: SandboxPolicy): Record<string, unknown> {
   return {
@@ -138,19 +154,36 @@ export function claudeSandboxSettings(p: SandboxPolicy): Record<string, unknown>
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
-      filesystem: { allowWrite: p.allowWrite, denyRead: p.denyRead, allowRead: p.allowRead },
+      filesystem: {
+        allowWrite: p.allowWrite,
+        denyWrite: p.denyWrite,
+        denyRead: p.denyRead,
+        allowRead: p.allowRead,
+      },
       network: { allowedDomains: p.allowedDomains },
     },
     permissions: {
-      deny: p.denyFileTools.flatMap((d) => [`Read(/${d}/**)`, `Read(/${d})`]),
+      deny: [
+        ...p.denyFileTools.flatMap((d) => fileRules(['Read', 'Edit', 'Write'], d)),
+        ...p.denyFileToolWrites.flatMap((d) => fileRules(['Edit', 'Write'], d)),
+      ],
     },
   };
 }
+
+/** Permission rules for a path and everything under it (`//` marks an absolute path). */
+const fileRules = (tools: string[], path: string) =>
+  tools.flatMap((t) => [`${t}(/${path})`, `${t}(/${path}/**)`]);
 
 /** Settings for `@anthropic-ai/sandbox-runtime`, which runs openCODE's own commands (top-level keys). */
 export function srtSettings(p: SandboxPolicy): Record<string, unknown> {
   return {
     network: { allowedDomains: p.allowedDomains, deniedDomains: [] },
-    filesystem: { denyRead: p.denyRead, allowRead: p.allowRead, allowWrite: p.allowWrite, denyWrite: [] },
+    filesystem: {
+      denyRead: p.denyRead,
+      allowRead: p.allowRead,
+      allowWrite: p.allowWrite,
+      denyWrite: p.denyWrite,
+    },
   };
 }

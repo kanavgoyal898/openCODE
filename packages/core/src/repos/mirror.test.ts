@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { RepoMirror } from './mirror.js';
+import { RepoMirror, WorktreeTamperedError } from './mirror.js';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
@@ -50,6 +50,44 @@ describe('RepoMirror', () => {
     await mirror.worktree('analysis', 'main');
     expect(readFileSync(join(wt, 'README.md'), 'utf8')).toBe('v1\n');
     expect(existsSync(join(wt, 'junk.txt'))).toBe(false);
+  });
+
+  it('refuses git in a worktree whose .git was redirected, and recreates it for the next run', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-1', 'main');
+    const original = readFileSync(join(wt, '.git'), 'utf8');
+    // What a run's code could try: point .git at a repository whose config runs a command.
+    const evil = join(wt, 'evil');
+    execFileSync('git', ['init', '-q', evil]);
+    writeFileSync(join(wt, '.git'), `gitdir: ${join(evil, '.git')}\n`);
+    await expect(mirror.git(['status'], wt)).rejects.toBeInstanceOf(WorktreeTamperedError);
+    await expect(mirror.commitAll(wt, 'x')).rejects.toThrow(/points outside this mirror/);
+    // A .git that is a folder, or missing, is refused too.
+    rmSync(join(wt, '.git'));
+    mkdirSync(join(wt, '.git'));
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/not a file/);
+    rmSync(join(wt, '.git'), { recursive: true });
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/missing/);
+    // Another worktree's admin folder is refused: its pointer leads elsewhere.
+    const other = await mirror.worktree('analysis', 'main');
+    writeFileSync(join(wt, '.git'), readFileSync(join(other, '.git'), 'utf8'));
+    await expect(mirror.git(['status'], wt)).rejects.toThrow(/another worktree/);
+    // The next run starts from a fresh worktree instead of reusing the tampered one.
+    await mirror.worktree('impl-issue-1', 'main');
+    expect(readFileSync(join(wt, '.git'), 'utf8')).toBe(original);
+    expect(existsSync(evil)).toBe(false);
+    await expect(mirror.git(['status', '--short'], wt)).resolves.toBe('');
+  });
+
+  it('never runs a hook or an fsmonitor command in a worktree', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('analysis', 'main');
+    const marker = join(wt, '..', 'fsmonitor-ran');
+    git(mirror.gitDir, 'config', 'core.fsmonitor', `touch ${marker}; false`);
+    writeFileSync(join(wt, 'new.txt'), 'x');
+    await mirror.git(['status', '--short'], wt);
+    await mirror.commitAll(wt, 'add');
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('fetches new commits and reports changes between them', async () => {

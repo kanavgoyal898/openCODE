@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { buildClaudeArgs } from '../claude/runner.js';
-import { ConfigSchema, DEFAULT_ALLOWED_DOMAINS } from '../config.js';
 import { sandboxAvailability } from './detect.js';
 import { claudeSandboxSettings, sandboxEnv, sandboxPolicy, srtSettings } from './policy.js';
 
@@ -8,7 +7,6 @@ import { claudeSandboxSettings, sandboxEnv, sandboxPolicy, srtSettings } from '.
 const where = {
   worktree: '/home/u/.opencode/repos/o/r/wt/impl-issue-1',
   repoRoot: '/home/u/.opencode/repos/o/r',
-  gitDir: '/home/u/.opencode/repos/o/r/mirror.git',
   tmpDir: '/tmp/oc-run',
   home: '/home/u',
   opencodeHome: '/home/u/.opencode',
@@ -19,12 +17,13 @@ describe('sandbox policy', () => {
     const p = sandboxPolicy({ allowedDomains: ['registry.npmjs.org', 'registry.npmjs.org'] }, where);
     expect(p.allowWrite).toEqual([
       '/home/u/.opencode/repos/o/r/wt/impl-issue-1',
-      '/home/u/.opencode/repos/o/r/mirror.git/worktrees/impl-issue-1', // git index and HEAD
-      '/home/u/.opencode/repos/o/r/mirror.git/objects',
       '/home/u/.opencode/repos/o/r/cache',
       '/tmp/oc-run',
     ]);
-    expect(p.allowWrite).not.toContain('/home/u/.opencode/repos/o/r/mirror.git'); // refs stay read-only
+    // No git metadata: openCODE runs git there afterwards, outside the sandbox.
+    expect(p.denyWrite).toEqual(['/home/u/.opencode/repos/o/r/wt/impl-issue-1/.git']);
+    expect(p.denyFileToolWrites).toEqual(['/home/u/.opencode/repos/o/r/wt/impl-issue-1/.git']);
+    expect(p.allowWrite.some((w) => w.includes('mirror.git'))).toBe(false);
     expect(p.denyRead).toEqual(
       expect.arrayContaining([
         '/home/u/.ssh',
@@ -111,20 +110,5 @@ describe('sandbox availability', () => {
     expect(linux.ok === false && linux.fix).toContain('apt-get install bubblewrap socat');
     const win = sandboxAvailability('win32', () => true);
     expect(win.ok === false && win.fix).toContain('sandbox.enabled off');
-  });
-});
-
-describe('sandbox config', () => {
-  it('is on by default with the package registries, and accepts on and off', () => {
-    const c = ConfigSchema.parse({});
-    expect(c.sandbox).toEqual({ enabled: true, allowedDomains: [...DEFAULT_ALLOWED_DOMAINS] });
-    expect(ConfigSchema.parse({ sandbox: { enabled: 'off' } }).sandbox.enabled).toBe(false);
-    expect(ConfigSchema.parse({ sandbox: { enabled: 'on' } }).sandbox.enabled).toBe(true);
-    expect(ConfigSchema.safeParse({ sandbox: { allowedDomains: ['https://x.org/path'] } }).success).toBe(
-      false,
-    );
-    expect(
-      ConfigSchema.parse({ sandbox: { allowedDomains: ['*.example.org'] } }).sandbox.allowedDomains,
-    ).toEqual(['*.example.org']);
   });
 });

@@ -45,22 +45,6 @@ export type Filters = z.infer<typeof FiltersSchema>;
 export const AUTO_ANALYSIS = ['off', 'triage', 'plan'] as const;
 export type AutoAnalysis = (typeof AUTO_ANALYSIS)[number];
 
-/** Package registries: what a sandboxed run may download dependencies from. */
-export const DEFAULT_ALLOWED_DOMAINS = [
-  'registry.npmjs.org',
-  'registry.yarnpkg.com',
-  'pypi.org',
-  'files.pythonhosted.org',
-  'crates.io',
-  'static.crates.io',
-  'index.crates.io',
-  'proxy.golang.org',
-  'sum.golang.org',
-  'rubygems.org',
-  'repo.maven.apache.org',
-  'repo1.maven.org',
-] as const;
-
 export const ConfigSchema = z.object({
   version: z.literal(1).default(1),
   pollIntervalSec: z.number().int().min(60).default(300),
@@ -113,26 +97,6 @@ export const ConfigSchema = z.object({
     })
     .prefault({}),
   defaultFilters: FiltersSchema.prefault({}),
-  /** The OS sandbox for approved runs: reproductions, implementations and their checks (ADR 0014). */
-  sandbox: z
-    .object({
-      /**
-       * On by default. A run on a machine that can't sandbox is refused with the fix; turning
-       * this off (`opencode config set sandbox.enabled off`) runs the repository's code as you.
-       */
-      enabled: z.preprocess((v) => (v === 'off' ? false : v === 'on' ? true : v), z.boolean()).default(true),
-      /** The only hosts a sandboxed run can reach: package registries, for installing dependencies. */
-      allowedDomains: z
-        .array(
-          z.string().regex(
-            // Dot-separated labels; `*.` only in front of at least two labels (never `*.com`).
-            /^(?:\*\.(?=[^.]+\.[^.]+))?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i,
-            'a host name such as registry.npmjs.org, optionally starting with *. (e.g. *.example.org)',
-          ),
-        )
-        .default([...DEFAULT_ALLOWED_DOMAINS]),
-    })
-    .prefault({}),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
