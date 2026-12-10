@@ -513,7 +513,7 @@ If the draft changed after you reviewed it, nothing is posted. If a post's outco
 
 A plan's root cause is Claude's reading of the code, not a fact. To test it, once the issue has a plan, press **b** (or run `opencode reproduce <item>`). After you confirm:
 
-1. **Setup.** If the repo has a setup command (`--setup-cmd`, or the profile's install command, such as `npm ci`), openCODE runs it first in the sandbox, so the test can run. If it fails, the reproduction stops there and nothing is spent on Claude; the message shows the end of its output.
+1. **Setup.** If the repo has a setup command (`--setup-cmd`, or the profile's install command, such as `npm ci`), openCODE runs it first in the sandbox, so the test can run. If a command you set fails, the reproduction stops there and nothing is spent on Claude; the message shows the end of its output. If the profile's install command fails (Claude read it from the README, and it may need `sudo` or a global install), the run goes on without it and the result says so.
 2. Claude gets **the plan you approved** (never the raw issue text) and writes the smallest failing test it can, in the repo's own test framework, in a throwaway copy of the code. It does not fix anything.
 3. openCODE **runs Claude's command again itself** and records the real result:
    - **reproduced**: the command really fails, with the failure Claude described;
@@ -527,7 +527,7 @@ Reproduction runs the repo's own code on your machine, which is why it asks firs
 
 ### Implement a fix and open a pull request
 
-1. **Implement:** **i** (or `opencode implement <item>`). The confirmation lists what will run. Claude works from **the plan as you approved it**, in a separate git worktree on the branch `opencode/issue-<n>` (or `opencode/pr-<n>`), with no access to your GitHub credentials. The setup command runs first, in the sandbox (a failure stops before any Claude spend; files it changes that git tracks, such as a rewritten lockfile, are put back). The result is committed locally. Nothing is pushed.
+1. **Implement:** **i** (or `opencode implement <item>`). The confirmation lists what will run. Claude works from **the plan as you approved it**, in a separate git worktree on the branch `opencode/issue-<n>` (or `opencode/pr-<n>`), with no access to your GitHub credentials. The setup command runs first, in the sandbox, with the same rules as for a reproduction. What it installs is never part of the change: tracked files it rewrites (a lockfile) are put back, and files it creates (`vendor/`, `.venv/`) are left out of the commit. It runs again before the checks when Claude changed a dependency file, and on every **T**. The result is committed locally. Nothing is pushed.
 2. **openCODE checks the work itself.** It runs the repo's lint and test commands in that worktree and shows the real result. If a check fails, Claude gets the output and fixes the cause, up to `implement.fixRounds` times (default 2). It never weakens or skips tests to pass.
 3. **A second Claude reviews the change**, read-only, like a strict maintainer: bugs, missing tests, the plan not followed. Must-fix findings get one fix round of their own.
 4. **Look at it:** **v** (or `opencode changes <item> --diff`) shows the diff. The worktree's path is in the detail pane if you want to open it in your editor or change something yourself. After your own changes, **T** runs the checks again and **w** reviews again.

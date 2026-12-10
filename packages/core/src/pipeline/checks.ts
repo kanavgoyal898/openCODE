@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { ProfileCommands, RepoSettings } from '../db/schema.js';
 import { checksHash } from '../rpc/checks.js';
+import { showDeceptiveChars } from '../rpc/drafts.js';
 import { ConflictError } from '../store/errors.js';
 
 /**
@@ -95,26 +96,97 @@ export function assertChecksConfirmed(
 /** A setup step that didn't succeed: the run stops there, before any Claude spend. */
 export function setupFailure(r: CheckResult): string {
   const how = r.timedOut ? 'timed out' : r.exitCode === null ? "didn't finish" : `exited ${r.exitCode}`;
-  const last = r.outputTail.trimEnd().split('\n').slice(-15).join('\n');
-  return `The setup step \`${r.command}\` ${how}, so the run stopped before Claude started (nothing was spent).${last ? `\nLast output:\n${last}` : ''}\nFix the command with \`opencode repo set <repo> --setup-cmd "<command>"\` (or "" to skip setup).`;
+  // The repository's own output: escapes and control characters are made visible, never sent
+  // to the user's terminal as they are.
+  const out = r.outputTail.replace(/\r\n?/g, '\n').trimEnd();
+  const last = showDeceptiveChars(out.split('\n').slice(-15).join('\n'));
+  return `The setup step \`${showDeceptiveChars(r.command)}\` ${how}, so the run stopped before Claude started (nothing was spent).${last ? `\nLast output:\n${last}` : ''}\nFix the command with \`opencode repo set <repo> --setup-cmd "<command>"\` (or "" to skip setup).`;
+}
+
+/** Files a dependency install reads: a change to one means setup must run again. */
+const DEPENDENCY_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lockb',
+  'requirements.txt',
+  'pyproject.toml',
+  'poetry.lock',
+  'uv.lock',
+  'Pipfile',
+  'Pipfile.lock',
+  'setup.py',
+  'setup.cfg',
+  'Cargo.toml',
+  'Cargo.lock',
+  'go.mod',
+  'go.sum',
+  'Gemfile',
+  'Gemfile.lock',
+  'composer.json',
+  'composer.lock',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'settings.gradle',
+  'settings.gradle.kts',
+]);
+
+/** Whether the worktree's dependency files differ from `base` (committed or not). */
+export async function dependenciesChanged(
+  mirror: { git(args: readonly string[], cwd?: string): Promise<string> },
+  worktree: string,
+  base: string,
+): Promise<boolean> {
+  const changed = [
+    ...(await mirror.git(['diff', '--name-only', base], worktree)).split('\n'),
+    ...(await mirror.git(['ls-files', '--others', '--exclude-standard'], worktree)).split('\n'),
+  ];
+  return changed.some(
+    (p) => DEPENDENCY_FILES.has(p.split('/').pop() ?? '') || /requirements[^/]*\.txt$/.test(p),
+  );
+}
+
+/** What `runSetup` needs from the mirror. */
+export interface SetupMirror {
+  git(args: readonly string[], cwd?: string): Promise<string>;
+  /** Keep these untracked paths out of everything openCODE commits in the worktree. */
+  excludeFromCommits(worktree: string, paths: readonly string[]): void;
 }
 
 /**
- * Run the setup step in a fresh worktree, then put its tracked files back as they were (an
- * install may rewrite a lockfile; that is not part of the change). Throws the run's error type
- * via `fail` when it doesn't succeed.
+ * Run the setup step in the worktree. What the install changes is never part of the change:
+ * tracked files it rewrote (a lockfile) are put back, and files it created that git doesn't
+ * ignore (a `vendor/` or `.venv/`) are kept out of openCODE's commits.
+ *
+ * A failure stops the run (throws via `fail`) only for a command the user chose (a repo
+ * setting). The profile's install command is Claude's reading of the README, and may not work
+ * in a worktree or the sandbox at all (a global or `sudo` install): its failure is returned, and
+ * the run goes on without it.
  */
 export async function runSetup(
-  mirror: { git(args: readonly string[], cwd?: string): Promise<string> },
+  mirror: SetupMirror,
   worktree: string,
   setup: CheckCommand,
   opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv },
-  fail: (message: string) => Error = (m) => new SetupError(m),
-): Promise<CheckResult[]> {
+  /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
+  fail?: (message: string) => Error,
+): Promise<CheckResult> {
+  const untracked = async () =>
+    (await mirror.git(['ls-files', '--others', '--exclude-standard', '--directory'], worktree))
+      .split('\n')
+      .filter(Boolean);
+  const before = new Set(await untracked());
   const [r] = await runChecks(worktree, [setup], opts);
-  if (!r || !checkPassed(r)) throw fail(setupFailure(r!));
   await mirror.git(['checkout', '--quiet', '--', '.'], worktree);
-  return [r];
+  mirror.excludeFromCommits(
+    worktree,
+    (await untracked()).filter((p) => !before.has(p)),
+  );
+  if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
+  return r!;
 }
 
 /** The setup step failed; the message says how and what to do. */

@@ -45,6 +45,7 @@ import {
   checkPassed,
   CheckResultSchema,
   resolveCheckCommands,
+  dependenciesChanged,
   resolveSetupCommand,
   runChecks,
   runSetup,
@@ -71,6 +72,11 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   worktree: z.string(),
   /** The checks openCODE ran itself after the (last) commit (older records have none). */
   checks: z.array(CheckResultSchema).default([]),
+  /**
+   * The latest setup step (installing dependencies): before Claude started, and again whenever
+   * the dependency files changed or the checks were re-run. Null when there is none.
+   */
+  setup: CheckResultSchema.nullable().default(null),
   /** Fix rounds after failing checks: what each cost and how the checks ended up. */
   fixRounds: z
     .array(
@@ -181,9 +187,9 @@ export function implementationChecks(
   const item = getItem(deps.db, itemId);
   const repo = getRepo(deps.db, item.repoId);
   const profileCommands = getProfile(deps.db, repo.id)?.commands;
-  // A reproduction runs only the setup step itself (the test is Claude's, found during the run);
-  // an implementation runs setup first; re-checks run in a worktree that already has it.
-  const setup = purpose === 'check' ? null : resolveSetupCommand(repo.settings, profileCommands);
+  // Setup comes first everywhere: a reproduction runs only it (the test is Claude's, found during
+  // the run); an implementation runs it before Claude; a re-check installs again before checking.
+  const setup = resolveSetupCommand(repo.settings, profileCommands);
   if (purpose === 'reproduce') return setup ? [setup] : [];
   const repro =
     purpose === 'implement'
@@ -301,11 +307,11 @@ export async function implementItem(
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const { exec, policy } = sandbox;
     // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
-    // failed setup stops here, before any Claude spend.
+    // failed setup the user chose stops here, before any Claude spend.
     const setupCommand = commands.find((c) => c.kind === 'setup');
-    const setupResults = setupCommand
+    let setup = setupCommand
       ? await runSetup(mirror, worktree, setupCommand, { exec, env }, (m) => new ImplementError(m))
-      : [];
+      : null;
     const checkCommands = commands.filter((c) => c.kind !== 'setup');
     let result: ClaudeRunResult<ImplementOutput>;
     try {
@@ -366,10 +372,14 @@ export async function implementItem(
     };
     let commitSha = await headSha();
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
-    const check = async () =>
-      commitSha
-        ? [...setupResults, ...(await runChecks(worktree, checkCommands, { exec, env }))]
-        : setupResults;
+    const check = async () => {
+      if (!commitSha) return [];
+      // Claude changed what the install reads (a new dependency): install again first.
+      if (setupCommand && (await dependenciesChanged(mirror, worktree, baseSha))) {
+        setup = await runSetup(mirror, worktree, setupCommand, { exec, env });
+      }
+      return runChecks(worktree, checkCommands, { exec, env });
+    };
     let checks = await check();
 
     let review: ImplementRecord['review'] = null;
@@ -577,6 +587,7 @@ export async function implementItem(
       commitSha,
       worktree,
       checks,
+      setup,
       fixRounds,
       fixStopped,
       review,
@@ -708,7 +719,7 @@ export async function recheckImplementation(
   const repo = getRepo(deps.db, item.repoId);
   const commands = implementationChecks(deps, itemId, 'check');
   assertConfirmed(repo, commands, opts.checksHash);
-  if (!commands.length) {
+  if (!commands.some((c) => c.kind !== 'setup')) {
     throw new ImplementError(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
@@ -720,11 +731,17 @@ export async function recheckImplementation(
   });
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   try {
-    const fresh = await runChecks(cur.record.worktree, commands, {
-      exec: sandbox.exec,
-      env: { ...implementRunEnv(process.env, ghConfig), ...sandbox.env },
-    }); // The setup step ran when the worktree was made; its result stays at the top.
-    const checks = [...(cur.record.checks ?? []).filter((c) => c.kind === 'setup'), ...fresh];
+    const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
+    // Install again first: the user (or Claude) may have changed the dependencies since.
+    const setupCommand = commands.find((c) => c.kind === 'setup');
+    const setup = setupCommand
+      ? await runSetup(deps.mirrorFor(repo), cur.record.worktree, setupCommand, { exec: sandbox.exec, env })
+      : cur.record.setup;
+    const checks = await runChecks(
+      cur.record.worktree,
+      commands.filter((c) => c.kind !== 'setup'),
+      { exec: sandbox.exec, env },
+    );
 
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
@@ -745,7 +762,15 @@ export async function recheckImplementation(
         await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
       ),
     };
-    const record: ImplementRecord = { ...cur.record, checks, fixStopped, reviewNote, review, reproduction };
+    const record: ImplementRecord = {
+      ...cur.record,
+      checks,
+      setup,
+      fixStopped,
+      reviewNote,
+      review,
+      reproduction,
+    };
     const analysis = replaceAnalysisOutput(
       deps.db,
       cur.analysis.id,
@@ -759,7 +784,8 @@ export async function recheckImplementation(
       itemId: item.id,
       detail: { analysisId: analysis.id, checks: summarizeChecks(checks) },
     });
-    return { analysis, checks: fresh }; // what ran now; the record keeps setup's result too
+    // What ran now, setup first.
+    return { analysis, checks: [...(setupCommand && setup ? [setup] : []), ...checks] };
   } finally {
     rmSync(ghConfig, { recursive: true, force: true });
     sandbox.cleanup();

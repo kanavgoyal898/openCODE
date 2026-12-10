@@ -1,9 +1,11 @@
+import { hasDeceptiveChars } from '../rpc/drafts.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   resolveSetupCommand,
+  runSetup,
   hostExecutor,
   OUTPUT_TAIL,
   resolveCheckCommands,
@@ -162,5 +164,56 @@ describe('runChecks', () => {
       { kind: 'lint', exitCode: 1, outputTail: 'bad style', timedOut: false },
       { kind: 'test', exitCode: 0 },
     ]);
+  });
+});
+
+describe('runSetup', () => {
+  const fakeMirror = () => {
+    const excluded: string[] = [];
+    let untracked = ['notes.txt'];
+    return {
+      excluded,
+      setUntracked: (u: string[]) => (untracked = u),
+      git: vi.fn(async (args: readonly string[]) => (args[0] === 'ls-files' ? untracked.join('\n') : '')),
+      excludeFromCommits: (_w: string, paths: readonly string[]) => excluded.push(...paths),
+    };
+  };
+  const setup = (source: 'repo setting' | 'profile') => ({
+    kind: 'setup' as const,
+    command: 'npm i',
+    source,
+  });
+
+  it('keeps what the install created out of commits, and puts tracked files back', async () => {
+    const m = fakeMirror();
+    const exec = vi.fn(async () => {
+      m.setUntracked(['notes.txt', 'vendor/', 'package-lock.json']);
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const r = await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, (msg) => new Error(msg));
+    expect(r.exitCode).toBe(0);
+    expect(m.excluded).toEqual(['vendor/', 'package-lock.json']); // not what was there before
+    expect(m.git).toHaveBeenCalledWith(['checkout', '--quiet', '--', '.'], dir);
+  });
+
+  it("stops the run only for the user's own command, with its output made safe to print", async () => {
+    const exec = vi.fn(async () => ({
+      exitCode: 1,
+      timedOut: false,
+      output: 'boom\u001b]52;c;x\u0007\rfake',
+    }));
+    const fail = (msg: string) => new Error(msg);
+    const err = await runSetup(fakeMirror(), dir, setup('repo setting'), { exec, env: {} }, fail).catch(
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/`npm i` exited 1/);
+    expect(hasDeceptiveChars(err!.message)).toBe(false);
+    expect(err?.message).not.toContain('\r');
+    expect(err?.message).toContain('\\u{1b}'); // shown, not sent to the terminal
+    // The profile's command: its failure is returned, not thrown.
+    const r = await runSetup(fakeMirror(), dir, setup('profile'), { exec, env: {} }, fail);
+    expect(r.exitCode).toBe(1);
+    // A later install (no `fail`) never throws.
+    expect((await runSetup(fakeMirror(), dir, setup('repo setting'), { exec, env: {} })).exitCode).toBe(1);
   });
 });

@@ -137,9 +137,9 @@ export async function reproduceItem(
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const exec = sandbox.exec;
     // Setup first, in the same sandbox; a failure stops before any Claude spend.
-    const setupResults = setup
+    const setupResult = setup
       ? await runSetup(mirror, worktree, setup, { exec, env }, (m) => new ReproduceError(m))
-      : [];
+      : null;
     let result;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -225,7 +225,7 @@ export async function reproduceItem(
       run,
       diff,
       memory,
-      ...(setupResults[0] ? { setup: setupResults[0] } : {}),
+      ...(setupResult ? { setup: setupResult } : {}),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -233,7 +233,7 @@ export async function reproduceItem(
       inputHash,
       model,
       output: record,
-      outputMd: renderReproduceMd({ verdict, output, run, setup: setupResults[0] ?? null }),
+      outputMd: renderReproduceMd({ verdict, output, run, setup: setupResult }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,
       inputTokens: result.usage.inputTokens,

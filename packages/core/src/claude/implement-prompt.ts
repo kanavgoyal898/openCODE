@@ -259,6 +259,8 @@ export function renderImplementMd(
     branch: string;
     commitSha: string | null;
     checks: readonly RenderedCheck[];
+    /** The latest setup step (installing dependencies), if any. */
+    setup?: RenderedCheck | null;
     fixRounds?: readonly {
       round: number;
       costUsd: number;
@@ -289,6 +291,11 @@ export function renderImplementMd(
     ...(extra.checks.length
       ? extra.checks.map(checkLine)
       : ['- none: no test or lint command is known for this repo (set one with `opencode repo set`)']),
+    ...(extra.setup
+      ? [
+          `- setup ${checkLine(extra.setup).slice(2)}${extra.setup.exitCode === 0 ? '' : ' (the checks ran without it)'}`,
+        ]
+      : []),
     ...(extra.fixRounds?.length || extra.fixStopped
       ? [
           '',

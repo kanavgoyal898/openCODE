@@ -28,6 +28,7 @@ import { RepoMirror } from '../repos/mirror.js';
 import { clearAnalysisCache, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { spendSince } from '../store/events.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
+import { saveGeneratedProfile } from '../store/profiles.js';
 import { getItem, updateItem, upsertItem, type Item } from '../store/items.js';
 import { createRepo, type Repo } from '../store/repos.js';
 import type { AnalysisDeps } from './analyze.js';
@@ -208,7 +209,7 @@ describe('implementItem', () => {
     }
   });
 
-  it('runs the setup step first, in the worktree, and keeps its result at the top of the checks', async () => {
+  it('runs the setup step first, keeps its result apart from the checks, and again on re-checks', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
     deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
@@ -227,20 +228,66 @@ describe('implementItem', () => {
     const commands = implementationChecks(deps, item.id, 'implement');
     expect(commands.map((c) => c.kind)).toEqual(['setup', 'test']);
     const r = await implementItem(deps, item.id, { checksHash: checksHash(commands) });
-    expect(order).toEqual(['npm ci', 'claude', 'npm test']);
-    expect(r.output.checks?.map((c) => c.kind)).toEqual(['setup', 'test']);
+    expect(order).toEqual(['npm ci', 'claude', 'npm test']); // no dependency changed: no second install
+    expect(r.output.checks?.map((c) => c.kind)).toEqual(['test']);
+    expect(r.output.setup).toMatchObject({ command: 'npm ci', exitCode: 0 });
+    // Never claimed for the pushed commit: setup ran before the change.
+    expect(r.prDraft?.body ?? '').not.toContain('npm ci');
     expect(await implementationDiff(deps, item.id)).not.toContain('rewritten by the install');
     // Re-checks don't run setup again, and keep its result.
     order.length = 0;
     const again = await recheckImplementation(deps, item.id, {
       checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
     });
-    expect(order).toEqual(['npm test']);
-    expect(again.checks.map((c) => c.kind)).toEqual(['test']); // what ran
-    expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual([
-      'setup',
-      'test',
-    ]);
+    expect(order).toEqual(['npm ci', 'npm test']); // installs again first: dependencies may have changed
+    expect(again.checks.map((c) => c.kind)).toEqual(['setup', 'test']); // what ran
+    expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
+  });
+
+  it('installs again before checking when Claude changed a dependency file', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    const order: string[] = [];
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      order.push(command);
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await implementItem(deps, item.id);
+    expect(order).toEqual(['npm ci', 'npm ci', 'npm test']);
+  });
+
+  it('goes on without a failed setup taken from the profile, and records it', async () => {
+    plan();
+    // A profile's install command is Claude's reading of the README: it may not work here.
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    saveGeneratedProfile(
+      h.db,
+      {
+        repoId: repo.id,
+        commitSha: 'a'.repeat(40),
+        profileMd: '# p',
+        commands: { install: 'sudo apt-get install foo', build: null, test: null, lint: null },
+        claudeSessionId: null,
+        model: 'sonnet',
+        costUsd: 0,
+      },
+      { force: true },
+    );
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command) =>
+      command.startsWith('sudo')
+        ? { exitCode: 1, timedOut: false, output: 'sudo: not allowed' }
+        : { exitCode: 0, timedOut: false, output: '' },
+    );
+    const r = await implementItem(deps, item.id);
+    expect(runner).toHaveBeenCalled();
+    expect(r.output.setup).toMatchObject({ exitCode: 1 });
+    expect(r.analysis.outputMd).toContain('the checks ran without it');
   });
 
   it('stops before Claude when the setup step fails, and says why', async () => {

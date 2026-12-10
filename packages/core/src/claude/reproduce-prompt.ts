@@ -189,7 +189,7 @@ export function renderReproduceMd(r: {
   output: ReproduceOutput;
   run: { exitCode: number | null; timedOut: boolean; outputTail: string; signalSeen?: boolean } | null;
   /** The setup step that ran first, if any. */
-  setup?: { command: string } | null;
+  setup?: { command: string; exitCode: number | null; timedOut: boolean } | null;
 }): string {
   const lines = [`# Reproduction: ${VERDICT_TITLE[r.verdict]}`, '', r.output.observed];
   if (r.verdict === 'unconfirmed') lines.push('', `Not confirmed: ${unconfirmedReason(r.output, r.run)}.`);
@@ -203,7 +203,15 @@ export function renderReproduceMd(r: {
           : `exit ${r.run.exitCode}`;
     lines.push('', `Command: ${codeSpan(r.output.command)} (${result})`);
   }
-  if (r.setup) lines.push('', `Setup: ${codeSpan(r.setup.command)} (passed, before Claude started)`);
+  if (r.setup) {
+    const how =
+      r.setup.exitCode === 0
+        ? 'passed'
+        : r.setup.timedOut
+          ? 'timed out; the run went on without it'
+          : `failed with exit ${r.setup.exitCode ?? 'none'}; the run went on without it`;
+    lines.push('', `Setup: ${codeSpan(r.setup.command)} (${how}, before Claude started)`);
+  }
   if (r.output.testFiles.length) {
     lines.push('', '## Files');
     for (const f of r.output.testFiles) lines.push(`- ${codeSpan(f.path)}: ${f.what}`);

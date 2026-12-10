@@ -287,6 +287,13 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
             : 'warn',
     });
     if (d.impl.summary) L.push({ text: line1(d.impl.summary) });
+    // A setup step that didn't work is worth knowing: the checks ran without its dependencies.
+    if (d.impl.setup && d.impl.setup.exitCode !== 0) {
+      L.push({
+        text: `setup failed: ${line1(d.impl.setup.command)} (the checks ran without it)`,
+        tone: 'warn',
+      });
+    }
     for (const c of checks) {
       const verdict =
         c.exitCode === 0

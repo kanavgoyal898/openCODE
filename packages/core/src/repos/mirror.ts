@@ -1,6 +1,14 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { devNull } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from '../util/exec.js';
 
 /**
@@ -109,7 +117,15 @@ export class RepoMirror {
         return Promise.reject(err);
       }
     }
-    const base = cwd ? ['-C', cwd, ...NO_REPO_COMMANDS] : ['--git-dir', this.gitDir];
+    const excludes = cwd ? this.excludesFile(cwd) : null;
+    const base = cwd
+      ? [
+          '-C',
+          cwd,
+          ...NO_REPO_COMMANDS,
+          ...(excludes && existsSync(excludes) ? ['-c', `core.excludesFile=${excludes}`] : []),
+        ]
+      : ['--git-dir', this.gitDir];
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
@@ -195,6 +211,24 @@ export class RepoMirror {
       if (!nested.map(drop).includes(true)) break;
     }
     return gitlinks;
+  }
+
+  /** Per-worktree ignore list, outside the worktree (a sandboxed run can't change it). */
+  private excludesFile(worktree: string): string {
+    return join(this.root, 'excludes', basename(resolve(worktree)));
+  }
+
+  /**
+   * Keep these untracked paths (relative to the worktree, as git lists them) out of everything
+   * openCODE's git sees in it: commits, status and diffs. Used for what a setup step installs.
+   */
+  excludeFromCommits(worktree: string, paths: readonly string[]): void {
+    if (!paths.length) return;
+    const file = this.excludesFile(worktree);
+    mkdirSync(dirname(file), { recursive: true });
+    // Anchored, with gitignore's special characters escaped: each line matches that path only.
+    const lines = paths.map((p) => `/${p.replace(/[\\*?[\]!#]/g, (c) => `\\${c}`)}`);
+    appendFileSync(file, `${lines.join('\n')}\n`);
   }
 
   /** Run `fn` while holding this mirror's lock. */
@@ -299,6 +333,7 @@ export class RepoMirror {
     const path = this.worktreePath(label);
     return this.locked(async () => {
       const sha = await this.resolve(rev);
+      rmSync(this.excludesFile(path), { force: true }); // a fresh start: nothing installed yet
       if (existsSync(join(path, '.git'))) await this.dropNestedRepos(path).catch(() => {});
       // A worktree whose .git was tampered with is thrown away and created again, never reused.
       if (existsSync(path) && !this.worktreeIntact(path)) {
@@ -403,6 +438,7 @@ export class RepoMirror {
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
     await this.locked(async () => {
+      rmSync(this.excludesFile(path), { force: true });
       if (!existsSync(path)) return;
       // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
       if (!this.worktreeIntact(path)) {

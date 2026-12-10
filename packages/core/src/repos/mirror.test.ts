@@ -139,6 +139,22 @@ describe('RepoMirror', () => {
     expect(tree.split('\n').filter((l) => l.startsWith('160000'))).toHaveLength(1);
   });
 
+  it('keeps excluded paths out of commits and status, until the worktree starts over', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-8', 'main');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'lib.js'), 'x');
+    writeFileSync(join(wt, 'odd[1].txt'), 'x');
+    mirror.excludeFromCommits(wt, ['vendor/', 'odd[1].txt']);
+    expect(await mirror.git(['status', '--porcelain'], wt)).toBe(''); // what openCODE's own git sees
+    writeFileSync(join(wt, 'real.txt'), 'x');
+    await mirror.commitAll(wt, 'work');
+    expect(git(wt, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor');
+    await mirror.worktree('impl-issue-8', 'main');
+    writeFileSync(join(wt, 'odd[1].txt'), 'x');
+    expect(await mirror.git(['status', '--porcelain'], wt)).toContain('odd[1].txt');
+  });
+
   it('removes a tampered worktree that git itself would refuse to remove', async () => {
     await mirror.sync();
     const wt = await mirror.worktree('impl-issue-5', 'main');
