@@ -62,6 +62,17 @@ export const SECRET_HOME_PATHS = [
   '.docker',
   '.kube',
   '.npmrc',
+  '.yarnrc.yml', // npmAuthToken
+  '.local/share/gem/credentials',
+  '.m2/settings.xml',
+  '.m2/settings-security.xml',
+  '.gradle/gradle.properties',
+  '.config/pip/pip.conf',
+  '.pip/pip.conf',
+  '.bundle/config',
+  '.composer/auth.json',
+  '.config/composer/auth.json',
+  '.nuget/NuGet/NuGet.Config',
   '.pypirc',
   '.cargo/credentials',
   '.cargo/credentials.toml',
@@ -100,6 +111,8 @@ export interface SandboxPlace {
 /** Credentials where the environment moved them: the same tools, configured elsewhere. */
 function secretEnvPaths(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [];
+  const data = env.XDG_DATA_HOME?.trim();
+  if (data) out.push(join(data, 'gem', 'credentials'));
   const xdg = env.XDG_CONFIG_HOME?.trim();
   if (xdg)
     out.push(
@@ -162,6 +175,7 @@ export function sandboxEnv(p: SandboxPolicy): Record<string, string> {
     npm_config_cache: c('npm'),
     YARN_CACHE_FOLDER: c('yarn'),
     PNPM_STORE_DIR: c('pnpm'),
+    npm_config_store_dir: c('pnpm'), // what pnpm reads, as its store-dir setting
     PIP_CACHE_DIR: c('pip'),
     UV_CACHE_DIR: c('uv'),
     GOMODCACHE: c('go/mod'),

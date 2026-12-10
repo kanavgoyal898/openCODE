@@ -24,6 +24,7 @@ describe('sandboxPolicy secrets moved by the environment', () => {
         opencodeHome: '/h/.opencode',
         env: {
           XDG_CONFIG_HOME: '/h/.xdg',
+          XDG_DATA_HOME: '/h/.xdgdata',
           GH_CONFIG_DIR: '/h/ghc',
           DOCKER_CONFIG: '/h/dk',
           KUBECONFIG: '/h/k1:/h/k2',
@@ -39,6 +40,9 @@ describe('sandboxPolicy secrets moved by the environment', () => {
       '/h/k1',
       '/h/k2',
       '/h/.config/git/credentials',
+      '/h/.yarnrc.yml',
+      '/h/.m2/settings.xml',
+      '/h/.xdgdata/gem/credentials',
     ]) {
       expect(p.denyRead).toContain(d);
       expect(p.denyFileTools).toContain(d);
@@ -85,6 +89,7 @@ describe('sandbox policy', () => {
       PIP_CACHE_DIR: '/home/u/.opencode/repos/o/r/cache/pip',
       GOMODCACHE: '/home/u/.opencode/repos/o/r/cache/go/mod',
       CARGO_HOME: '/home/u/.opencode/repos/o/r/cache/cargo',
+      npm_config_store_dir: '/home/u/.opencode/repos/o/r/cache/pnpm',
     });
     expect(
       Object.values(env).every((v) => v.includes('/home/u/.opencode/repos/o/r/cache') || v === '/tmp/oc-run'),

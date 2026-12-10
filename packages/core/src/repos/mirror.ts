@@ -51,8 +51,22 @@ const IMPLEMENT_REFSPEC = '^refs/heads/opencode/*';
 
 /** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
 const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
-/** In a worktree, git never runs a command the repository chose: no hooks, no fsmonitor. */
-const NO_REPO_COMMANDS = ['-c', `core.hooksPath=${devNull}`, '-c', 'core.fsmonitor=false'];
+/**
+ * In a worktree, git never runs a command the repository chose: no hooks, no fsmonitor, and it
+ * never looks inside a submodule (a nested repository a run created has its own config).
+ */
+const NO_REPO_COMMANDS = [
+  '-c',
+  `core.hooksPath=${devNull}`,
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'diff.ignoreSubmodules=all',
+  '-c',
+  'submodule.recurse=false',
+  '-c',
+  'status.submoduleSummary=false',
+];
 
 /** A worktree's `.git` no longer points into its mirror: openCODE won't run git there. */
 export class WorktreeTamperedError extends Error {
@@ -259,7 +273,8 @@ export class RepoMirror {
       }
       if (existsSync(join(path, '.git'))) {
         await this.git(['checkout', '--quiet', '--detach', '--force', sha], path);
-        await this.git(['clean', '-fdxq'], path);
+        // -ff: nested repositories too.
+        await this.git(['clean', '-ffdxq'], path);
       } else {
         mkdirSync(join(this.root, 'wt'), { recursive: true });
         await this.git(['worktree', 'prune']);
@@ -286,7 +301,12 @@ export class RepoMirror {
    */
   async commitAll(path: string, message: string): Promise<string | null> {
     return this.locked(async () => {
-      await this.git(['add', '--all'], path);
+      // A nested repository is never committed (it would become a submodule, whose own config
+      // later git calls could run): git lists one as `dir/`, without looking inside.
+      const nested = (await this.git(['ls-files', '--others', '--exclude-standard', '-z'], path))
+        .split('\0')
+        .filter((p) => p.endsWith('/'));
+      await this.git(['add', '--all', '--', '.', ...nested.map((p) => `:(exclude,literal)${p}`)], path);
       const staged = await this.git(['diff', '--cached', '--name-only'], path);
       if (!staged.trim()) return null;
       const name = await this.git(['config', 'user.name'], path).catch(() => '');

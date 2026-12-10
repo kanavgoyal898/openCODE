@@ -97,6 +97,24 @@ describe('RepoMirror', () => {
     await expect(mirror.git(['status'], spelled)).rejects.toBeInstanceOf(WorktreeTamperedError);
   });
 
+  it('never commits a nested repository a run created, and a reset removes it', async () => {
+    await mirror.sync();
+    const wt = await mirror.worktree('impl-issue-4', 'main');
+    const nested = join(wt, 'deep', 'sub');
+    mkdirSync(nested, { recursive: true });
+    execFileSync('git', ['init', '-q', nested]);
+    writeFileSync(join(nested, 'f'), 'x');
+    writeFileSync(join(wt, 'real.txt'), 'kept');
+    const sha = await mirror.commitAll(wt, 'work');
+    expect(sha).not.toBeNull();
+    const tree = git(wt, 'ls-tree', '-r', 'HEAD');
+    expect(tree).toContain('real.txt');
+    expect(tree).not.toContain('160000'); // no gitlink
+    expect(tree).not.toContain('deep/sub');
+    await mirror.worktree('impl-issue-4', 'main');
+    expect(existsSync(join(wt, 'deep'))).toBe(false);
+  });
+
   it('never runs a hook or an fsmonitor command in a worktree', async () => {
     await mirror.sync();
     const wt = await mirror.worktree('analysis', 'main');
