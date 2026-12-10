@@ -8,6 +8,7 @@ import {
   realpathSync,
   rmSync,
 } from 'node:fs';
+import { assertSandboxReady, prepareSandbox, type RunSandbox } from '../sandbox/run.js';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { z } from 'zod';
@@ -266,6 +267,8 @@ export async function implementItem(
   const repro = usableReproduction(deps, item);
   const commands = implementationChecks(deps, itemId, 'implement');
   assertConfirmed(repo, commands, opts.checksHash);
+  // Before any spend: a machine that can't sandbox is refused, with the fix (ADR 0014).
+  const sandboxed = await assertSandboxReady(deps);
 
   const defaultBranch = await mirror.freshen();
   const baseSha =
@@ -289,9 +292,14 @@ export async function implementItem(
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   let touched = false;
   let ok = false;
+  let sandbox: RunSandbox | undefined;
   try {
     touched = true; // from here on, any earlier implementation is gone
     const worktree = await mirror.branchWorktree(label, baseSha, branch);
+    sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
+    // Claude, the checks and the fix rounds share one credential-free, sandboxed environment.
+    const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
+    const { exec, policy } = sandbox;
     let result: ClaudeRunResult<ImplementOutput>;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -313,7 +321,8 @@ export async function implementItem(
         appendSystemPrompt: IMPLEMENT_SYSTEM_PROMPT,
         maxBudgetUsd: reservation.nextRunCapUsd,
         mode: 'implement',
-        env: implementRunEnv(process.env, ghConfig),
+        sandbox: policy,
+        env,
         timeoutMs: 45 * 60 * 1000,
       });
     } catch (err) {
@@ -341,7 +350,6 @@ export async function implementItem(
     let { sessionId } = result;
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
-    const env = implementRunEnv(process.env, ghConfig);
     const commitMessage = (o: ImplementOutput) => `${o.prTitle}\n\n${o.summary}\n\nRefs ${ref}`;
     await mirror.commitAll(worktree, commitMessage(out));
     // Claude may have committed itself despite instructions: compare HEAD with the base instead.
@@ -351,7 +359,7 @@ export async function implementItem(
     };
     let commitSha = await headSha();
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
-    const check = async () => (commitSha ? runChecks(worktree, commands, { exec: deps.exec, env }) : []);
+    const check = async () => (commitSha ? runChecks(worktree, commands, { exec, env }) : []);
     let checks = await check();
 
     let review: ImplementRecord['review'] = null;
@@ -403,6 +411,7 @@ export async function implementItem(
           appendSystemPrompt: IMPLEMENT_SYSTEM_PROMPT,
           maxBudgetUsd: roundBudget.nextRunCapUsd,
           mode: 'implement',
+          sandbox: policy,
           env,
           timeoutMs: 45 * 60 * 1000,
         });
@@ -607,6 +616,7 @@ export async function implementItem(
   } finally {
     reservation.release();
     rmSync(ghConfig, { recursive: true, force: true });
+    sandbox?.cleanup();
     if (!ok) {
       // A failed run leaves no half-done worktree behind (an earlier implementation it replaced
       // is gone too), and the item is never left "implementing" without an implementation.
@@ -693,11 +703,16 @@ export async function recheckImplementation(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
   }
+  const sandboxed = await assertSandboxReady(deps);
+  const sandbox = prepareSandbox(deps, sandboxed, {
+    worktree: cur.record.worktree,
+    repoRoot: deps.mirrorFor(repo).root,
+  });
   const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
   try {
     const checks = await runChecks(cur.record.worktree, commands, {
-      exec: deps.exec,
-      env: implementRunEnv(process.env, ghConfig),
+      exec: sandbox.exec,
+      env: { ...implementRunEnv(process.env, ghConfig), ...sandbox.env },
     });
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
@@ -735,6 +750,7 @@ export async function recheckImplementation(
     return { analysis, checks };
   } finally {
     rmSync(ghConfig, { recursive: true, force: true });
+    sandbox.cleanup();
   }
 }
 

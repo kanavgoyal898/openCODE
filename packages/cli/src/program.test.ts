@@ -5,7 +5,7 @@ import { opencodePaths } from '@opencode/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
-import { runCli, type CliOptions } from './program.js';
+import { runCli, sandboxLine, type CliOptions } from './program.js';
 import { stripAnsi } from './format.js';
 import { outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
@@ -674,4 +674,21 @@ describe('daemon control (real process)', () => {
     expect(a.pid).toBe(b.pid);
     await real.stop();
   }, 30_000);
+});
+
+describe('sandboxLine', () => {
+  it('says what approved runs can do, and the fix when the machine cannot sandbox', () => {
+    expect(sandboxLine({ enabled: true, available: true })).toMatch(/^Sandbox: on\. .*package registries/);
+    expect(sandboxLine({ enabled: false, available: null })).toMatch(/off.*as you/);
+    expect(
+      sandboxLine({
+        enabled: true,
+        available: false,
+        reason: 'socat is not installed',
+        fix: 'install socat',
+      }),
+    ).toBe(
+      "Sandbox: on, but this machine can't use it (socat is not installed), so approved runs are refused. To fix: install socat.",
+    );
+  });
 });

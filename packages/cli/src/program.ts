@@ -175,6 +175,19 @@ const csv = (v: string) =>
  * Build the `opencode` command tree. Every command is a thin RPC call to the daemon (which is
  * started on demand); output goes through `io` so tests can drive the CLI in-process.
  */
+/** `opencode status`'s sandbox line: what approved runs can do on this machine (ADR 0014). */
+export function sandboxLine(sb: {
+  enabled: boolean;
+  available: boolean | null;
+  reason?: string;
+  fix?: string;
+}): string {
+  if (!sb.enabled) return "Sandbox: off. Approved runs execute the repository's code as you.";
+  if (sb.available)
+    return 'Sandbox: on. Approved runs write only in their worktree and reach only package registries.';
+  return `Sandbox: on, but this machine can't use it (${sb.reason ?? 'unknown'}), so approved runs are refused. To fix: ${sb.fix ?? 'see the user guide'}.`;
+}
+
 export function buildProgram(io: Io, opts: CliOptions): { program: Command; done: () => void } {
   const color = io.isTTY && !io.env.NO_COLOR;
   const s: Styles = styles(color);
@@ -667,6 +680,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         budget: { spentUsd: number; limitUsd: number | null };
         claudeLimits?: WireClaudeLimits | null;
         repos: number;
+        /** Absent from daemons before the sandbox. */
+        sandbox?: { enabled: boolean; available: boolean | null; reason?: string; fix?: string };
       }>('status');
       if (o.json) return json(st);
       out(`${s.bold('openCODE daemon')} ${st.version} · pid ${st.pid} · up since ${ago(st.startedAt)}`);
@@ -676,6 +691,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       );
       out(`Claude spend today: ${spendOf(st.budget.spentUsd, st.budget.limitUsd)}`);
       limitLines(st.claudeLimits).forEach((l) => out(l));
+      if (st.sandbox) out(sandboxLine(st.sandbox));
     });
 
   const daemon = program.command('daemon').description('manage the background daemon');

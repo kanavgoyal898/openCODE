@@ -89,7 +89,17 @@ const KILL_GRACE_MS = 5000;
  * running would hold the output pipes open). Output is decoded safely across chunk boundaries and
  * kept to a bounded tail as it streams. Always settles, even if a descendant escaped the group.
  */
-export const hostExecutor: CommandExecutor = (command, { cwd, env, timeoutMs }) =>
+export const hostExecutor: CommandExecutor = (command, opts) => spawnCommand('sh', ['-c', command], opts);
+
+/**
+ * Spawn `file args` with the guarantees above. Shared by the host executor and the sandbox's
+ * (which spawns the sandbox runtime around `sh -c command`).
+ */
+export const spawnCommand = (
+  file: string,
+  args: readonly string[],
+  { cwd, env, timeoutMs }: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+): ReturnType<CommandExecutor> =>
   new Promise((resolve) => {
     let output = '';
     let timedOut = false;
@@ -98,7 +108,7 @@ export const hostExecutor: CommandExecutor = (command, { cwd, env, timeoutMs }) 
     const timers: NodeJS.Timeout[] = [];
     const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms));
 
-    const child = spawn('sh', ['-c', command], {
+    const child = spawn(file, args, {
       cwd,
       env,
       detached: true,

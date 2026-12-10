@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, defaultConfig, loadConfig, saveConfig } from './config.js';
+import { ConfigError, ConfigSchema, defaultConfig, loadConfig, saveConfig } from './config.js';
+import { DEFAULT_ALLOWED_DOMAINS } from './sandbox/policy.js';
 import { opencodeHome, opencodePaths } from './paths.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'opencode-cfg-'));
@@ -66,5 +67,18 @@ describe('config', () => {
     expect(statSync(p).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(p, 'utf8')).pollIntervalSec).toBe(120);
     expect(loadConfig(p)).toEqual(c);
+  });
+});
+
+describe('sandbox config', () => {
+  it('is on by default with the registries, and takes off/on and good domains only', () => {
+    const d = ConfigSchema.parse({});
+    expect(d.sandbox).toEqual({ enabled: true, allowedDomains: [...DEFAULT_ALLOWED_DOMAINS] });
+    expect(ConfigSchema.parse({ sandbox: { enabled: 'off' } }).sandbox.enabled).toBe(false);
+    expect(ConfigSchema.parse({ sandbox: { enabled: 'on' } }).sandbox.enabled).toBe(true);
+    for (const ok of ['npm.example.org', '*.example.org', 'a-b.c.io'])
+      expect(ConfigSchema.safeParse({ sandbox: { allowedDomains: [ok] } }).success).toBe(true);
+    for (const bad of ['*', '*.com', 'http://x.org', 'x', '-a.org', 'a..org', 'x.org/path', ' x.org'])
+      expect(ConfigSchema.safeParse({ sandbox: { allowedDomains: [bad] } }).success, bad).toBe(false);
   });
 });

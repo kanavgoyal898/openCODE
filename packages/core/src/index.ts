@@ -16,6 +16,7 @@ export * from './repos/mirror.js';
 export * from './claude/runner.js';
 export * from './sandbox/detect.js';
 export * from './sandbox/policy.js';
+export * from './sandbox/run.js';
 export * from './claude/limits.js';
 export * from './claude/profile-prompt.js';
 export * from './claude/analysis-prompts.js';

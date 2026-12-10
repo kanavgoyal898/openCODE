@@ -1,6 +1,6 @@
 # 14. Approved runs execute in an OS sandbox
 
-- Status: proposed: accepted once the pipelines use it (extends [ADR 0004](0004-implementation-runs-follow-the-approved-plan.md), [ADR 0006](0006-verified-checks-and-fix-rounds.md) and [ADR 0007](0007-approved-reproduction-runs.md))
+- Status: accepted (extends [ADR 0004](0004-implementation-runs-follow-the-approved-plan.md), [ADR 0006](0006-verified-checks-and-fix-rounds.md) and [ADR 0007](0007-approved-reproduction-runs.md))
 - Date: 2026-12-10
 
 ## Context
@@ -32,6 +32,7 @@ Checked on macOS with Claude Code 2.1.341 and sandbox-runtime 0.0.83 before deci
 
 ## Consequences
 
+- `@anthropic-ai/sandbox-runtime` is pinned (0.0.83). Every published version depends on zod 3, which has a memory-exhaustion advisory for oversized constrained collections (GHSA-mrhx-c7xc-m3w5), so `npm audit` reports it. It isn't reachable here: the runtime validates only the settings file openCODE writes, never repository or GitHub input. Upgrade once a version ships zod 4.
 - A malicious repository can no longer read the user's credentials, write outside its worktree, or send data anywhere but a package registry from an approved run. The credential-free environment and the tool denials stay, as further layers.
 - Package registries are reachable, so a run could still publish to one if it had a registry token. Registry token files (`~/.npmrc`, `~/.pypirc`, cargo and gem credentials) are therefore unreadable, and tokens in environment variables are the user's to keep out of the daemon's environment.
 - Linux users need bubblewrap, socat and ripgrep. Windows has no sandbox (use WSL2) and needs `sandbox.enabled off`.

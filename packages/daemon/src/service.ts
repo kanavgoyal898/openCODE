@@ -107,6 +107,7 @@ import {
   type ItemReference,
   type LinkedItem,
   type RepoDetails,
+  defaultSandboxCheck,
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
@@ -128,11 +129,20 @@ export interface DaemonServiceOptions {
   /** Tests only: where approved PR branches are pushed (default: github.com). */
   pushUrl?: (owner: string, name: string) => string;
   runner?: typeof runClaude;
+  /** Tests: whether this machine can sandbox, and the executor for a sandbox policy. */
+  sandboxCheck?: AnalysisDeps['sandboxCheck'];
+  sandboxExec?: AnalysisDeps['sandboxExec'];
   notifier?: Notifier;
   log?: (line: string) => void;
   /** Scheduler tick; polls repos whose interval has elapsed. */
   tickMs?: number;
 }
+
+/** `status.sandbox`: off; or on, and whether this machine can use it (with the fix if not). */
+type SandboxStatus =
+  | { enabled: false; available: null }
+  | { enabled: true; available: true }
+  | { enabled: true; available: false; reason: string; fix: string };
 
 /** Server-side hooks the service needs (set by `main` once the RPC server exists). */
 export interface Emitter {
@@ -388,7 +398,26 @@ export class DaemonService {
       ledger: this.ledger,
       mirrorFor: (r) => this.mirrorFor(r),
       runner: this.runner,
+      sandboxCheck: this.o.sandboxCheck,
+      sandboxExec: this.o.sandboxExec,
     };
+  }
+
+  private sandboxCache?: { at: number; value: SandboxStatus };
+
+  /**
+   * Is the sandbox on, and can this machine use it? Probing runs `claude --version`, and clients
+   * poll `status`, so the answer is kept for a few minutes (and dropped when the config changes).
+   */
+  private async sandboxStatus(): Promise<SandboxStatus> {
+    if (!this.config.sandbox.enabled) return { enabled: false, available: null };
+    if (this.sandboxCache && Date.now() - this.sandboxCache.at < 5 * 60_000) return this.sandboxCache.value;
+    const a = await (this.o.sandboxCheck ?? defaultSandboxCheck)();
+    const value: SandboxStatus = a.ok
+      ? { enabled: true, available: true }
+      : { enabled: true, available: false, reason: a.reason, fix: a.fix };
+    this.sandboxCache = { at: Date.now(), value };
+    return value;
   }
 
   mirrorFor(repo: Repo): RepoMirror {
@@ -600,7 +629,7 @@ export class DaemonService {
     };
 
     return {
-      status: h(none, () => ({
+      status: h(none, async () => ({
         version: this.o.version,
         pid: process.pid,
         startedAt: this.startedAt,
@@ -608,6 +637,7 @@ export class DaemonService {
         budget: budgetStatus(db, this.config.budget, new Date(), this.ledger),
         claudeLimits: this.claudeLimits,
         repos: listRepos(db).length,
+        sandbox: await this.sandboxStatus(),
       })),
 
       // ------------------------------------------------------------ config
@@ -616,6 +646,7 @@ export class DaemonService {
         const next = ConfigSchema.parse(deepMerge(this.config, patch));
         if (this.o.configPath) saveConfig(next, this.o.configPath);
         this.config = next;
+        this.sandboxCache = undefined;
         this.queue.setConcurrency(next.analysis.concurrency);
         return next;
       }),

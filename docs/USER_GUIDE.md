@@ -657,28 +657,30 @@ The same bars are in `opencode status`, the dashboard's **c** view, and (shorter
 
 Settings live in `~/.opencode/config.json`. Change them with `opencode config set <key> <value>`, which applies them immediately and refuses keys it doesn't know. You can also edit the file and run `opencode daemon restart`. `opencode config get` prints them all.
 
-| Key                             | Default          | Meaning                                                                            |
-| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `pollIntervalSec`               | `300`            | How often each repo is polled, in seconds (minimum 60)                             |
-| `models.triage`                 | `haiku`          | Model for triage                                                                   |
-| `models.plan`                   | `sonnet`         | Model for plans, refinements, reproductions, implementations, reviews and profiles |
-| `models.deep`                   | `opus`           | Model for **P** and `--deep`                                                       |
-| `budget.dailyUsd`               | `5`              | Daily cap in dollars, or `off`                                                     |
-| `budget.perRunUsd`              | `1`              | Cap for one analysis run                                                           |
-| `budget.implementRunUsd`        | `3`              | Cap for one implementation, fix rounds included                                    |
-| `implement.fixRounds`           | `2`              | How many times Claude may fix failing checks (0 turns it off)                      |
-| `implement.selfReview`          | `true`           | Review each implementation with a read-only run                                    |
-| `analysis.auto`                 | `off`            | What runs on new or updated items: `off`, `triage` or `plan`                       |
-| `analysis.concurrency`          | `2`              | How many Claude runs may happen at once                                            |
-| `analysis.lazy`                 | `false`          | Deprecated: the same as `analysis.auto triage`                                     |
-| `notifications.os`              | `true`           | OS notifications while no dashboard is open                                        |
-| `defaultFilters.kinds`          | `["issue","pr"]` | Which kinds of items to watch                                                      |
-| `defaultFilters.labels`         | `[]`             | If set, only items with at least one of these labels                               |
-| `defaultFilters.excludeLabels`  | `[]`             | Items with any of these labels are ignored                                         |
-| `defaultFilters.ignoreBots`     | `true`           | Ignore items opened by bots                                                        |
-| `defaultFilters.ignoreDraftPrs` | `true`           | Ignore draft pull requests                                                         |
-| `defaultFilters.keywordsAllow`  | `[]`             | If set, only items whose title or body contains one of these (case-insensitive)    |
-| `defaultFilters.keywordsDeny`   | `[]`             | Ignore items whose title or body contains any of these                             |
+| Key                             | Default            | Meaning                                                                            |
+| ------------------------------- | ------------------ | ---------------------------------------------------------------------------------- |
+| `pollIntervalSec`               | `300`              | How often each repo is polled, in seconds (minimum 60)                             |
+| `models.triage`                 | `haiku`            | Model for triage                                                                   |
+| `models.plan`                   | `sonnet`           | Model for plans, refinements, reproductions, implementations, reviews and profiles |
+| `models.deep`                   | `opus`             | Model for **P** and `--deep`                                                       |
+| `budget.dailyUsd`               | `5`                | Daily cap in dollars, or `off`                                                     |
+| `budget.perRunUsd`              | `1`                | Cap for one analysis run                                                           |
+| `budget.implementRunUsd`        | `3`                | Cap for one implementation, fix rounds included                                    |
+| `implement.fixRounds`           | `2`                | How many times Claude may fix failing checks (0 turns it off)                      |
+| `implement.selfReview`          | `true`             | Review each implementation with a read-only run                                    |
+| `analysis.auto`                 | `off`              | What runs on new or updated items: `off`, `triage` or `plan`                       |
+| `analysis.concurrency`          | `2`                | How many Claude runs may happen at once                                            |
+| `analysis.lazy`                 | `false`            | Deprecated: the same as `analysis.auto triage`                                     |
+| `notifications.os`              | `true`             | OS notifications while no dashboard is open                                        |
+| `defaultFilters.kinds`          | `["issue","pr"]`   | Which kinds of items to watch                                                      |
+| `defaultFilters.labels`         | `[]`               | If set, only items with at least one of these labels                               |
+| `defaultFilters.excludeLabels`  | `[]`               | Items with any of these labels are ignored                                         |
+| `defaultFilters.ignoreBots`     | `true`             | Ignore items opened by bots                                                        |
+| `defaultFilters.ignoreDraftPrs` | `true`             | Ignore draft pull requests                                                         |
+| `defaultFilters.keywordsAllow`  | `[]`               | If set, only items whose title or body contains one of these (case-insensitive)    |
+| `defaultFilters.keywordsDeny`   | `[]`               | Ignore items whose title or body contains any of these                             |
+| `sandbox.enabled`               | `true`             | Run reproductions, implementations and their checks in the OS sandbox, or `off`    |
+| `sandbox.allowedDomains`        | package registries | The only hosts a sandboxed run can reach (add a private registry here)             |
 
 Values are read as JSON when they can be, so lists are written like this:
 
@@ -687,6 +689,7 @@ opencode config set defaultFilters.excludeLabels '["wontfix","duplicate"]'
 opencode config set analysis.auto triage
 opencode config set models.plan opus
 opencode config set notifications.os false
+opencode config set sandbox.allowedDomains '["registry.npmjs.org","npm.example.org"]'
 ```
 
 **Per-repo settings** (see [Repositories](#repositories)) replace only the keys you set, so a later change to a global default still reaches every repo that didn't override it.
@@ -695,6 +698,7 @@ opencode config set notifications.os false
 
 - **Nothing is posted without you.** Comments, reviews, forks, pushes and pull requests happen only after you confirm the exact action, and each is recorded in the audit log. The CLI's `--yes` skips the question for scripts, but the text is still printed, and nothing runs without a command you started.
 - **Analysis is read-only.** Triage, plan, refine, review and profile runs can only read files and look at git history. Claude can edit files and run commands only in a reproduction or implementation you approved, inside a separate worktree, without your GitHub credentials, and working from the plan you approved rather than the raw issue text.
+- **Approved runs are sandboxed.** Reproductions, implementations, their fix rounds and the checks openCODE runs execute in the OS sandbox (Seatbelt on macOS, bubblewrap on Linux). They can write only in the worktree (not its `.git`), the repository's package cache and a temp folder. They can't read your ssh, cloud, GitHub, registry or Claude credentials, or openCODE's own data. They can reach only `sandbox.allowedDomains` (npm, Yarn, PyPI, crates.io, the Go proxy, RubyGems and Maven Central by default). `opencode status` shows whether the sandbox is on and usable. Turning it off (`opencode config set sandbox.enabled off`) runs the repository's code as you.
 - **Your edits win.** Plans, drafts and profiles you edited are never silently overwritten by a later run.
 - **Suggested notes need your approval** before they are ever used.
 - **What goes to Claude:** the item's title, body, labels and comments, your notes and the profile, and the parts of the repository Claude reads while it works. It goes through your own Claude account, under its terms.
@@ -738,6 +742,10 @@ You can read, change and delete everything openCODE stores from the dashboard or
 **GitHub errors (401, 404).** `gh auth status`. For private repos, your `gh` login needs access to them.
 
 **The first plan in a repo is slow.** The first analysis clones the repo and builds its profile. Later ones reuse both.
+
+**"Can't sandbox this run".** The sandbox is on, but this machine can't use it, so the reproduction or implementation was refused before anything was spent. The message says why and how to fix it: on Linux, install bubblewrap, socat and ripgrep; update Claude Code if it is older than 2.1.341 (`claude update`); Windows needs WSL2. `opencode status` shows the same. To run without the sandbox anyway: `opencode config set sandbox.enabled off`.
+
+**A sandboxed check or install fails with "Operation not permitted" or a network error.** The build tried to write outside the worktree, read a credential file, or reach a host that isn't a package registry. Add a private registry to `sandbox.allowedDomains`. A build that needs a token from a file in your home folder (for example `~/.npmrc`) can't read it in the sandbox; put the setting in the repository's own config, or turn the sandbox off.
 
 **"Daily Claude budget reached".** Raise the cap or turn it off (`opencode config set budget.dailyUsd off`), or wait until midnight.
 

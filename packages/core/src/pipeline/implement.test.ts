@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +49,8 @@ import { updateRepo } from '../store/repos.js';
 import { openPullRequest, splitPrDraft } from './open-pr.js';
 import { draftBodyHash } from '../rpc/drafts.js';
 import type { RequestFn } from '../github/poller.js';
+import type { SandboxPolicy } from '../sandbox/policy.js';
+import { SandboxUnavailableError } from '../sandbox/run.js';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e', ...args], {
@@ -112,6 +122,7 @@ beforeEach(() => {
         { reposDir: join(base, 'repos'), url: `file://${src}` },
       ),
     runner,
+    sandboxCheck: async () => ({ ok: true }),
   };
 });
 afterEach(() => h.close());
@@ -193,6 +204,37 @@ describe('implementItem', () => {
     } finally {
       delete process.env.GITHUB_TOKEN;
     }
+  });
+
+  it('refuses on a machine that cannot sandbox, before any spend or worktree', async () => {
+    plan();
+    deps.sandboxCheck = async () => ({ ok: false, reason: 'socat is not installed', fix: 'install it' });
+    await expect(implementItem(deps, item.id)).rejects.toBeInstanceOf(SandboxUnavailableError);
+    expect(runner).not.toHaveBeenCalled();
+    expect(getItem(h.db, item.id).status).not.toBe('implementing');
+    expect(existsSync(deps.mirrorFor(repo).worktreePath(`impl-issue-${item.number}`))).toBe(false);
+  });
+
+  it("sandboxes Claude's run, the checks and the re-checks with one policy", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    const sandboxed = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    const policies: SandboxPolicy[] = [];
+    deps.sandboxExec = (p) => (policies.push(p), sandboxed);
+    const r = await implementItem(deps, item.id);
+    expect(runner.mock.calls[0]![0].sandbox).toBe(policies[0]);
+    expect(policies[0]!.denyWrite).toEqual([join(realpathSync(r.output.worktree), '.git')]);
+    expect(sandboxed).toHaveBeenCalledTimes(1);
+    await recheckImplementation(deps, item.id);
+    expect(sandboxed).toHaveBeenCalledTimes(2);
+    expect(policies).toHaveLength(2);
+    // Off: no policy, and the checks run on the host executor (here, the injected one).
+    deps.config = { ...deps.config, sandbox: { ...deps.config.sandbox, enabled: false } };
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: '' }));
+    await recheckImplementation(deps, item.id);
+    expect(policies).toHaveLength(2);
+    expect(deps.exec).toHaveBeenCalledOnce();
   });
 
   it("keeps a confirmed reproduction's test and shows it failing before and passing after", async () => {

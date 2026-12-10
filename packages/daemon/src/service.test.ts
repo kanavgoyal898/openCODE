@@ -23,6 +23,7 @@ import {
   type RequestFn,
   type LinkedItem,
   type runClaude,
+  hostExecutor,
 } from '@opencode/core';
 import { draftBodyHash, RpcClient, RpcErrorCode } from '@opencode/core/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -147,6 +148,9 @@ function makeService(over: Partial<ConstructorParameters<typeof DaemonService>[0
     cloneUrl: () => `file://${src}`,
     runner,
     notifier,
+    // No real sandbox in tests: say it's available, and run the commands on the host.
+    sandboxCheck: async () => ({ ok: true }),
+    sandboxExec: () => hostExecutor,
     ...over,
   });
   s.setEmitter({ notify: (m, p) => events.push([m, p]), subscriberCount: () => subscribers });
@@ -538,6 +542,23 @@ describe('repos.add + polling', () => {
     release();
     await removed;
     expect(listItems(h.db)).toEqual([]);
+  });
+
+  it('reports the sandbox: on and usable, unusable with the fix (probed once), or off', async () => {
+    expect(await call('status')).toMatchObject({ sandbox: { enabled: true, available: true } });
+    const check = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'socat is not installed',
+      fix: 'install socat',
+    }));
+    svc = makeService({ sandboxCheck: check });
+    const want = { enabled: true, available: false, reason: 'socat is not installed', fix: 'install socat' };
+    expect(await call('status')).toMatchObject({ sandbox: want });
+    expect(await call('status')).toMatchObject({ sandbox: want });
+    expect(check).toHaveBeenCalledOnce(); // clients poll status: the probe is kept
+    await call('config.update', { patch: { sandbox: { enabled: false } } });
+    expect(await call('status')).toMatchObject({ sandbox: { enabled: false, available: null } });
+    expect(check).toHaveBeenCalledOnce();
   });
 
   it("keeps the Claude plan's usage each run reports, failed runs included", async () => {

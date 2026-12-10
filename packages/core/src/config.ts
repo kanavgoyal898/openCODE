@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { opencodePaths } from './paths.js';
+import { DEFAULT_ALLOWED_DOMAINS } from './sandbox/policy.js';
 
 /** Claude Code CLI model aliases (or full model ids) per pipeline tier. */
 export const ModelsSchema = z.object({
@@ -97,6 +98,26 @@ export const ConfigSchema = z.object({
     })
     .prefault({}),
   defaultFilters: FiltersSchema.prefault({}),
+  /** The OS sandbox for approved runs: reproductions, implementations and their checks (ADR 0014). */
+  sandbox: z
+    .object({
+      /**
+       * On by default. A run on a machine that can't sandbox is refused with the fix; turning
+       * this off (`opencode config set sandbox.enabled off`) runs the repository's code as you.
+       */
+      enabled: z.preprocess((v) => (v === 'off' ? false : v === 'on' ? true : v), z.boolean()).default(true),
+      /** The only hosts a sandboxed run can reach: package registries, for installing dependencies. */
+      allowedDomains: z
+        .array(
+          z.string().regex(
+            // Dot-separated labels; `*.` only in front of at least two labels (never `*.com`).
+            /^(?:\*\.(?=[^.]+\.[^.]+))?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i,
+            'a host name such as registry.npmjs.org, optionally starting with *. (e.g. *.example.org)',
+          ),
+        )
+        .default([...DEFAULT_ALLOWED_DOMAINS]),
+    })
+    .prefault({}),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
