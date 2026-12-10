@@ -213,8 +213,7 @@ describe('runSetup', () => {
       { exec: cut, env: process.env, ...dirs },
       (m) => new Error(m),
     ).catch((e: unknown) => e as Error);
-    expect(err?.message).toMatch(/couldn't check .* saved in (\S+)\.$/);
-    const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
+    const saved = /couldn't check .* Edits it couldn't put back are saved in (\S+)\./.exec(err!.message)![1]!;
     expect(saved.startsWith(dirs.saveDir)).toBe(true);
     expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
   });
@@ -280,6 +279,54 @@ describe('runSetup', () => {
     );
     expect(r).toMatchObject({ exitCode: null, restoreFailed: true });
     expect(r.outputTail).toMatch(/couldn't save the edits it couldn't put back in /);
+  });
+
+  it("keeps the snapshot's copies when the restore never reports", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const dead: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') {
+        writeFileSync(join(wt, 'README.md'), 'install output');
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      if (command.includes(' restore ')) return { exitCode: null, timedOut: true, output: '' };
+      return hostExecutor(command, o);
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: dead, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+    expect(copies.startsWith(dirs.saveDir)).toBe(true);
+    expect(readFileSync(join(copies, 'index.txt'), 'utf8')).toBe('0\tREADME.md\n');
+    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
+  });
+
+  it("runs the install when a file of the user's can't be read, and keeps the others", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    writeFileSync(join(wt, 'secret.bin'), 'x');
+    chmodSync(join(wt, 'secret.bin'), 0o000);
+    try {
+      await run(() => writeFileSync(join(wt, 'README.md'), 'install output'));
+      expect(read('README.md')).toBe('the user edit');
+    } finally {
+      chmodSync(join(wt, 'secret.bin'), 0o644);
+    }
+  });
+
+  it('a snapshot that fails before a later install is not a failed restore', async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const r = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: async () => ({ exitCode: 1, timedOut: false, output: '' }), env: process.env, ...dirs },
+      undefined,
+    );
+    expect(r.exitCode).toBeNull();
+    expect(r.restoreFailed).toBeUndefined();
   });
 
   it('after a dependency change, keeps the lockfile update and other rewrites go back', async () => {

@@ -349,7 +349,6 @@ export async function runSetup(
         timedOut: false,
         durationMs: 0,
         outputTail: message,
-        restoreFailed: true,
       };
     }
 
@@ -365,7 +364,6 @@ export async function runSetup(
         timedOut: false,
         durationMs: 0,
         outputTail: message,
-        restoreFailed: true,
       };
     }
     const [r] = await runChecks(worktree, [setup], opts);
@@ -400,8 +398,16 @@ export async function runSetup(
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       if (!done) {
+        // The restore may not have run at all: keep the snapshot's copies too, which the stage's
+        // removal would otherwise delete. index.txt (written out of the sandbox's reach) names them.
+        const snap = snapshot ? keepSaved(snapshot.snap, opts) : null;
+        const copies = snap && 'to' in snap ? snap.to : null;
+        if (copies) {
+          const index = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
+          writeFileSync(join(copies, 'index.txt'), `${index.join('\n')}\n`);
+        }
         problem(
-          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}`,
+          `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copies ? ` Copies of your uncommitted files from before the setup step are in ${copies} (index.txt lists them).` : ''}`,
         );
       } else {
         if (done.lostCount) {

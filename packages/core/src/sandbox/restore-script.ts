@@ -19,7 +19,19 @@ const SOURCE = String.raw`'use strict';
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// Read in chunks: a file of any size (readFileSync stops at 2 GiB).
+const sha = (file) => {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(1 << 20);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+};
 // Lists in the result are capped, in entries and in characters: it travels in the command's
 // output, which is cut at its tail (16 KB).
 const MAX_LISTED = 50;
@@ -85,11 +97,13 @@ if (op === 'snapshot') {
   const copied = {};
   m.paths.forEach((p, i) => {
     const st = safe(p) ? lst(p) : null;
-    if (st && st.isFile()) {
+    if (!st || !st.isFile()) return;
+    // A file it can't read (no permission) is left out, as a deletion is: never written back.
+    try {
       const to = path.join(dir, String(i));
       fs.copyFileSync(p, to);
       copied[i] = sha(to);
-    }
+    } catch {}
   });
   fs.writeFileSync(path.join(dir, 'hashes.json'), JSON.stringify(copied));
   result.snap = dir;

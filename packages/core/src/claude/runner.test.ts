@@ -284,7 +284,7 @@ describe('ClaudeStreamReader', () => {
         call('Edit', { file_path: '/wt/src/a.ts', old_string: 'a', new_string: 'b' }),
         call('NotebookEdit', { notebook_path: '/wt/n.ipynb', new_source: '' }),
         // The path after a long content, and a field between the name and the input.
-        call('Write', { content: 'y'.repeat(200_000), file_path: '/wt/late.js' }),
+        call('Write', { content: 'y'.repeat(10_000), file_path: '/wt/late.js' }), // past the scan window
         call('MultiEdit', { edits: [], file_path: '/wt/multi.ts' }, { caller: { type: 'direct' } }),
         JSON.stringify({
           type: 'user',
