@@ -384,7 +384,7 @@ describe('implementItem', () => {
     expect(order).toEqual(['npm ci', 'npm ci', 'npm test', 'npm ci', 'npm test']);
   });
 
-  it("commits nothing more and stops fix rounds when a reinstall's changes can't be undone", async () => {
+  it("commits nothing more and claims no checks when a reinstall's changes can't be undone", async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
     edit = (cwd) => {
@@ -403,7 +403,9 @@ describe('implementItem', () => {
     });
     const r = await implementItem(deps, item.id);
     expect(runner).toHaveBeenCalledTimes(1); // no fix round
-    expect(r.output.fixStopped).toMatch(/couldn't put back .* so no fix round ran/);
+    expect(r.output.fixStopped).toMatch(/couldn't put back .* so the checks and fix rounds didn't run/);
+    expect(r.output.checks).toEqual([]); // nothing claimed for a commit the checks never saw
+    expect(deps.exec).not.toHaveBeenCalledWith('npm test', expect.anything());
     expect(r.output.setup?.exitCode).toBeNull();
     expect(git(r.output.worktree, 'show', `${r.output.commitSha}:src.js`)).toBe('if (config) run(config)');
     expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);

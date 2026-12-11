@@ -56,6 +56,8 @@ import {
 import { planReproductionId, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
+const SETUP_BROKE =
+  "The setup step changed files openCODE couldn't put back (see the setup result), so the checks and fix rounds didn't run on the change. Look at `git status` in the worktree.";
 
 /** The implementation can't run (no plan, closed item, …); the message says what to do. */
 export class ImplementError extends Error {
@@ -400,11 +402,12 @@ export async function implementItem(
           depsChanged,
         );
         setup = result;
-        // What the install changed couldn't be undone: committing now would put it in the change.
-        // The last commit stays as it was, and no fix round commits on top (see `fixRound`).
+        // What the install changed couldn't be undone: committing now would put it in the change,
+        // and checks on this tree wouldn't describe the commit. The last commit stays as it was,
+        // with no checks claimed for it, and nothing more runs (see `SETUP_BROKE`).
         if (restoreFailed) {
           setupBroke = true;
-          return runChecks(worktree, checkCommands, { exec, env });
+          return [];
         }
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
@@ -434,11 +437,6 @@ export async function implementItem(
     ): Promise<boolean> => {
       const round = fixRounds.length + 1;
       if (!commitSha) return false; // nothing to fix
-      if (setupBroke) {
-        fixStopped =
-          "The setup step changed files openCODE couldn't put back (see the setup result), so no fix round ran. Look at `git status` in the worktree.";
-        return false;
-      }
       const previous: string = commitSha;
       let roundBudget;
       try {
@@ -558,7 +556,7 @@ export async function implementItem(
 
     // Self-review: a read-only run reviews the diff; must-fix findings get one round of their own
     // (on top of implement.fixRounds, which is for failing checks).
-    if (commitSha && deps.config.implement.selfReview) {
+    if (commitSha && deps.config.implement.selfReview && !setupBroke) {
       const capLeft = deps.config.budget.implementRunUsd - costUsd;
       let r: SelfReviewResult | null = null;
       let reviewedDiff = '';
@@ -610,6 +608,7 @@ export async function implementItem(
         }
       }
     }
+    if (setupBroke) fixStopped = SETUP_BROKE;
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
     // Did the final change keep the reproduction's test as it was? Only then does it passing count.
     const reproduction = repro

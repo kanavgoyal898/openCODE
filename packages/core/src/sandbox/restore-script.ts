@@ -32,17 +32,19 @@ const sha = (file) => {
   }
   return hash.digest('hex');
 };
-// Lists in the result are capped, in entries and in characters: it travels in the command's
-// output, which is cut at its tail (16 KB).
+// Lists in the result are capped, in entries and in bytes as JSON writes them (a non-ASCII or
+// control character takes up to 6): it travels in the command's output, of which openCODE
+// keeps the last 16 KB. Two lists of 4 KB leave room to spare.
 const MAX_LISTED = 50;
-const MAX_LISTED_CHARS = 4000;
+const MAX_LISTED_BYTES = 4000;
 const listed = (paths) => {
   const out = [];
-  let chars = 0;
+  let bytes = 0;
   for (const p of paths) {
-    if (out.length === MAX_LISTED || chars + p.length > MAX_LISTED_CHARS) break;
+    const size = Buffer.byteLength(JSON.stringify(p));
+    if (out.length === MAX_LISTED || bytes + size > MAX_LISTED_BYTES) break;
     out.push(p);
-    chars += p.length;
+    bytes += size;
   }
   return out;
 };

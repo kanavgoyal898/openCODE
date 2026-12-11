@@ -239,6 +239,30 @@ describe('runSetup', () => {
     expect(r.outputTail).toMatch(/couldn't undo it: long\/x+-\d+\.txt.* and \d+ more\./);
   });
 
+  it('keeps its result readable with many long non-ASCII paths, in both lists', async () => {
+    const src = join(base, 'src');
+    mkdirSync(join(src, 'long'));
+    // 80 three-byte characters a name: by characters the old cap let the line pass 16 KB.
+    const names = Array.from({ length: 120 }, (_, i) => `${'\u6587'.repeat(80)}-${i}.txt`);
+    for (const n of names) writeFileSync(join(src, 'long', n), 'v\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'long');
+    await mirror.sync();
+    wt = await mirror.worktree('impl-issue-4', 'main');
+    for (const n of names.slice(0, 60)) writeFileSync(join(wt, 'long', n), 'mine'); // the user's
+    const r = await run(
+      () => {
+        for (const n of names) {
+          rmSync(join(wt, 'long', n));
+          mkdirSync(join(wt, 'long', n));
+        }
+      },
+      { fail: false },
+    );
+    expect(r.outputTail).toMatch(/couldn't put them back: long\/\u6587+-\d+\.txt.* and \d+ more\./);
+    expect(r.outputTail).toMatch(/couldn't undo it: long\/\u6587+-\d+\.txt.* and \d+ more\./);
+  });
+
   it('goes on when the install moves a submodule, which no copy can undo', async () => {
     const sub = join(base, 'sub');
     execFileSync('git', ['init', '-q', '-b', 'main', sub]);
