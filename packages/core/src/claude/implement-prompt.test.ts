@@ -115,4 +115,10 @@ describe('uncommittedSection', () => {
     expect(text).toContain('and 5 more');
     expect(uncommittedSection(paths.slice(0, 20)).join('\n')).not.toContain('more');
   });
+
+  it("says when it couldn't check for files changed through commands", () => {
+    expect(uncommittedSection([], false, true).join('\n')).toMatch(/## Not committed[\s\S]*couldn't check/);
+    expect(uncommittedSection(['vendor/a.js'], false, true).join('\n')).toContain("couldn't check");
+    expect(uncommittedSection([], false, false)).toEqual([]);
+  });
 });

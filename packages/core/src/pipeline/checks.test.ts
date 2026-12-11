@@ -301,7 +301,9 @@ describe('writesKeptOut', () => {
     expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')], all)).toEqual(['vendor/x']);
     // An install through Bash can change many thousands: the record keeps a bounded list.
     const many = Array.from({ length: 1500 }, (_, i) => `/wt/vendor/f${i}.js`);
-    expect(writesKeptOut('/wt', excluded, many, all)).toHaveLength(1000);
+    const exists = vi.fn(() => true);
+    expect(writesKeptOut('/wt', excluded, many, exists)).toHaveLength(1000);
+    expect(exists).toHaveBeenCalledTimes(1000); // never a stat per file of a huge list
   });
 
   it("leaves out a file that isn't there: a failed tool call, or one removed since", () => {

@@ -244,6 +244,7 @@ export async function reproduceItem(
         ...(result.filesWritten ?? []),
         ...bashWrites,
       ]),
+      writesUnchecked: !afterRun,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -257,6 +258,7 @@ export async function reproduceItem(
         run,
         setup: setupResult,
         uncommittedWrites: record.uncommittedWrites,
+        writesUnchecked: record.writesUnchecked,
       }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,

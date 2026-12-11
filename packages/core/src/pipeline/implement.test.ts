@@ -516,6 +516,27 @@ describe('implementItem', () => {
     expect(r.output.uncommittedWrites).toEqual(['vendor/from-bash.js', 'vendor/lib.js']);
   });
 
+  it("says when it couldn't check what Claude changed inside setup folders", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    // The scan before Claude's turn gets no list (too many files, or the list unreadable).
+    const spy = vi.spyOn(RepoMirror.prototype, 'excludedPaths').mockImplementationOnce(() => {
+      throw new Error('EACCES');
+    });
+    try {
+      const r = await implementItem(deps, item.id);
+      expect(r.output.writesUnchecked).toBe(true);
+      expect(r.analysis.outputMd).toContain("couldn't check");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('reports what a failed fix round changed through Bash inside a setup folder', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });

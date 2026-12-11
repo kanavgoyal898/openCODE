@@ -84,6 +84,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   setup: CheckResultSchema.nullable().default(null),
   /** Files Claude wrote under paths the setup step kept out of commits (older records have none). */
   uncommittedWrites: z.array(z.string()).default([]),
+  /** A scan around Claude's turns gave no answer, so files it changed through commands may be missing. */
+  writesUnchecked: z.boolean().default(false),
   /** Fix rounds after failing checks: what each cost and how the checks ended up. */
   fixRounds: z
     .array(
@@ -327,8 +329,10 @@ export async function implementItem(
     // What Claude changes under the excluded paths some other way than its file tools (Bash) is
     // found by scanning them around each of its turns, never across openCODE's own commands.
     const scan = () => scanExcludedOf(mirror, worktree);
+    let writesUnchecked = false;
     const changedSince = async (before: Map<string, string> | null) => {
       const after = before && (await scan());
+      if (!after) writesUnchecked = true;
       return after ? changedFiles(before, after).map((p) => join(worktree, p)) : [];
     };
     const beforeRun = await scan();
@@ -649,6 +653,7 @@ export async function implementItem(
       reproduction,
       memory,
       uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), written),
+      writesUnchecked,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,

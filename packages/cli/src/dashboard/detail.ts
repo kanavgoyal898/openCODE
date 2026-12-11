@@ -295,6 +295,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
       });
     }
     if (d.impl.uncommittedWrites?.length) L.push(uncommittedLine(d.impl.uncommittedWrites));
+    if (d.impl.writesUnchecked) L.push(UNCHECKED_LINE);
     for (const c of checks) {
       const verdict =
         c.exitCode === 0
@@ -375,6 +376,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     }
     for (const f of r.testFiles) L.push({ text: `+ ${line1(f.path)}: ${line1(f.what)}`, tone: 'dim' });
     if (r.uncommittedWrites.length) L.push(uncommittedLine(r.uncommittedWrites));
+    if (r.writesUnchecked) L.push(UNCHECKED_LINE);
     if (r.run?.outputTail.trim()) {
       for (const raw of clean(r.run.outputTail).trimEnd().split('\n').slice(-8))
         L.push({ text: `  ${raw}`, tone: 'dim' });
@@ -606,6 +608,11 @@ function reviewFindings(d: Detail, analysisId: number): Finding[] {
 }
 
 /** Claude's files that no commit or diff has: under a folder the setup step created (ADR 0015). */
+const UNCHECKED_LINE: Line = {
+  text: "couldn't check for files Claude changed through commands inside the setup's folders",
+  tone: 'warn',
+};
+
 function uncommittedLine(paths: readonly string[]): Line {
   const shown = paths.slice(0, 3).map(line1).join(', ');
   const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';

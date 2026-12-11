@@ -321,17 +321,23 @@ export function writesKeptOut(
   const roots = [...new Set([resolve(worktree), real])];
   const under = (p: string) =>
     excluded.some((e) => (e.endsWith('/') ? p.startsWith(e) : p === e || p.startsWith(`${e}/`)));
-  const out = new Set<string>();
+  const candidates = new Map<string, string>(); // worktree-relative -> the path to look at
   for (const f of files) {
     for (const root of roots) {
       const rel = relative(root, resolve(root, f));
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
       const p = rel.split(sep).join('/');
-      if (under(p) && exists(join(root, rel))) out.add(p);
+      if (under(p) && !candidates.has(p)) candidates.set(p, join(root, rel));
       break;
     }
   }
-  return [...out].sort().slice(0, MAX_KEPT_OUT);
+  // Sorted first, then looked at only until the list is full: a huge list costs no stat per file.
+  const out: string[] = [];
+  for (const p of [...candidates.keys()].sort()) {
+    if (out.length >= MAX_KEPT_OUT) break;
+    if (exists(candidates.get(p)!)) out.push(p);
+  }
+  return out;
 }
 
 /** What `runSetup` needs from the mirror. */
