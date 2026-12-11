@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.9.1](https://github.com/kanavgoyal898/openCODE/compare/v3.9.0...v3.9.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **core:** keep the sandbox's socket paths under the OS limit ([#109](https://github.com/kanavgoyal898/openCODE/issues/109)) ([7098103](https://github.com/kanavgoyal898/openCODE/commit/709810300d7d1ebdb3965826ad8245ae72c92a7e))
+
 ## [3.9.0](https://github.com/kanavgoyal898/openCODE/compare/v3.8.0...v3.9.0) (2026-12-11)
 
 
