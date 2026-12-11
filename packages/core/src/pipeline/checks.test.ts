@@ -214,7 +214,11 @@ describe('writesKeptOut', () => {
     const wt = mkdtempSync(join(dir, 'wt-'));
     mkdirSync(join(wt, 'vendor'));
     writeFileSync(join(wt, 'vendor', 'kept.js'), 'x');
-    const files = [join(wt, 'vendor', 'kept.js'), join(wt, 'vendor', 'never-written.js')];
+    const files = [
+      join(wt, 'vendor', 'kept.js'),
+      join(wt, 'vendor', 'never-written.js'),
+      join(wt, 'vendor', 'kept.js', 'x'), // under a file: ENOTDIR, never a throw
+    ];
     expect(writesKeptOut(wt, ['vendor/'], files)).toEqual(['vendor/kept.js']);
   });
 });

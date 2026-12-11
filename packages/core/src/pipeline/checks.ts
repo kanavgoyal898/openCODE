@@ -182,7 +182,13 @@ export function writesKeptOut(
   worktree: string,
   excluded: readonly string[],
   files: Iterable<string>,
-  exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
+  exists = (path: string) => {
+    try {
+      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return false; // ENOTDIR (a file where a folder was), EACCES: not there to commit
+    }
+  },
 ): string[] {
   if (!excluded.length) return [];
   let real = worktree;
@@ -320,8 +326,11 @@ export async function runSetup(
   worktree: string,
   setup: CheckCommand,
   opts: { exec: CommandExecutor; env: NodeJS.ProcessEnv } & SetupDirs,
-  /** Before Claude starts: how to stop the run. Without it (a later install) nothing throws. */
-  fail?: (message: string) => Error,
+  /**
+   * Before Claude starts: how to stop the run. Without it (a later install) nothing throws.
+   * `changed` says the setup ran and left changes it couldn't undo in the worktree.
+   */
+  fail?: (message: string, changed?: boolean) => Error,
   /**
    * Keep what the install changes in dependency files (a lockfile): a reinstall after the change
    * added a dependency, whose lockfile update belongs to the change. Other rewrites are put back.
@@ -478,7 +487,7 @@ export async function runSetup(
       worktree,
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
-    if (fail && problems.length) throw fail(problems.join(' '));
+    if (fail && problems.length) throw fail(problems.join(' '), true);
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
       return {

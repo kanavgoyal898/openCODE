@@ -422,6 +422,29 @@ describe('implementItem', () => {
     expect(currentImplementation(deps, item.id)?.record.fixStopped).toBeNull();
   });
 
+  it("a re-check whose setup can't undo its changes makes the next one wait for a clean tree", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    let breaks = false;
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci' && breaks) {
+        rmSync(join(o.cwd, 'src.js'));
+        mkdirSync(join(o.cwd, 'src.js'));
+      }
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await implementItem(deps, item.id);
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    breaks = true;
+    await expect(recheck()).rejects.toThrow(/couldn't undo it: src\.js/);
+    breaks = false;
+    await expect(recheck()).rejects.toThrow(/left changes openCODE couldn't undo/);
+  });
+
   it('a re-check after the user changed a dependency keeps the lockfile update', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });

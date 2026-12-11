@@ -443,6 +443,49 @@ describe('runSetup', () => {
     expect(readFileSync(join(copies, '0'), 'utf8')).toBe('tampered');
   });
 
+  it("keeps the snapshot's copies when a lost edit can't be saved under its name", async () => {
+    const src = join(base, 'src');
+    // Its saved name (the path, percent-encoded) is longer than a file name can be.
+    const name = `${'\u6587'.repeat(80)}.txt`;
+    writeFileSync(join(src, name), 'v\n');
+    git(src, 'add', '.');
+    git(src, 'commit', '-qm', 'long');
+    await mirror.sync();
+    wt = await mirror.worktree('impl-issue-5', 'main');
+    writeFileSync(join(wt, name), 'the user edit');
+    const err = await run(() => {
+      rmSync(join(wt, name));
+      mkdirSync(join(wt, name));
+    }).catch((e: unknown) => e as Error);
+    expect(err?.message).not.toMatch(/Your versions are saved/);
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
+  });
+
+  it('never copies a file through a linked folder into its snapshot', async () => {
+    const outside = mkdtempSync(join(base, 'outside-'));
+    writeFileSync(join(outside, 'a.ts'), 'not the worktree');
+    rmSync(join(wt, 'gen'), { recursive: true });
+    symlinkSync(outside, join(wt, 'gen'));
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const dead: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') return { exitCode: 0, timedOut: false, output: '' };
+      if (command.includes(' restore ')) return { exitCode: null, timedOut: true, output: '' };
+      return hostExecutor(command, o);
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: dead, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+    expect(readFileSync(`${copies}.txt`, 'utf8')).not.toContain('gen/a.ts');
+    for (const f of readdirSync(copies))
+      expect(readFileSync(join(copies, f), 'utf8')).not.toBe('not the worktree');
+  });
+
   it("runs the install when a file of the user's can't be read, and keeps the others", async () => {
     writeFileSync(join(wt, 'README.md'), 'the user edit');
     writeFileSync(join(wt, 'secret.bin'), 'x');

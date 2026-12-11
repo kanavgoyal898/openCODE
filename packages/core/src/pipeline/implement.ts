@@ -788,15 +788,23 @@ export async function recheckImplementation(
     // they did, the lockfile update is kept in the worktree for the user's commit.
     const setupCommand = commands.find((c) => c.kind === 'setup');
     const mirror = deps.mirrorFor(repo);
+    let broke = false;
     const setup = setupCommand
       ? await runSetup(
           mirror,
           cur.record.worktree,
           setupCommand,
           { exec: sandbox.exec, env, ...sandbox.setupDirs },
-          (m) => new ImplementError(m),
+          (m, changed) => ((broke ||= !!changed), new ImplementError(m)),
           await dependenciesChanged(mirror, cur.record.worktree, cur.record.commitSha ?? cur.record.baseSha),
-        )
+        ).catch((err: unknown) => {
+          // Left changes it couldn't undo: recorded, so the next re-check waits for a clean tree.
+          if (broke) {
+            const record: ImplementRecord = { ...cur.record, checks: [], fixStopped: SETUP_BROKE };
+            replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
+          }
+          throw err;
+        })
       : null; // setup is off now: an old result would describe something that no longer runs
     const checks = await runChecks(
       cur.record.worktree,

@@ -99,7 +99,8 @@ if (op === 'snapshot') {
   // it against the digest; the restore then trusts a copy only if it still has its hash.
   const copied = {};
   m.paths.forEach((p, i) => {
-    const st = safe(p) ? lst(p) : null;
+    // Never through a linked folder: what is behind it isn't the user's worktree file.
+    const st = safe(p) && realFolders(p) ? lst(p) : null;
     if (!st || !st.isFile()) return;
     // A file it can't read (no permission) is left out, as a deletion is: never written back.
     try {
@@ -167,7 +168,9 @@ if (op === 'snapshot') {
       if (e.untrusted) continue;
       try {
         fs.copyFileSync(path.join(m.snap, String(e.i)), path.join(dir, encodeURIComponent(e.path)));
-      } catch {}
+      } catch {
+        result.saved = false; // not all there: openCODE keeps the snapshot's copies instead
+      }
     }
   }
   result.lost = listed(lost.map((e) => e.path));
