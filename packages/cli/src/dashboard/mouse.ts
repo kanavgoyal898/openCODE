@@ -24,11 +24,13 @@ const MOTION = 32;
 const WHEEL = 64;
 const ON = `${ESC}[?1002h${ESC}[?1006h`;
 const OFF = `${ESC}[?1006l${ESC}[?1002l`;
+/** How long an escape at the end of the input waits for the rest of a report before Ink gets it. */
+const ESC_WAIT_MS = 50;
 
 /**
  * Split terminal input into the keys (for Ink) and the mouse reports in it. The wheel becomes
  * arrow keys, as terminals send in the alternate screen without mouse reporting. `rest` is a
- * report cut off at the end, to put in front of the next chunk.
+ * report cut off at the end (or an escape that may start one), to put in front of the next chunk.
  */
 export function splitMouse(input: string): { text: string; events: MouseEvent[]; rest: string } {
   const events: MouseEvent[] = [];
@@ -43,9 +45,7 @@ export function splitMouse(input: string): { text: string; events: MouseEvent[];
     });
     return '';
   });
-  // Only a cut-off report (`ESC [ <`...) waits; a lone ESC or `ESC [` could be a key, so Ink gets it.
-  const partial = PARTIAL.exec(text)?.[0] ?? '';
-  const rest = partial.startsWith(`${ESC}[<`) ? partial : '';
+  const rest = PARTIAL.exec(text)?.[0] ?? '';
   text = text.slice(0, text.length - rest.length);
   return { text, events, rest };
 }
@@ -59,10 +59,28 @@ export function installMouse(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
   const original = stdin.read;
   const read = original.bind(stdin);
   let carry = '';
+  // An escape key and the start of a report look the same; if nothing follows within
+  // ESC_WAIT_MS, what was held back is a key, and Ink reads it on the next 'readable'.
+  let timer: NodeJS.Timeout | undefined;
+  let flush = false;
   stdin.read = ((size?: number) => {
+    clearTimeout(timer);
+    if (flush) {
+      flush = false;
+      const held = carry;
+      carry = '';
+      if (held) return held;
+    }
     for (;;) {
       const chunk: unknown = read(size);
-      if (chunk === null) return null;
+      if (chunk === null) {
+        if (carry)
+          timer = setTimeout(() => {
+            flush = true;
+            stdin.emit('readable');
+          }, ESC_WAIT_MS);
+        return null;
+      }
       const r = splitMouse(carry + String(chunk));
       carry = r.rest;
       for (const e of r.events) for (const l of listeners) l(e);
@@ -87,6 +105,7 @@ export function installMouse(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
       }
     },
     dispose() {
+      clearTimeout(timer);
       off();
       process.off('exit', off);
       stdin.read = original;
