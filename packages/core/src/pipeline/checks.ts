@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -313,7 +314,12 @@ function keepSaved(
     try {
       renameSync(saved, to);
     } catch {
-      cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
+      try {
+        cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
+      } catch (e) {
+        rmSync(to, { recursive: true, force: true }); // no half copy left to be taken for whole
+        throw e;
+      }
     }
     if (!realFolderAt(to)) throw new Error('not a folder');
     return to;
@@ -431,6 +437,27 @@ export async function runSetup(
         outputTail: message,
       };
     }
+    const keepVerified = (folder: string) => {
+      const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
+      let kept = 0;
+      let complete = true;
+      for (const name of readdirSync(folder)) {
+        const file = join(folder, name);
+        let ok = false;
+        try {
+          const i = userFiles.indexOf(decodeURIComponent(name));
+          ok = i >= 0 && !!hashes?.[i] && !!lstatSync(file).isFile() && sha(file) === hashes[i];
+        } catch {
+          // unreadable, or a name that isn't one of the user's files: not theirs to offer
+        }
+        if (ok) kept++;
+        else {
+          complete = false;
+          rmSync(file, { recursive: true, force: true });
+        }
+      }
+      return { kept, complete };
+    };
     const keepCopies = (snap: string) => {
       const moved = keepSaved(snap, opts);
       if (!moved) return '';
@@ -479,13 +506,17 @@ export async function runSetup(
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
       // A folder the script says it couldn't make is someone else's: left where it is.
       const kept = !done || done.saved !== false ? keepSaved(saveTo, opts) : null;
-      const saved = kept && 'to' in kept ? kept.to : null;
+      // Each saved file is the user's only if it still has its snapshot hash: it sat where
+      // sandboxed processes write. Anything else (changed, a link) is removed, never offered.
+      const verified = kept && 'to' in kept ? keepVerified(kept.to) : null;
+      const saved = verified?.kept && kept && 'to' in kept ? kept.to : null;
       const instead = kept && 'instead' in kept ? ` (${opts.saveDir} couldn't be used: ${kept.instead})` : '';
       const savedNote = saved ? ` Your versions are saved in ${saved}${instead}.` : '';
-      const notSaved = !!kept && 'error' in kept;
-      if (notSaved) {
+      if (kept && 'error' in kept) {
         problem(`openCODE couldn't save the edits it couldn't put back in ${opts.saveDir}: ${kept.error}.`);
       }
+      // Not all of it saved, or not as it was: the snapshot's copies are kept as well.
+      const notSaved = (!!kept && 'error' in kept) || (!!verified && !verified.complete);
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       // The restore may not have run, or couldn't save what it lost: keep the snapshot's copies
