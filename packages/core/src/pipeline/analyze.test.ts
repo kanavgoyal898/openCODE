@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -406,11 +406,29 @@ describe('planItem', () => {
     };
     const res = await planItem(deps, pr.id);
     const call = callsFor(PlanOutputSchema)[0]![0];
-    expect(call.cwd).toContain(join('wt', 'pr-2'));
+    expect(call.cwd.endsWith(join('wt', 'pr'))).toBe(true);
     expect(call.prompt).toContain(`git diff ${base.slice(0, 12)}...HEAD`);
     expect(call.prompt).toContain('feature.ts');
     expect(res.drafts.map((d) => d.type).sort()).toEqual(['comment', 'review']);
     expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
+  });
+
+  it('analyses every PR in one shared worktree, each at its own head', async () => {
+    // One worktree per PR would keep a full checkout of the repo for every PR ever analysed.
+    const heads: string[] = [];
+    for (const n of [2, 3]) {
+      git(src, 'switch', '-qc', `feature-${n}`, 'main');
+      heads.push(commit(`feature-${n}.ts`, `export const x = ${n};\n`));
+      git(src, 'update-ref', `refs/pull/${n}/head`, heads.at(-1)!);
+    }
+    git(src, 'switch', '-q', 'main');
+    for (const n of [2, 3]) await planItem(deps, addIssue({ number: n, pull_request: {} }).id);
+    const cwds = callsFor(PlanOutputSchema).map(([o]) => o.cwd);
+    expect(new Set(cwds).size).toBe(1);
+    expect(readdirSync(join(reposDir, 'o', 'r', 'wt')).filter((d) => d.startsWith('pr'))).toEqual(['pr']);
+    // The second PR's run found its own head, not the first PR's files.
+    expect(git(cwds[0]!, 'rev-parse', 'HEAD')).toBe(heads[1]);
+    expect(existsSync(join(cwds[0]!, 'feature-2.ts'))).toBe(false);
   });
 });
 

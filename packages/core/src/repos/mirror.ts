@@ -22,7 +22,7 @@ const SETUP_MARK = '# openCODE: paths a setup step created';
  * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
  *
  *   mirror.git/        bare, blobless partial clone (blobs fetched on demand)
- *   wt/<label>/        detached git worktrees, e.g. `analysis`, `pr-42`, `issue-7`
+ *   wt/<label>/        detached git worktrees, e.g. `analysis`, `pr`, `impl-issue-7`
  *
  * Analysis always runs in a worktree reset to a known commit, never in the user's own checkout.
  */

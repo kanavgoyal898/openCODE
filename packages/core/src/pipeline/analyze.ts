@@ -186,7 +186,9 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     const baseSha = await mirror.mergeBase(rev, headSha);
     pr = { baseSha, diffStat: await mirror.diffStat(baseSha, headSha) };
     rev = headSha;
-    label = `pr-${item.number}`;
+    // One worktree for all PRs: a repo's jobs never overlap and every run resets it to its own
+    // head, while a worktree per PR would keep a full checkout for each PR ever analysed.
+    label = 'pr';
   }
 
   const ctx: ItemContext = {
