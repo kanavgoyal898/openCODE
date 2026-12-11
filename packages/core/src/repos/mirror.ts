@@ -22,7 +22,7 @@ const SETUP_MARK = '# openCODE: paths a setup step created';
  * Local copies of watched repos, under `<reposDir>/<owner>/<name>/`:
  *
  *   mirror.git/        bare, blobless partial clone (blobs fetched on demand)
- *   wt/<label>/        detached git worktrees, e.g. `analysis`, `pr-42`, `issue-7`
+ *   wt/<label>/        detached git worktrees, e.g. `analysis`, `pr`, `impl-issue-7`
  *
  * Analysis always runs in a worktree reset to a known commit, never in the user's own checkout.
  */
@@ -527,17 +527,35 @@ export class RepoMirror {
 
   async removeWorktree(label: string): Promise<void> {
     const path = this.worktreePath(label);
+    await this.locked(() => this.dropWorktree(path));
+  }
+
+  /**
+   * Remove every worktree whose label matches `pattern`. One that can't be removed doesn't stop
+   * the others; the first failure is thrown once all were tried.
+   */
+  async removeWorktrees(pattern: RegExp): Promise<void> {
+    const dir = join(this.root, 'wt');
+    if (!existsSync(dir)) return;
+    const labels = readdirSync(dir).filter((l) => pattern.test(l) && SAFE_SEGMENT.test(l));
+    if (!labels.length) return;
     await this.locked(async () => {
-      rmSync(this.excludesFile(path), { force: true });
-      if (!existsSync(path)) return;
-      // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
-      if (!this.worktreeIntact(path)) {
-        rmSync(path, { recursive: true, force: true });
-        await this.git(['worktree', 'prune']);
-        return;
-      }
-      await this.git(['worktree', 'remove', '--force', path]);
+      const failures: unknown[] = [];
+      for (const l of labels) await this.dropWorktree(this.worktreePath(l)).catch((e) => failures.push(e));
+      if (failures.length) throw failures[0];
     });
+  }
+
+  private async dropWorktree(path: string): Promise<void> {
+    rmSync(this.excludesFile(path), { force: true });
+    if (!existsSync(path)) return;
+    // git won't remove a worktree whose .git was tampered with: delete it and prune instead.
+    if (!this.worktreeIntact(path)) {
+      rmSync(path, { recursive: true, force: true });
+      await this.git(['worktree', 'prune']);
+      return;
+    }
+    await this.git(['worktree', 'remove', '--force', path]);
   }
 
   /** Delete the mirror and all worktrees from disk. */

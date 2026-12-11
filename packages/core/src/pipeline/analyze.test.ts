@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -406,15 +406,107 @@ describe('planItem', () => {
     };
     const res = await planItem(deps, pr.id);
     const call = callsFor(PlanOutputSchema)[0]![0];
-    expect(call.cwd).toContain(join('wt', 'pr-2'));
+    expect(call.cwd.endsWith(join('wt', 'pr'))).toBe(true);
     expect(call.prompt).toContain(`git diff ${base.slice(0, 12)}...HEAD`);
     expect(call.prompt).toContain('feature.ts');
     expect(res.drafts.map((d) => d.type).sort()).toEqual(['comment', 'review']);
     expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
   });
+
+  it('analyses every PR in one shared worktree, each at its own head', async () => {
+    // One worktree per PR would keep a full checkout of the repo for every PR ever analysed.
+    const heads: string[] = [];
+    for (const n of [2, 3]) {
+      git(src, 'switch', '-qc', `feature-${n}`, 'main');
+      heads.push(commit(`feature-${n}.ts`, `export const x = ${n};\n`));
+      git(src, 'update-ref', `refs/pull/${n}/head`, heads.at(-1)!);
+    }
+    git(src, 'switch', '-q', 'main');
+    for (const n of [2, 3]) await planItem(deps, addIssue({ number: n, pull_request: {} }).id);
+    const cwds = callsFor(PlanOutputSchema).map(([o]) => o.cwd);
+    expect(new Set(cwds).size).toBe(1);
+    expect(readdirSync(join(reposDir, 'o', 'r', 'wt')).filter((d) => d.startsWith('pr'))).toEqual(['pr']);
+    // The second PR's run found its own head, not the first PR's files.
+    expect(git(cwds[0]!, 'rev-parse', 'HEAD')).toBe(heads[1]);
+    expect(existsSync(join(cwds[0]!, 'feature-2.ts'))).toBe(false);
+  });
+
+  it('removes the worktrees PRs had before they shared one', async () => {
+    const mirror = new RepoMirror({ owner: 'o', name: 'r' }, { reposDir, url: `file://${src}` });
+    await mirror.sync();
+    await mirror.worktree('pr-9', 'main');
+    await mirror.worktree('impl-pr-9', 'main');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'x\n'));
+    await planItem(deps, addIssue({ number: 2, pull_request: {} }).id);
+    const wt = join(reposDir, 'o', 'r', 'wt');
+    expect(readdirSync(wt).sort()).toEqual(['analysis', 'impl-pr-9', 'pr']);
+    expect(git(mirror.gitDir, 'worktree', 'list')).not.toContain(join('wt', 'pr-9'));
+  });
+
+  it('still analyses PRs when an old worktree cannot be removed', async () => {
+    const stuck = join(reposDir, 'o', 'r', 'wt', 'pr-7', 'locked');
+    mkdirSync(stuck, { recursive: true });
+    writeFileSync(join(stuck, 'f'), 'x');
+    chmodSync(stuck, 0o555);
+    // Listed after the stuck one: still removed.
+    mkdirSync(join(reposDir, 'o', 'r', 'wt', 'pr-8'));
+    try {
+      git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'x\n'));
+      const res = await planItem(deps, addIssue({ number: 2, pull_request: {} }).id);
+      expect(res.analysis.stage).toBe('plan');
+      expect(existsSync(join(reposDir, 'o', 'r', 'wt', 'pr-8'))).toBe(false);
+    } finally {
+      chmodSync(stuck, 0o755);
+    }
+  });
 });
 
 describe('refineItem', () => {
+  const pullRequest = (n: number) => {
+    git(src, 'update-ref', `refs/pull/${n}/head`, commit(`feature-${n}.ts`, 'x\n'));
+    return addIssue({ number: n, pull_request: {} });
+  };
+  const wtDir = () => join(reposDir, 'o', 'r', 'wt');
+
+  it('resumes a PR plan in the worktree its session was made in', async () => {
+    const pr = pullRequest(2);
+    const plan = await planItem(deps, pr.id);
+    expect(plan.analysis.output).toMatchObject({ worktree: 'pr' });
+    const res = await refineItem(deps, pr.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr'))).toBe(true);
+    expect(res.analysis.output).toMatchObject({ worktree: 'pr' });
+  });
+
+  it("resumes a PR plan from before PRs shared a worktree in that PR's own", async () => {
+    // Claude Code finds a session by the folder it was made in: such a plan's is `wt/pr-<n>`.
+    const pr = pullRequest(2);
+    const { analysis } = await planItem(deps, pr.id);
+    const { worktree: _w, ...legacy } = analysis.output as Record<string, unknown>;
+    h.db.update(analyses).set({ output: legacy }).where(eq(analyses.id, analysis.id)).run();
+    const res = await refineItem(deps, pr.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr-2'))).toBe(true);
+    // Its session stays there: the next refinement goes back to it.
+    expect(res.analysis.output).toMatchObject({ worktree: 'pr-2' });
+    // The next PR job removes that worktree again.
+    await planItem(deps, pullRequest(3).id);
+    expect(existsSync(join(wtDir(), 'pr-2'))).toBe(false);
+  });
+
+  it("never resumes in a worktree that isn't an analysis one, whatever the stored plan says", async () => {
+    // A restored backup could name an implementation worktree, which a reset would wipe.
+    const pr = pullRequest(2);
+    const { analysis } = await planItem(deps, pr.id);
+    for (const worktree of ['impl-pr-2', 'pr-3', 'repro-pr-2']) {
+      h.db
+        .update(analyses)
+        .set({ output: { ...(analysis.output as object), worktree } })
+        .where(eq(analyses.id, analysis.id))
+        .run();
+      await refineItem(deps, pr.id, `try ${worktree}`);
+      expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr-2'))).toBe(true);
+    }
+  });
+
   it('resumes the plan session with the request and new comments', async () => {
     const item = addIssue({ number: 1 });
     await expect(refineItem(deps, item.id, 'smaller please')).rejects.toBeInstanceOf(AnalysisError);
