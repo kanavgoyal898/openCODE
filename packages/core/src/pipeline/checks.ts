@@ -214,7 +214,8 @@ export function scanExcluded(
     seen.set(rel, `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.ino}`);
     return seen.size <= max;
   };
-  return excluded.every((e) => visit(e.replace(/\/+$/, ''))) ? seen : null;
+  // A folder is listed with one trailing slash, as git lists it.
+  return excluded.every((e) => visit(e.endsWith('/') ? e.slice(0, -1) : e)) ? seen : null;
 }
 
 /** The files in `after` that are new or changed since `before` (worktree-relative). */
