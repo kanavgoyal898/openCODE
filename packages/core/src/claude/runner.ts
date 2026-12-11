@@ -235,14 +235,29 @@ export const MAX_KEPT_LINE = 64 * 1024 * 1024;
 const TRANSCRIPT = /^\s*\{\s*"type"\s*:\s*"(system|assistant|user|stream_event)"/;
 const HEAD = 48;
 /**
- * A tool's name, or a path key, in an assistant line. A tool's input keys come in the order the
- * model chose, so a file tool's path is the first path key after its name, wherever it is.
- * Unescaped quotes are JSON structure: text inside a string can't match.
+ * A tool call's start, its id, its name, or a path key, in an assistant line. A tool's input keys
+ * come in the order the model chose, so a file tool's path is the first path key after its name,
+ * wherever it is. A call's own keys come as `type, id, name, input`: an id is the call's only
+ * when it follows the call's start. Unescaped quotes are JSON structure: text inside a string
+ * can't match.
  */
-const TOOL_KEY = /"name":"((?:[^"\\]|\\.)*)"|"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
+const TOOL_KEY =
+  /("type":"tool_use")|"id":"((?:[^"\\]|\\.)*)"|"name":"((?:[^"\\]|\\.)*)"|"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 /** How much of an assistant line is kept for that scan: enough for a call, never the content. */
 const SCAN_WINDOW = 4096;
+/**
+ * Lines of tool results are read whole up to this size, to see which calls failed. A failure is a
+ * short error text; a larger line (a big file read) isn't read, and its calls count as written.
+ */
+const MAX_RESULTS_LINE = 1024 * 1024;
+const ResultsLine = z.object({
+  message: z.object({
+    content: z.array(
+      z.object({ type: z.string(), tool_use_id: z.string(), is_error: z.boolean() }).partial(),
+    ),
+  }),
+});
 
 /**
  * Reads `--output-format stream-json` incrementally. It keeps the result envelope (whose keys
@@ -253,14 +268,26 @@ export class ClaudeStreamReader {
   resultLine: string | null = null;
   limits: ClaudeLimits | undefined;
   tooLarge = false;
-  /** Paths given to Claude's file-writing tools, found while assistant lines stream past. */
-  readonly filesWritten = new Set<string>();
   private scan: string | null = null;
   private inFileTool = false;
+  /** The current call's id, once seen after its start. */
+  private callId: string | null = null;
+  private calls: { id: string | null; path: string }[] = [];
+  private failed = new Set<string>();
+  private results = false;
   private head = '';
   private decided = false;
   private kept: string[] | null = null;
   private keptSize = 0;
+
+  /**
+   * Paths given to Claude's file-writing tools, found while assistant lines stream past, without
+   * the calls that failed. A call with no result, or one whose result wasn't read, is kept: the
+   * list may hold a file that didn't change, never miss one that did.
+   */
+  get filesWritten(): Set<string> {
+    return new Set(this.calls.filter((c) => !(c.id !== null && this.failed.has(c.id))).map((c) => c.path));
+  }
 
   push(data: string): void {
     let from = 0;
@@ -287,6 +314,10 @@ export class ClaudeStreamReader {
     if (this.scan !== null) this.scanMore(text);
     if (!this.kept) return;
     this.keptSize += text.length;
+    if (this.results && this.keptSize > MAX_RESULTS_LINE) {
+      this.kept = null;
+      return;
+    }
     if (this.keptSize > MAX_KEPT_LINE) {
       this.tooLarge = true;
       this.kept = null;
@@ -298,10 +329,14 @@ export class ClaudeStreamReader {
   private decide() {
     this.decided = true;
     const t = this.head.trimStart();
-    this.kept = t.startsWith('{') && !TRANSCRIPT.test(t) ? [this.head] : null;
+    const kind = TRANSCRIPT.exec(t)?.[1];
+    // Tool results are kept (when small) only to see which calls failed.
+    this.results = kind === 'user';
+    this.kept = t.startsWith('{') && (!kind || this.results) ? [this.head] : null;
     this.keptSize = this.head.length;
+    if (this.results && this.keptSize > MAX_RESULTS_LINE) this.kept = null;
     // Assistant lines are scanned for file-writing tool calls as they pass, never kept whole.
-    this.scan = TRANSCRIPT.exec(t)?.[1] === 'assistant' ? '' : null;
+    this.scan = kind === 'assistant' ? '' : null;
     if (this.scan !== null) this.scanMore(this.head);
   }
 
@@ -312,13 +347,22 @@ export class ClaudeStreamReader {
     for (const m of window.matchAll(TOOL_KEY)) {
       if (m.index + m[0].length <= seen) continue; // whole in the earlier text: already counted
       if (m[1] !== undefined) {
-        this.inFileTool = FILE_TOOLS.has(m[1]);
+        this.callId = null;
+        this.inFileTool = false;
+        continue;
+      }
+      if (m[2] !== undefined) {
+        this.callId ??= m[2];
+        continue;
+      }
+      if (m[3] !== undefined) {
+        this.inFileTool = FILE_TOOLS.has(m[3]);
         continue;
       }
       if (!this.inFileTool) continue;
       this.inFileTool = false;
       try {
-        this.filesWritten.add(JSON.parse(`"${m[2]}"`) as string);
+        this.calls.push({ id: this.callId, path: JSON.parse(`"${m[4]}"`) as string });
       } catch {
         // not a whole JSON string: ignored
       }
@@ -332,6 +376,9 @@ export class ClaudeStreamReader {
     this.head = '';
     this.scan = null;
     this.inFileTool = false;
+    this.callId = null;
+    const results = this.results;
+    this.results = false;
     this.decided = false;
     this.kept = null;
     this.keptSize = 0;
@@ -340,6 +387,12 @@ export class ClaudeStreamReader {
     try {
       msg = JSON.parse(line);
     } catch {
+      return;
+    }
+    if (results) {
+      const parsed = ResultsLine.safeParse(msg);
+      for (const r of parsed.success ? parsed.data.message.content : [])
+        if (r.type === 'tool_result' && r.is_error === true && r.tool_use_id) this.failed.add(r.tool_use_id);
       return;
     }
     const type = (msg as { type?: unknown } | null)?.type;

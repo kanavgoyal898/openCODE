@@ -307,6 +307,52 @@ describe('ClaudeStreamReader', () => {
     }
   });
 
+  it("leaves out a file call that failed, and keeps any call it can't be sure of", () => {
+    const tool = (id: string | undefined, name: string, path: string) =>
+      id === undefined
+        ? { type: 'tool_use', name, input: { file_path: path }, id: 'late' } // the id after the input
+        : { type: 'tool_use', id, name, input: { file_path: path } };
+    const said = (...blocks: object[]) =>
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_1', content: blocks } });
+    // Claude Code writes a result's keys in more than one order.
+    const failed = (id: string) => ({
+      type: 'tool_result',
+      content: '<tool_use_error>no</tool_use_error>',
+      is_error: true,
+      tool_use_id: id,
+    });
+    const results = (...blocks: object[]) => JSON.stringify({ type: 'user', message: { content: blocks } });
+    const stream =
+      [
+        said(tool('e1', 'Edit', '/wt/failed.ts')),
+        results(failed('e1')),
+        said(tool('w1', 'Write', '/wt/ok.ts')),
+        results({ tool_use_id: 'w1', type: 'tool_result', content: 'done', is_error: false }),
+        said(tool('t1', 'Edit', '/wt/twice.ts')),
+        results(failed('t1')),
+        said(tool('t2', 'Edit', '/wt/twice.ts')), // no result: the run stopped during the call
+        // A call whose id comes after its input can't be paired: kept, never given the one before.
+        said(tool('e2', 'Edit', '/wt/e2.ts'), tool(undefined, 'Write', '/wt/unordered.ts')),
+        results(failed('e2'), failed('late')),
+        // A results line too large to read whole: its failures aren't seen, so the call is kept.
+        said(tool('h1', 'Edit', '/wt/huge-line.ts')),
+        results({ type: 'tool_result', tool_use_id: 'r1', content: 'x'.repeat(1_100_000) }, failed('h1')),
+        envelope,
+      ].join('\n') + '\n';
+    for (const size of [1, 7, 4096, stream.length]) {
+      const r = new ClaudeStreamReader();
+      for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
+      r.end();
+      expect([...r.filesWritten].sort()).toEqual([
+        '/wt/huge-line.ts',
+        '/wt/ok.ts',
+        '/wt/twice.ts',
+        '/wt/unordered.ts',
+      ]);
+      expect(r.resultLine).toBe(envelope);
+    }
+  });
+
   it('reads a last line with no newline, and says when a line it needs is too large', () => {
     const r = new ClaudeStreamReader();
     r.push(envelope);
