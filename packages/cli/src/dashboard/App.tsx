@@ -156,8 +156,21 @@ export function Dashboard(props: DashboardProps) {
   const [connState, setConnState] = useState<ConnState>('connecting');
   /** The repos pane's width once the user has resized it ([ ] or a mouse drag); saved in config. */
   const [reposWidth, setReposWidth] = useState<number>();
-  /** The width config holds, so an unchanged one isn't saved again. */
-  const savedReposWidth = useRef<number | 'auto'>('auto');
+  /** The width config holds (null: unknown), so an unchanged one isn't saved again. */
+  const savedReposWidth = useRef<number | 'auto' | null>(null);
+  /** The width the user chose in this session, saved or not. */
+  const chosenReposWidth = useRef<number | undefined>(undefined);
+  const reposWidthRef = useRef(reposWidth);
+  reposWidthRef.current = reposWidth;
+  const saveReposWidth = (c: Conn | null | undefined, w: number) => {
+    if (!c || w === savedReposWidth.current) return;
+    savedReposWidth.current = w;
+    // Saved at once, not after a pause, so quitting right after a resize can't lose it.
+    c.call('config.update', { patch: { dashboard: { reposWidth: w } } }).catch((err: unknown) => {
+      savedReposWidth.current = null;
+      toast(describeError(err), 'error');
+    });
+  };
   const [connError, setConnError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -249,12 +262,15 @@ export function Dashboard(props: DashboardProps) {
         setConnError(null);
         setConnState('connected');
         refresh();
-        // The repos pane width saved by an earlier session (an older daemon has no such key).
+        // The repos pane width saved by an earlier session (an older daemon has no such key). A
+        // width the user chose in this session wins: it was never saved, or is newer than this.
         c.call<{ dashboard?: { reposWidth?: unknown } }>('config.get').then(
           (cfg) => {
             const w = cfg.dashboard?.reposWidth;
             savedReposWidth.current = typeof w === 'number' ? w : 'auto';
-            setReposWidth(typeof w === 'number' ? w : undefined);
+            const chosen = chosenReposWidth.current;
+            if (chosen === undefined) setReposWidth(typeof w === 'number' ? w : undefined);
+            else saveReposWidth(c, chosen);
           },
           () => {},
         );
@@ -605,40 +621,43 @@ export function Dashboard(props: DashboardProps) {
   const layout = paneLayout(columns, ui.pane, repoLabel, reposWidth);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  /** Show the repos pane `raw` columns wide (within bounds); `save` keeps it for next time. */
-  const resizeRepos = (raw: number, save: boolean) => {
+  /**
+   * Show the repos pane `raw` columns wide (undefined: fit the names); the layout keeps it within
+   * bounds. `save` (three panes only) makes it the user's width, kept for next time.
+   */
+  const resizeRepos = (raw: number | undefined, save: boolean) => {
+    if (!save || raw === undefined) return setReposWidth(raw);
     const w = paneLayout(columns, ui.pane, repoLabel, raw).repos;
     setReposWidth(w);
-    if (!save || !conn || w === savedReposWidth.current) return;
-    savedReposWidth.current = w;
-    // Saved at once, not after a pause, so quitting right after a resize can't lose it.
-    conn
-      .call('config.update', { patch: { dashboard: { reposWidth: w } } })
-      .catch((err: unknown) => toast(describeError(err), 'error'));
+    chosenReposWidth.current = w;
+    saveReposWidth(conn, w);
   };
   const resizeRef = useRef(resizeRepos);
   resizeRef.current = resizeRepos;
-  // Dragging the border between the repos and the items resizes the repos pane; the release saves.
-  const dragging = useRef(false);
-  const dragX = useRef(0);
+  /** A drag of the border between the repos and the items: the width before it, and now. */
+  const drag = useRef<{ before: number | undefined; start: number; to: number } | null>(null);
   const { mouse } = props;
   useEffect(
     () =>
       mouse?.((e) => {
         const l = layoutRef.current;
+        const d = drag.current;
         if (latest.current.mode.type !== 'normal' || l.show.length < 3) {
-          dragging.current = false;
+          // A dialog opened or the terminal narrowed mid-drag: the drag is cancelled.
+          if (d) resizeRef.current(d.before, false);
+          drag.current = null;
           return;
         }
         // The repos pane's right border is column `l.repos`, the items pane's left one the next.
         if (e.type === 'press') {
-          dragging.current = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
-          dragX.current = l.repos;
+          const onEdge = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
+          drag.current = onEdge ? { before: reposWidthRef.current, start: l.repos, to: l.repos } : null;
         } else if (e.type === 'release') {
-          if (dragging.current) resizeRef.current(dragX.current, true);
-          dragging.current = false;
-        } else if (dragging.current) {
-          dragX.current = e.x;
+          // A click that didn't move the border keeps the width as it was (`auto` stays `auto`).
+          if (d && d.to !== d.start) resizeRef.current(d.to, true);
+          drag.current = null;
+        } else if (d) {
+          d.to = e.x;
           resizeRef.current(e.x, false);
         }
       }),
