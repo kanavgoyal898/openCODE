@@ -220,7 +220,7 @@ export function renderReproduceMd(r: {
     lines.push('', '## Files');
     for (const f of r.output.testFiles) lines.push(`- ${codeSpan(f.path)}: ${f.what}`);
   }
-  lines.push(...uncommittedSection(r.uncommittedWrites));
+  lines.push(...uncommittedSection(r.uncommittedWrites, true));
   if (r.run?.outputTail.trim()) {
     // The output comes from the repo's code: a fence longer than any backtick run in it can't be closed early.
     const longest = Math.max(0, ...(r.run.outputTail.match(/`+/g) ?? []).map((m) => m.length));

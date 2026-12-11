@@ -456,6 +456,26 @@ describe('implementItem', () => {
     expect(git(r.output.worktree, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor/patch.js');
   });
 
+  it('reports what a failed fix round wrote inside a setup folder, which undoing it leaves', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 1 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+      const fail = command === 'npm test';
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(first).mockImplementationOnce(async (o) => {
+      const file = join(o.cwd, 'vendor', 'half.js');
+      writeFileSync(file, 'by the failed round');
+      throw new ClaudeRunError('hit the cap', 'error_max_budget_usd', 0.2, 's', undefined, [file]);
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.fixStopped).toMatch(/^Fix round 1 failed: hit the cap/);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/half.js']);
+  });
+
   it('goes on without a failed setup taken from the profile, and records it', async () => {
     plan();
     // A profile's install command is Claude's reading of the README: it may not work here.

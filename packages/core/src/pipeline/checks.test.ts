@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -202,10 +202,19 @@ describe('writesKeptOut', () => {
       '/elsewhere/vendor/c.js',
       '/wt/odd[1]/d',
     ];
-    expect(writesKeptOut('/wt', excluded, files)).toEqual(['gen/out.ts', 'odd[1]/d', 'vendor/a.js']);
-    expect(writesKeptOut('/wt', [], files)).toEqual([]);
+    const all = () => true;
+    expect(writesKeptOut('/wt', excluded, files, all)).toEqual(['gen/out.ts', 'odd[1]/d', 'vendor/a.js']);
+    expect(writesKeptOut('/wt', [], files, all)).toEqual([]);
     // macOS spells temp folders two ways: Claude may report either.
     const real = realpathSync(dir);
-    expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')])).toEqual(['vendor/x']);
+    expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')], all)).toEqual(['vendor/x']);
+  });
+
+  it("leaves out a file that isn't there: a failed tool call, or one removed since", () => {
+    const wt = mkdtempSync(join(dir, 'wt-'));
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'kept.js'), 'x');
+    const files = [join(wt, 'vendor', 'kept.js'), join(wt, 'vendor', 'never-written.js')];
+    expect(writesKeptOut(wt, ['vendor/'], files)).toEqual(['vendor/kept.js']);
   });
 });

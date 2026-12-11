@@ -175,11 +175,13 @@ export async function dependenciesChanged(
 /**
  * Of the files Claude's tools wrote (absolute paths), those under a path a setup step excluded
  * from commits (worktree-relative): they exist in the worktree but no commit or diff has them.
+ * A tool call that failed, or a file removed since, is left out: only what is there now counts.
  */
 export function writesKeptOut(
   worktree: string,
   excluded: readonly string[],
   files: Iterable<string>,
+  exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
 ): string[] {
   if (!excluded.length) return [];
   let real = worktree;
@@ -197,7 +199,7 @@ export function writesKeptOut(
       const rel = relative(root, resolve(root, f));
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
       const p = rel.split(sep).join('/');
-      if (under(p)) out.add(p);
+      if (under(p) && exists(join(root, rel))) out.add(p);
       break;
     }
   }
@@ -256,6 +258,21 @@ function snapshotHashes(snapshot: { snap: string; digest: string }, stageDir: st
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** Move a folder the snapshot wrote to `to`, or null if it can't be moved whole. */
+function moveOut(from: string, to: string): string | null {
+  if (!lstatSync(from, { throwIfNoEntry: false })?.isDirectory()) return null;
+  try {
+    renameSync(from, to);
+  } catch {
+    try {
+      cpSync(from, to, { recursive: true, verbatimSymlinks: true }); // another file system
+    } catch {
+      return null;
+    }
+  }
+  return to;
 }
 
 /**
@@ -354,7 +371,10 @@ export async function runSetup(
     }
 
     const hashes = snapshot ? snapshotHashes(snapshot, opts.stageDir) : null;
-    if (snapshot && !hashes) {
+    // The copies leave the stage (the setup's TMPDIR, which an install may wipe) for the script's
+    // own folder, which the sandbox can read but not write, before the setup runs.
+    const snap = snapshot && hashes ? moveOut(snapshot.snap, join(dir, 'snap')) : null;
+    if (snapshot && !snap) {
       const message =
         "openCODE couldn't check its copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
       if (fail) throw fail(message); // the setup didn't run: nothing to keep out
@@ -385,8 +405,8 @@ export async function runSetup(
       const keepCopies = (snap: string) => {
         const moved = keepSaved(snap, opts);
         if (!moved || !('to' in moved)) return '';
-        // The list goes beside the folder, not in it: the folder came from the stage and may hold
-        // a planted link. Created new, never through a link; a failure only leaves it out.
+        // The list goes beside the folder, not in it, created new and never through a link (the
+        // folder was written in the sandbox); a failure only leaves it out.
         const list = `${moved.to}.txt`;
         const lines = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
         let fd: number | undefined;
@@ -404,11 +424,7 @@ export async function runSetup(
         }
         return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them).`;
       };
-      const done = await runScript(
-        'restore',
-        { entries, snap: snapshot?.snap ?? '', saveTo },
-        RESTORE_RESULT,
-      );
+      const done = await runScript('restore', { entries, snap: snap ?? '', saveTo }, RESTORE_RESULT);
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
       // A folder the script says it couldn't make is someone else's: left where it is.
       const kept = !done || done.saved !== false ? keepSaved(saveTo, opts) : null;
@@ -423,7 +439,7 @@ export async function runSetup(
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       // The restore may not have run, or couldn't save what it lost: keep the snapshot's copies
       // too, which the stage's removal would otherwise delete.
-      const copiesNote = snapshot && (!done || done.saved === false) ? keepCopies(snapshot.snap) : '';
+      const copiesNote = snap && (!done || done.saved === false) ? keepCopies(snap) : '';
       if (!done) {
         problem(
           `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copiesNote}`,

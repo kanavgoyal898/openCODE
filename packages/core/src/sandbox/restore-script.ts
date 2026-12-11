@@ -90,7 +90,8 @@ const place = (rel, write) => {
 };
 const result = {};
 if (op === 'snapshot') {
-  // The user's files as they are now, copied where only this script and its sandbox write.
+  // The user's files as they are now. openCODE moves the copies out of the sandbox's reach before
+  // the setup runs.
   // Only regular files: a deleted path or a symlink has nothing of the user's to copy.
   const dir = fs.mkdtempSync(path.join(m.stage, 'snap-'));
   // The copies' hashes go in a file beside them, and only that file's digest in the result (a short

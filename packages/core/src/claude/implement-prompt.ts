@@ -257,14 +257,20 @@ const checkLine = (c: RenderedCheck) => {
  * Files Claude wrote that no commit or diff has: they are under a path a setup step created,
  * which openCODE keeps out of commits (ADR 0015). Empty when there are none.
  */
-export function uncommittedSection(paths: readonly string[] | undefined): string[] {
+export function uncommittedSection(
+  paths: readonly string[] | undefined,
+  /** A reproduction's worktree is removed afterwards: the files went with it. */
+  removed = false,
+): string[] {
   if (!paths?.length) return [];
   return [
     '',
     '## Not committed',
     'Claude wrote these inside folders the setup step created, which openCODE keeps out of commits and diffs:',
     ...paths.map((p) => `- ${codeSpan(p)}`),
-    'Commit them by hand in the worktree (`git add -f`), or make the repo ignore or track that folder.',
+    removed
+      ? "They aren't in the stored diff, and they were removed with the reproduction's worktree. Make the repo ignore or track that folder, then reproduce again to keep them."
+      : 'Commit them by hand in the worktree (`git add -f`), or make the repo ignore or track that folder.',
   ];
 }
 

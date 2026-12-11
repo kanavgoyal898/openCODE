@@ -427,16 +427,16 @@ describe('runSetup', () => {
     expect(read('README.md')).toBe('staged\n');
   });
 
-  it("never writes back a copy the setup changed, and isn't fooled by a wiped temp folder", async () => {
+  it("keeps its copies out of the setup's reach: a wiped or rewritten temp folder loses nothing", async () => {
     writeFileSync(join(wt, 'README.md'), 'the user edit');
     const snaps = () => readdirSync(dirs.stageDir).filter((n) => n.startsWith('snap-'));
-    // The install rewrites openCODE's copy of the edit, then the file itself.
-    const err = await run(() => {
-      for (const d of snaps()) writeFileSync(join(dirs.stageDir, d, '0'), 'tampered');
+    // The install empties its TMPDIR (the stage), then rewrites the user's file.
+    await run(() => {
+      expect(snaps()).toEqual([]); // already moved out
+      for (const n of readdirSync(dirs.stageDir)) rmSync(join(dirs.stageDir, n), { recursive: true });
       writeFileSync(join(wt, 'README.md'), 'install output');
-    }).catch((e: unknown) => e as Error);
-    expect(err?.message).toMatch(/changed openCODE's copy of them, so they were not written back/);
-    expect(read('README.md')).not.toBe('tampered');
+    });
+    expect(read('README.md')).toBe('the user edit');
     // Wiping the temp folder alone loses nothing: the user's file is as they left it.
     writeFileSync(join(wt, 'README.md'), 'the user edit');
     await run(() => {

@@ -476,6 +476,8 @@ export async function implementItem(
       } catch (err) {
         // A failed fix round never loses the implementation it was fixing, nor its spend.
         const spent = err instanceof ClaudeRunError ? err.costUsd : 0;
+        // Undoing the round leaves files under excluded paths (git clean keeps ignored ones).
+        if (err instanceof ClaudeRunError) for (const f of err.filesWritten) written.add(f);
         try {
           if (err instanceof ClaudeRunError) {
             recordEvent(db, {

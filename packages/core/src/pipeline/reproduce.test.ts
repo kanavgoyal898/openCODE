@@ -132,6 +132,8 @@ describe('reproduceItem setup step', () => {
     });
     expect(r.record.uncommittedWrites).toEqual(['tests/fixtures/repro.test.js']);
     expect(r.analysis.outputMd).toContain('## Not committed');
+    expect(r.analysis.outputMd).toContain("removed with the reproduction's worktree"); // not `git add -f`
+    expect(r.analysis.outputMd).not.toContain('git add -f');
     expect(r.record.diff).not.toContain('tests/fixtures/repro.test.js');
   });
 

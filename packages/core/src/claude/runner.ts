@@ -142,6 +142,8 @@ export class ClaudeRunError extends Error {
     readonly sessionId: string | null,
     /** The Claude plan's usage, if reported before the run failed. */
     readonly limits?: ClaudeLimits,
+    /** Paths Claude's file tools were given before the run failed: they may be on disk. */
+    readonly filesWritten: string[] = [],
   ) {
     super(message);
   }
@@ -473,7 +475,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       res = parseEnvelope(raw);
     } catch (err) {
       if (err instanceof ClaudeRunError)
-        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId, limits);
+        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId, limits, [...filesWritten]);
       throw err;
     }
     costUsd += res.total_cost_usd;
@@ -487,6 +489,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
         costUsd,
         sessionId,
         limits,
+        [...filesWritten],
       );
     }
 
@@ -519,6 +522,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
         costUsd,
         sessionId,
         limits,
+        [...filesWritten],
       );
     }
     resume = sessionId;
