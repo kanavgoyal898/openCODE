@@ -515,15 +515,17 @@ export async function runSetup(
       if (kept && 'error' in kept) {
         problem(`openCODE couldn't save the edits it couldn't put back in ${opts.saveDir}: ${kept.error}.`);
       }
-      // Not all of it saved, or not as it was: the snapshot's copies are kept as well.
-      const notSaved = (!!kept && 'error' in kept) || (!!verified && !verified.complete);
+      // Saved only if the moved folder verifiably holds every edit the script saved there (a
+      // folder gone, emptied or changed holds less): otherwise the snapshot's copies are kept too.
+      const fullySaved =
+        !!done && !!verified?.complete && verified.kept === done.lostCount - done.untrustedCount;
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       // The restore may not have run, or couldn't save what it lost: keep the snapshot's copies
       // too, which the stage's removal would otherwise delete.
       // Copies the restore distrusted are kept too: the user decides what they are.
       const copiesNote =
-        snap && (!done || done.saved === false || done.untrustedCount > 0 || notSaved)
+        snap && (!done || done.untrustedCount > 0 || (done.lostCount > 0 && !fullySaved))
           ? keepCopies(snap)
           : '';
       if (!done) {

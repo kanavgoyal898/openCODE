@@ -502,34 +502,39 @@ describe('runSetup', () => {
     expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
   });
 
-  it('never offers a saved edit that changed before openCODE moved it', async () => {
-    writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
-    const racing: CommandExecutor = async (command, o) => {
-      if (command === 'npm ci') {
-        rmSync(join(wt, 'gen', 'a.ts'));
-        mkdirSync(join(wt, 'gen', 'a.ts'));
-        return { exitCode: 0, timedOut: false, output: '' };
-      }
-      const r = await hostExecutor(command, o);
-      if (command.includes(' restore ')) {
-        // What the setup left running rewrites the saved copy before openCODE moves it.
-        const manifest = /'([^']*restore\.json)'$/.exec(command)![1]!;
-        const { saveTo } = JSON.parse(readFileSync(manifest, 'utf8')) as { saveTo: string };
-        writeFileSync(join(saveTo, 'gen%2Fa.ts'), 'altered');
-      }
-      return r;
-    };
-    const err = await runSetup(
-      mirror,
-      wt,
-      setup(),
-      { exec: racing, env: process.env, ...dirs },
-      (m) => new Error(m),
-    ).catch((e: unknown) => e as Error);
-    expect(err?.message).not.toMatch(/Your versions are saved/);
-    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
-    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit'); // the trusted copy
-  });
+  it.each(['rewrite', 'empty', 'remove'] as const)(
+    'never offers a saved edit that changed before openCODE moved it, and keeps the copies (%s)',
+    async (alter) => {
+      writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
+      const racing: CommandExecutor = async (command, o) => {
+        if (command === 'npm ci') {
+          rmSync(join(wt, 'gen', 'a.ts'));
+          mkdirSync(join(wt, 'gen', 'a.ts'));
+          return { exitCode: 0, timedOut: false, output: '' };
+        }
+        const r = await hostExecutor(command, o);
+        if (command.includes(' restore ')) {
+          // What the setup left running rewrites the saved copy before openCODE moves it.
+          const manifest = /'([^']*restore\.json)'$/.exec(command)![1]!;
+          const { saveTo } = JSON.parse(readFileSync(manifest, 'utf8')) as { saveTo: string };
+          if (alter === 'rewrite') writeFileSync(join(saveTo, 'gen%2Fa.ts'), 'altered');
+          else if (alter === 'empty') rmSync(join(saveTo, 'gen%2Fa.ts'));
+          else rmSync(saveTo, { recursive: true });
+        }
+        return r;
+      };
+      const err = await runSetup(
+        mirror,
+        wt,
+        setup(),
+        { exec: racing, env: process.env, ...dirs },
+        (m) => new Error(m),
+      ).catch((e: unknown) => e as Error);
+      expect(err?.message).not.toMatch(/Your versions are saved/);
+      const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+      expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit'); // the trusted copy
+    },
+  );
 
   it("runs the install when a file of the user's can't be read, and keeps the others", async () => {
     writeFileSync(join(wt, 'README.md'), 'the user edit');
