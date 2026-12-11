@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.0](https://github.com/kanavgoyal898/openCODE/compare/v3.9.2...v3.10.0) (2026-12-11)
+
+
+### Features
+
+* **core:** report files Claude changes through Bash inside setup folders ([#113](https://github.com/kanavgoyal898/openCODE/issues/113)) ([517b870](https://github.com/kanavgoyal898/openCODE/commit/517b870e465f815eb6cd05e621ddbc198d6a2f5c))
+
 ## [3.9.2](https://github.com/kanavgoyal898/openCODE/compare/v3.9.1...v3.9.2) (2026-12-11)
 
 
