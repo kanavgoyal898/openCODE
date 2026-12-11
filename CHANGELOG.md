@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.9.2](https://github.com/kanavgoyal898/openCODE/compare/v3.9.1...v3.9.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **core:** leave failed file calls out of the uncommitted writes ([#111](https://github.com/kanavgoyal898/openCODE/issues/111)) ([06cfb25](https://github.com/kanavgoyal898/openCODE/commit/06cfb253cb1cd037b0bff78b5c87879ee4ca7c50))
+
 ## [3.9.1](https://github.com/kanavgoyal898/openCODE/compare/v3.9.0...v3.9.1) (2026-12-11)
 
 
