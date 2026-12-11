@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.9.0](https://github.com/kanavgoyal898/openCODE/compare/v3.8.0...v3.9.0) (2026-12-11)
+
+
+### Features
+
+* **core:** run setup's restore in the sandbox and report uncommitted writes ([#101](https://github.com/kanavgoyal898/openCODE/issues/101)) ([b668aa3](https://github.com/kanavgoyal898/openCODE/commit/b668aa3502d098cb476a332299374e8f7e5bd5b8))
+
 ## [3.8.0](https://github.com/kanavgoyal898/openCODE/compare/v3.7.0...v3.8.0) (2026-12-10)
 
 
