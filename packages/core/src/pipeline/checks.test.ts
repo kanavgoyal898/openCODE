@@ -203,7 +203,7 @@ describe('isDependencyFile', () => {
 });
 
 describe('scanExcluded and changedFiles', () => {
-  it('finds files changed or added under the excluded paths, past caches and links', () => {
+  it('finds files changed or added under the excluded paths, past caches and links', async () => {
     const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
     const outside = mkdtempSync(join(tmpdir(), 'opencode-scan-out-'));
     const put = (rel: string, text: string) => {
@@ -217,7 +217,7 @@ describe('scanExcluded and changedFiles', () => {
     put('src/tracked.ts', 'not excluded');
     symlinkSync(outside, join(wt, 'vendor', 'link'));
     const excluded = ['vendor/', 'gen.ts'];
-    const before = scanExcluded(wt, excluded)!;
+    const before = (await scanExcluded(wt, excluded))!;
     put('vendor/a.js', 'changed, longer');
     // Same size and the old times put back: the change time still says it changed.
     const { atime, mtime } = statSync(join(wt, 'vendor/same.js'));
@@ -230,15 +230,35 @@ describe('scanExcluded and changedFiles', () => {
     put('vendor/pkg/.vite/deps.js', 'cache');
     put('.cache/x', 'not excluded anyway');
     writeFileSync(join(outside, 'escaped.js'), 'through the link: not followed');
-    expect(changedFiles(before, scanExcluded(wt, excluded)!).sort()).toEqual([
+    expect(changedFiles(before, (await scanExcluded(wt, excluded))!).sort()).toEqual([
       'gen.ts',
       'vendor/a.js',
       'vendor/deep/new.js',
       'vendor/same.js',
     ]);
     // Too many files to scan: no answer rather than a partial one.
-    expect(scanExcluded(wt, excluded, 2)).toBeNull();
-    expect(scanExcluded(wt, [])).toEqual(new Map());
+    expect(await scanExcluded(wt, excluded, 2)).toBeNull();
+    expect(await scanExcluded(wt, [])).toEqual(new Map());
+  });
+
+  it('lets the daemon go on while it scans', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    mkdirSync(join(wt, 'vendor'));
+    for (let i = 0; i < 50; i++) writeFileSync(join(wt, 'vendor', `f${i}.js`), '');
+    let ran = false;
+    setImmediate(() => (ran = true));
+    expect((await scanExcluded(wt, ['vendor/']))?.size).toBe(50);
+    expect(ran).toBe(true);
+  });
+
+  it('never reads outside the worktree through a parent folder made a link', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    const host = mkdtempSync(join(tmpdir(), 'opencode-scan-host-'));
+    mkdirSync(join(host, 'node_modules'));
+    writeFileSync(join(host, 'node_modules', 'secret-name.txt'), 'host');
+    mkdirSync(join(wt, 'packages'));
+    symlinkSync(host, join(wt, 'packages', 'a'));
+    expect(await scanExcluded(wt, ['packages/a/node_modules/'])).toEqual(new Map());
   });
 });
 

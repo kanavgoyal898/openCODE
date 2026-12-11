@@ -327,11 +327,11 @@ export async function implementItem(
     // What Claude changes under the excluded paths some other way than its file tools (Bash) is
     // found by scanning them around each of its turns, never across openCODE's own commands.
     const scan = () => scanExcluded(worktree, mirror.excludedPaths(worktree));
-    const changedSince = (before: Map<string, string> | null) => {
-      const after = before && scan();
+    const changedSince = async (before: Map<string, string> | null) => {
+      const after = before && (await scan());
       return after ? changedFiles(before, after).map((p) => join(worktree, p)) : [];
     };
-    const beforeRun = scan();
+    const beforeRun = await scan();
     let result: ClaudeRunResult<ImplementOutput>;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -380,7 +380,7 @@ export async function implementItem(
     reservation.release(); // the spend is counted; the checks below can take a while
     let out = result.data as ImplementOutput;
     // What Claude's file tools wrote, across the run and its fix rounds (for `uncommittedWrites`).
-    const written = new Set([...(result.filesWritten ?? []), ...changedSince(beforeRun)]);
+    const written = new Set([...(result.filesWritten ?? []), ...(await changedSince(beforeRun))]);
     let { sessionId } = result;
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
@@ -469,7 +469,7 @@ export async function implementItem(
         reinstall = true;
       };
       let fix: ClaudeRunResult<ImplementOutput>;
-      const beforeRound = scan();
+      const beforeRound = await scan();
       try {
         fix = await (deps.runner ?? runClaude)({
           prompt: prompt(round),
@@ -502,7 +502,7 @@ export async function implementItem(
         } finally {
           roundBudget.release();
         }
-        for (const f of changedSince(beforeRound)) written.add(f);
+        for (const f of await changedSince(beforeRound)) written.add(f);
         costUsd += spent;
         fixRounds.push({ round, reason, costUsd: spent, checks: {}, failed: true });
         fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -527,7 +527,7 @@ export async function implementItem(
         output: tokens.output + fix.usage.outputTokens,
       };
       sessionId = fix.sessionId;
-      for (const f of [...(fix.filesWritten ?? []), ...changedSince(beforeRound)]) written.add(f);
+      for (const f of [...(fix.filesWritten ?? []), ...(await changedSince(beforeRound))]) written.add(f);
       const changed =
         (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim() !== previous ||
         (await mirror.git(['status', '--porcelain'], worktree)).trim() !== '';

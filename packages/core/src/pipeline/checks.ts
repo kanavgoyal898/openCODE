@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -180,42 +181,80 @@ const CACHE_DIRS = new Set(['.cache', '.vite', '.vitest', '__pycache__', '.pytes
 /** A scan of the excluded paths stops past this many files and gives no answer: bounded time and memory. */
 export const MAX_SCAN_FILES = 200_000;
 
+/** How many files and folders a scan looks at at once. */
+const SCAN_WORKERS = 16;
+
 /**
  * Each file under the paths a setup step excluded (worktree-relative, as `excludedPaths` gives
  * them), with what changes when it is written: size, times (the change time can't be set back)
- * and inode. Links aren't followed and cache folders are skipped. Taken before and after each of
- * Claude's turns, it finds what Claude changed there some other way than its file tools (Bash).
- * Null when there are more than `max` files.
+ * and inode. Taken before and after each of Claude's turns, it finds what Claude changed there
+ * some other way than its file tools (Bash). It runs on the host, outside the sandbox, so it
+ * follows no link: a root whose parent folder isn't the real folder of that name inside the
+ * worktree is skipped, and links below are recorded, not followed. Cache folders are skipped.
+ * Async, so the daemon goes on answering. Null when there are more than `max` files.
  */
-export function scanExcluded(
+export async function scanExcluded(
   worktree: string,
   excluded: readonly string[],
   max = MAX_SCAN_FILES,
-): Map<string, string> | null {
+): Promise<Map<string, string> | null> {
   const seen = new Map<string, string>();
-  const visit = (rel: string): boolean => {
-    const at = join(worktree, rel);
+  let real: string;
+  try {
+    real = await realpath(worktree);
+  } catch {
+    return seen; // no worktree: nothing in it changed
+  }
+  const queue: string[] = [];
+  for (const e of excluded) {
+    const rel = e.endsWith('/') ? e.slice(0, -1) : e; // a folder has one trailing slash, as git lists it
+    const parent = join(real, dirname(rel));
+    try {
+      if ((await realpath(parent)) === parent) queue.push(rel);
+    } catch {
+      // the parent is gone: nothing there
+    }
+  }
+  let over = false;
+  let active = 0;
+  const visit = async (rel: string) => {
+    const at = join(real, rel);
     let s;
     try {
-      s = lstatSync(at, { bigint: true });
+      s = await lstat(at, { bigint: true });
     } catch {
-      return true; // gone, or not readable: nothing to report
+      return; // gone, or not readable: nothing to report
     }
     if (s.isDirectory()) {
-      if (CACHE_DIRS.has(basename(rel))) return true;
-      let names: string[];
+      if (CACHE_DIRS.has(basename(rel))) return;
       try {
-        names = readdirSync(at);
+        for (const n of await readdir(at)) queue.push(`${rel}/${n}`);
       } catch {
-        return true;
+        // not readable: nothing to report
       }
-      return names.every((n) => visit(`${rel}/${n}`));
+      return;
     }
     seen.set(rel, `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.ino}`);
-    return seen.size <= max;
+    if (seen.size > max) over = true;
   };
-  // A folder is listed with one trailing slash, as git lists it.
-  return excluded.every((e) => visit(e.endsWith('/') ? e.slice(0, -1) : e)) ? seen : null;
+  const worker = async () => {
+    while (!over) {
+      const next = queue.pop();
+      if (next === undefined) {
+        if (!active) return;
+        await new Promise((r) => setImmediate(r)); // another worker may still add to the queue
+        continue;
+      }
+      active++;
+      try {
+        await visit(next);
+      } finally {
+        active--;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: SCAN_WORKERS }, worker));
+  return over ? null : seen;
 }
 
 /** The files in `after` that are new or changed since `before` (worktree-relative). */
