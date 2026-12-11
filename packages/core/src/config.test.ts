@@ -27,6 +27,13 @@ describe('config', () => {
     expect(c.defaultFilters.kinds).toEqual(['issue', 'pr']);
   });
 
+  it("keeps the dashboard's repos pane width: auto, or a whole number of columns from 20", () => {
+    expect(defaultConfig().dashboard.reposWidth).toBe('auto');
+    expect(ConfigSchema.parse({ dashboard: { reposWidth: 36 } }).dashboard.reposWidth).toBe(36);
+    expect(ConfigSchema.safeParse({ dashboard: { reposWidth: 5 } }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ dashboard: { reposWidth: 30.5 } }).success).toBe(false);
+  });
+
   it('fills nested defaults for a partial file', () => {
     const p = join(tmp(), 'config.json');
     writeFileSync(p, JSON.stringify({ budget: { dailyUsd: 2 }, models: { plan: 'opus' } }));

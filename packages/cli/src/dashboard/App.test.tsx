@@ -912,6 +912,52 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('remembers the repos pane width for the next session', async () => {
+    await addRepo();
+    let send: MouseListener = () => {};
+    const ui = mount({
+      mouse: (l) => {
+        send = l;
+        return () => {};
+      },
+    });
+    const savedWidth = async () => {
+      const c = await daemon.control.connect();
+      try {
+        return (await c.call<{ dashboard: { reposWidth: number | 'auto' } }>('config.get')).dashboard
+          .reposWidth;
+      } finally {
+        c.close();
+      }
+    };
+    const until = async (want: number | 'auto') => {
+      for (let n = 0; (await savedWidth()) !== want; n++) {
+        if (n > 200) throw new Error(`The saved width stayed ${String(await savedWidth())}, not ${want}`);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    await ui.waitFor('▸ Backlog (2)');
+    expect(await savedWidth()).toBe('auto');
+    await ui.press(']', ']');
+    await until(34); // once the keys stop
+    // A drag saves once, on release; the width on screen, within bounds.
+    send({ type: 'press', button: 0, x: 34, y: 5 });
+    send({ type: 'drag', button: 0, x: 10, y: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await savedWidth()).toBe(34);
+    send({ type: 'release', button: 0, x: 10, y: 5 });
+    await until(20);
+    ui.app.unmount();
+    // The next session opens at the saved width.
+    const next = mount();
+    await next.waitFor('▸ Backlog (2)');
+    await next.waitFor(/^╭─{18}╮╭/m);
+    // Quitting right after a resize still saves it.
+    next.burst(']', 'q');
+    await next.app.waitUntilExit();
+    await until(22);
+  });
+
   it('keeps the counts on the repo row when the terminal is too short for the details panel', async () => {
     await addRepo();
     daemon.h.db.update(items).set({ seen: false, status: 'new' }).run(); // new work, not looked at

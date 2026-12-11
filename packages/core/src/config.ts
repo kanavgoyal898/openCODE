@@ -118,6 +118,13 @@ export const ConfigSchema = z.object({
         .default([...DEFAULT_ALLOWED_DOMAINS]),
     })
     .prefault({}),
+  /** The terminal dashboard's own settings, which it saves as the user changes them. */
+  dashboard: z
+    .object({
+      /** The repos pane's width in columns, or `auto` to fit the repo names. Clamped to the terminal. */
+      reposWidth: z.union([z.number().int().min(20).max(500), z.literal('auto')]).default('auto'),
+    })
+    .prefault({}),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 

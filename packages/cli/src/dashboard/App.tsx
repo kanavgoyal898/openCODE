@@ -154,8 +154,10 @@ export function Dashboard(props: DashboardProps) {
   const [, forceRender] = useState(0);
   const [conn, setConn] = useState<Conn | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
-  /** The repos pane's width once the user has resized it ([ ] or a mouse drag), for this session. */
+  /** The repos pane's width once the user has resized it ([ ] or a mouse drag); saved in config. */
   const [reposWidth, setReposWidth] = useState<number>();
+  /** The width config holds, so an unchanged one isn't saved again. */
+  const savedReposWidth = useRef<number | 'auto'>('auto');
   const [connError, setConnError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -247,6 +249,15 @@ export function Dashboard(props: DashboardProps) {
         setConnError(null);
         setConnState('connected');
         refresh();
+        // The repos pane width saved by an earlier session (an older daemon has no such key).
+        c.call<{ dashboard?: { reposWidth?: unknown } }>('config.get').then(
+          (cfg) => {
+            const w = cfg.dashboard?.reposWidth;
+            savedReposWidth.current = typeof w === 'number' ? w : 'auto';
+            setReposWidth(typeof w === 'number' ? w : undefined);
+          },
+          () => {},
+        );
       } catch (err) {
         // A socket that connected but failed to subscribe is never adopted: close it, or each
         // retry would leave another listener behind (duplicate refreshes, toasts and bells).
@@ -594,8 +605,22 @@ export function Dashboard(props: DashboardProps) {
   const layout = paneLayout(columns, ui.pane, repoLabel, reposWidth);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  // Dragging the border between the repos and the items resizes the repos pane.
+  /** Show the repos pane `raw` columns wide (within bounds); `save` keeps it for next time. */
+  const resizeRepos = (raw: number, save: boolean) => {
+    const w = paneLayout(columns, ui.pane, repoLabel, raw).repos;
+    setReposWidth(w);
+    if (!save || !conn || w === savedReposWidth.current) return;
+    savedReposWidth.current = w;
+    // Saved at once, not after a pause, so quitting right after a resize can't lose it.
+    conn
+      .call('config.update', { patch: { dashboard: { reposWidth: w } } })
+      .catch((err: unknown) => toast(describeError(err), 'error'));
+  };
+  const resizeRef = useRef(resizeRepos);
+  resizeRef.current = resizeRepos;
+  // Dragging the border between the repos and the items resizes the repos pane; the release saves.
   const dragging = useRef(false);
+  const dragX = useRef(0);
   const { mouse } = props;
   useEffect(
     () =>
@@ -606,9 +631,16 @@ export function Dashboard(props: DashboardProps) {
           return;
         }
         // The repos pane's right border is column `l.repos`, the items pane's left one the next.
-        if (e.type === 'press') dragging.current = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
-        else if (e.type === 'release') dragging.current = false;
-        else if (dragging.current) setReposWidth(e.x);
+        if (e.type === 'press') {
+          dragging.current = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
+          dragX.current = l.repos;
+        } else if (e.type === 'release') {
+          if (dragging.current) resizeRef.current(dragX.current, true);
+          dragging.current = false;
+        } else if (dragging.current) {
+          dragX.current = e.x;
+          resizeRef.current(e.x, false);
+        }
       }),
     [mouse],
   );
@@ -1170,7 +1202,7 @@ export function Dashboard(props: DashboardProps) {
     }
     if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
     if ((input === '[' || input === ']') && layout.show.length === 3)
-      return setReposWidth(layout.repos + (input === '[' ? -REPOS_STEP : REPOS_STEP));
+      return resizeRepos(layout.repos + (input === '[' ? -REPOS_STEP : REPOS_STEP), true);
     if (input === 'm') return openMemory();
     if (input === '/')
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: ui.filter } });
