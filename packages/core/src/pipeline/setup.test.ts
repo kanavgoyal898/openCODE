@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasDeceptiveChars } from '../rpc/drafts.js';
 import { defaultConfig } from '../config.js';
@@ -403,6 +403,44 @@ describe('runSetup', () => {
     writeFileSync(dirs.saveDir, 'a file where the folder goes');
     writeFileSync(join(wt, 'README.md'), 'third edit');
     expect((await go()).message).toMatch(/couldn't keep copies of your uncommitted files/);
+  });
+
+  it('a later install never throws when the executor fails for the restore', async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    const failing: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') return { exitCode: 0, timedOut: false, output: '' };
+      if (command.includes(' restore ')) throw new Error('sandbox would not start');
+      return hostExecutor(command, o);
+    };
+    const r = await runSetup(mirror, wt, setup(), { exec: failing, env: process.env, ...dirs }, undefined);
+    expect(r).toMatchObject({ exitCode: null, restoreFailed: true });
+    expect(r.outputTail).toMatch(/couldn't check/);
+  });
+
+  it('keeps copies the restore distrusted, for the user to look at', async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    let scriptDir = '';
+    const tampering: CommandExecutor = async (command, o) => {
+      if (command.includes(' snapshot ')) scriptDir = dirname(/'([^']*\.cjs)'/.exec(command)![1]!);
+      if (command === 'npm ci') {
+        // With the sandbox off, nothing stops an install from reaching the copies.
+        for (const d of readdirSync(scriptDir).filter((n) => n.startsWith('snap-')))
+          writeFileSync(join(scriptDir, d, '0'), 'tampered');
+        writeFileSync(join(wt, 'README.md'), 'install output');
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      return hostExecutor(command, o);
+    };
+    const err = await runSetup(
+      mirror,
+      wt,
+      setup(),
+      { exec: tampering, env: process.env, ...dirs },
+      (m) => new Error(m),
+    ).catch((e: unknown) => e as Error);
+    expect(err?.message).toMatch(/changed openCODE's copy of them, so they were not written back/);
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('tampered');
   });
 
   it("runs the install when a file of the user's can't be read, and keeps the others", async () => {

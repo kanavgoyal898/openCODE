@@ -175,7 +175,8 @@ export async function dependenciesChanged(
 /**
  * Of the files Claude's tools wrote (absolute paths), those under a path a setup step excluded
  * from commits (worktree-relative): they exist in the worktree but no commit or diff has them.
- * A tool call that failed, or a file removed since, is left out: only what is there now counts.
+ * A file removed since (or never created: a failed Write) is left out. A failed Edit of a file that
+ * exists still counts: the list is of files Claude's tools were pointed at, to look at.
  */
 export function writesKeptOut(
   worktree: string,
@@ -347,11 +348,15 @@ export async function runSetup(
     const runScript = async <T>(op: 'snapshot' | 'restore', manifest: object, schema: z.ZodType<T>) => {
       const file = join(dir, `${op}.json`);
       writeFileSync(file, JSON.stringify(manifest), { mode: 0o600 });
-      const r = await opts.exec(restoreCommand(script, op, file), {
-        cwd: worktree,
-        env: opts.env,
-        timeoutMs: RESTORE_TIMEOUT_MS,
-      });
+      // An executor that fails (the sandbox wouldn't start) is no result, never a throw: a later
+      // install must not drop a run that has spent.
+      const r = await opts
+        .exec(restoreCommand(script, op, file), {
+          cwd: worktree,
+          env: opts.env,
+          timeoutMs: RESTORE_TIMEOUT_MS,
+        })
+        .catch(() => ({ output: '' }));
       const parsed = schema.safeParse(restoreResult(r.output));
       return parsed.success ? parsed.data : null;
     };
@@ -444,7 +449,9 @@ export async function runSetup(
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
       // The restore may not have run, or couldn't save what it lost: keep the snapshot's copies
       // too, which the stage's removal would otherwise delete.
-      const copiesNote = snap && (!done || done.saved === false) ? keepCopies(snap) : '';
+      // Copies the restore distrusted are kept too: the user decides what they are.
+      const copiesNote =
+        snap && (!done || done.saved === false || done.untrustedCount > 0) ? keepCopies(snap) : '';
       if (!done) {
         problem(
           `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copiesNote}`,
