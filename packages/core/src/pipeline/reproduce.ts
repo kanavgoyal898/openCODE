@@ -31,6 +31,8 @@ import {
   runSetup,
   tail,
   writesKeptOut,
+  scanExcludedOf,
+  changedFiles,
 } from './checks.js';
 
 /** The reproduction can't run (no plan, a PR, a closed issue, …); the message says what to do. */
@@ -147,6 +149,9 @@ export async function reproduceItem(
           (m) => new ReproduceError(m),
         )
       : null;
+    // What Claude changes under the excluded paths through Bash: scanned around its turn only,
+    // before openCODE runs the reproduction's command.
+    const beforeRun = await scanExcludedOf(mirror, worktree);
     let result;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -189,6 +194,8 @@ export async function reproduceItem(
       costUsd: result.costUsd,
       detail: { stage: 'reproduce', model, turns: result.numTurns },
     });
+    const afterRun = beforeRun && (await scanExcludedOf(mirror, worktree));
+    const bashWrites = afterRun ? changedFiles(beforeRun!, afterRun).map((p) => join(worktree, p)) : [];
     reservation.release(); // the spend is counted; the command below can take a while
     const output = result.data as ReproduceOutput;
 
@@ -233,7 +240,11 @@ export async function reproduceItem(
       diff,
       memory,
       ...(setupResult ? { setup: setupResult } : {}),
-      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), result.filesWritten ?? []),
+      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), [
+        ...(result.filesWritten ?? []),
+        ...bashWrites,
+      ]),
+      writesUnchecked: !afterRun,
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -247,6 +258,7 @@ export async function reproduceItem(
         run,
         setup: setupResult,
         uncommittedWrites: record.uncommittedWrites,
+        writesUnchecked: record.writesUnchecked,
       }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,

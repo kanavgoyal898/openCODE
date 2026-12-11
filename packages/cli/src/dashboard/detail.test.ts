@@ -442,6 +442,10 @@ describe('detail pane', () => {
     expect(line?.text).not.toContain('\x1b');
     const none = detailLines({ ...base, impl }, NOW).map((l) => l.text);
     expect(none.some((t) => t.startsWith('not committed'))).toBe(false);
+    const unchecked = detailLines({ ...base, impl: { ...impl, writesUnchecked: true } }, NOW).find((l) =>
+      l.text.includes("couldn't check"),
+    );
+    expect(unchecked?.tone).toBe('warn');
   });
 
   it("shows the checks openCODE ran, with a failure's last output lines made safe", () => {

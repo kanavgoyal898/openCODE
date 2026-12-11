@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -175,19 +176,144 @@ export async function dependenciesChanged(
   return changed.some(isDependencyFile);
 }
 
+/** Folders of tool caches (test runners, bundlers), which Claude's own test runs write: not reported. */
+const CACHE_DIRS = new Set([
+  '.cache',
+  '.vite',
+  '.vitest',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.turbo',
+  '.parcel-cache',
+  '.next',
+]);
+/** A scan of the excluded paths stops past this many files and gives no answer: bounded time and memory. */
+export const MAX_SCAN_FILES = 200_000;
+
+/** How many files and folders a scan looks at at once. */
+const SCAN_WORKERS = 16;
+
 /**
- * Of the files Claude's tools wrote (absolute paths), those under a path a setup step excluded
- * from commits (worktree-relative): they exist in the worktree but no commit or diff has them.
- * A file removed since (or never created: a failed Write) is left out. A failed Edit of a file that
- * exists still counts: the list is of files Claude's tools were pointed at, to look at.
+ * Each file under the paths a setup step excluded (worktree-relative, as `excludedPaths` gives
+ * them), with what changes when it is written: size, times (the change time can't be set back)
+ * and inode. Taken before and after each of Claude's turns, it finds what Claude changed there
+ * some other way than its file tools (Bash). It runs on the host, outside the sandbox, so it
+ * follows no link: a root whose parent folder isn't the real folder of that name inside the
+ * worktree is skipped, and links below are recorded, not followed. Cache folders are skipped.
+ * Async, so the daemon goes on answering. Null when there are more than `max` files.
+ */
+export async function scanExcluded(
+  worktree: string,
+  excluded: readonly string[],
+  max = MAX_SCAN_FILES,
+): Promise<Map<string, string> | null> {
+  const seen = new Map<string, string>();
+  let real: string;
+  try {
+    real = await realpath(worktree);
+  } catch {
+    return seen; // no worktree: nothing in it changed
+  }
+  const queue: string[] = [];
+  for (const e of excluded) {
+    const rel = e.endsWith('/') ? e.slice(0, -1) : e; // a folder has one trailing slash, as git lists it
+    const parent = join(real, dirname(rel));
+    try {
+      if ((await realpath(parent)) === parent) queue.push(rel);
+    } catch {
+      // the parent is gone: nothing there
+    }
+  }
+  let over = false;
+  let active = 0;
+  const visit = async (rel: string) => {
+    const at = join(real, rel);
+    let s;
+    try {
+      s = await lstat(at, { bigint: true });
+    } catch {
+      return; // gone, or not readable: nothing to report
+    }
+    if (s.isDirectory()) {
+      if (CACHE_DIRS.has(basename(rel))) return;
+      try {
+        // Checked again just before reading: a process still running may have made it a link.
+        if ((await realpath(at)) !== at) return;
+        for (const n of await readdir(at)) queue.push(`${rel}/${n}`);
+      } catch {
+        // not readable: nothing to report
+      }
+      return;
+    }
+    seen.set(rel, `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.ino}`);
+    if (seen.size > max) over = true;
+  };
+  const worker = async () => {
+    while (!over) {
+      const next = queue.pop();
+      if (next === undefined) {
+        if (!active) return;
+        await new Promise((r) => setImmediate(r)); // another worker may still add to the queue
+        continue;
+      }
+      active++;
+      try {
+        await visit(next);
+      } finally {
+        active--;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: SCAN_WORKERS }, worker));
+  return over ? null : seen;
+}
+
+/**
+ * `scanExcluded` of a worktree's excluded paths, never throwing: it runs between spending and
+ * recording or undoing, so a failure (the excludes file unreadable) is no answer instead.
+ */
+export async function scanExcludedOf(
+  mirror: { excludedPaths(worktree: string): string[] },
+  worktree: string,
+): Promise<Map<string, string> | null> {
+  try {
+    return await scanExcluded(worktree, mirror.excludedPaths(worktree));
+  } catch {
+    return null;
+  }
+}
+
+/** The files in `after` that are new or changed since `before` (worktree-relative). */
+export function changedFiles(before: Map<string, string>, after: Map<string, string>): string[] {
+  return [...after].filter(([p, sig]) => before.get(p) !== sig).map(([p]) => p);
+}
+
+/** The most files `writesKeptOut` keeps: the report shows a few, the record stays small. */
+const MAX_KEPT_OUT = 1000;
+
+/**
+ * Of the files Claude wrote (absolute paths: its file tools' calls, and what `scanExcluded` found
+ * changed around its turns), those under a path a setup step excluded from commits
+ * (worktree-relative): they exist in the worktree but no commit or diff has them. A file removed
+ * since (or never created: a failed Write) is left out. At most `MAX_KEPT_OUT`, sorted.
  */
 export function writesKeptOut(
   worktree: string,
   excluded: readonly string[],
   files: Iterable<string>,
+  /**
+   * Is it there, inside the worktree? Its folder must be the real one of that name (paths are
+   * given from the worktree's real path): a name reached through a link, which a process still
+   * running could have made after a scan, is never listed.
+   */
   exists = (path: string) => {
     try {
-      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+      return (
+        realpathSync(dirname(path)) === dirname(path) &&
+        lstatSync(path, { throwIfNoEntry: false }) !== undefined
+      );
     } catch {
       return false; // ENOTDIR (a file where a folder was), EACCES: not there to commit
     }
@@ -203,17 +329,23 @@ export function writesKeptOut(
   const roots = [...new Set([resolve(worktree), real])];
   const under = (p: string) =>
     excluded.some((e) => (e.endsWith('/') ? p.startsWith(e) : p === e || p.startsWith(`${e}/`)));
-  const out = new Set<string>();
+  const candidates = new Map<string, string>(); // worktree-relative -> its real-path spelling
   for (const f of files) {
     for (const root of roots) {
       const rel = relative(root, resolve(root, f));
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
       const p = rel.split(sep).join('/');
-      if (under(p) && exists(join(root, rel))) out.add(p);
+      if (under(p) && !candidates.has(p)) candidates.set(p, join(real, rel));
       break;
     }
   }
-  return [...out].sort();
+  // Sorted first, then looked at only until the list is full: a huge list costs no stat per file.
+  const out: string[] = [];
+  for (const p of [...candidates.keys()].sort()) {
+    if (out.length >= MAX_KEPT_OUT) break;
+    if (exists(candidates.get(p)!)) out.push(p);
+  }
+  return out;
 }
 
 /** What `runSetup` needs from the mirror. */

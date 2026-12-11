@@ -1,10 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   isDependencyFile,
   writesKeptOut,
+  scanExcluded,
+  scanExcludedOf,
+  changedFiles,
   resolveSetupCommand,
   hostExecutor,
   OUTPUT_TAIL,
@@ -190,6 +203,97 @@ describe('isDependencyFile', () => {
   });
 });
 
+describe('scanExcluded and changedFiles', () => {
+  it('finds files changed or added under the excluded paths, past caches and links', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    const outside = mkdtempSync(join(tmpdir(), 'opencode-scan-out-'));
+    const put = (rel: string, text: string) => {
+      mkdirSync(join(wt, rel, '..'), { recursive: true });
+      writeFileSync(join(wt, rel), text);
+    };
+    put('vendor/a.js', 'a');
+    put('vendor/same.js', 'same');
+    put('vendor/kept.js', 'kept');
+    put('gen.ts', 'one file');
+    put('src/tracked.ts', 'not excluded');
+    symlinkSync(outside, join(wt, 'vendor', 'link'));
+    const excluded = ['vendor/', 'gen.ts'];
+    const before = (await scanExcluded(wt, excluded))!;
+    put('vendor/a.js', 'changed, longer');
+    // Same size and the old times put back: the change time still says it changed.
+    const { atime, mtime } = statSync(join(wt, 'vendor/same.js'));
+    put('vendor/same.js', 'SAME');
+    utimesSync(join(wt, 'vendor/same.js'), atime, mtime);
+    put('vendor/deep/new.js', 'new');
+    put('gen.ts', 'regenerated');
+    put('src/tracked.ts', 'changed, but git sees it');
+    put('vendor/.cache/babel.json', 'cache');
+    put('vendor/pkg/.vite/deps.js', 'cache');
+    put('.cache/x', 'not excluded anyway');
+    writeFileSync(join(outside, 'escaped.js'), 'through the link: not followed');
+    expect(changedFiles(before, (await scanExcluded(wt, excluded))!).sort()).toEqual([
+      'gen.ts',
+      'vendor/a.js',
+      'vendor/deep/new.js',
+      'vendor/same.js',
+    ]);
+    // Too many files to scan: no answer rather than a partial one.
+    expect(await scanExcluded(wt, excluded, 2)).toBeNull();
+    expect(await scanExcluded(wt, [])).toEqual(new Map());
+  });
+
+  it("gives no answer, never an error, when the excluded paths can't be read", async () => {
+    const mirror = {
+      excludedPaths: () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    };
+    expect(await scanExcludedOf(mirror, '/wt')).toBeNull();
+  });
+
+  it('skips the caches of other common tools too', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    for (const d of ['.mypy_cache', '.ruff_cache', '.turbo', '.parcel-cache', '.next', 'kept']) {
+      mkdirSync(join(wt, 'gen', d), { recursive: true });
+      writeFileSync(join(wt, 'gen', d, 'f'), '');
+    }
+    expect([...(await scanExcluded(wt, ['gen/']))!.keys()]).toEqual(['gen/kept/f']);
+  });
+
+  it('lets the daemon go on while it scans', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    mkdirSync(join(wt, 'vendor'));
+    for (let i = 0; i < 50; i++) writeFileSync(join(wt, 'vendor', `f${i}.js`), '');
+    let ran = false;
+    setImmediate(() => (ran = true));
+    expect((await scanExcluded(wt, ['vendor/']))?.size).toBe(50);
+    expect(ran).toBe(true);
+  });
+
+  it('never reads outside the worktree through a parent folder made a link', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    const host = mkdtempSync(join(tmpdir(), 'opencode-scan-host-'));
+    mkdirSync(join(host, 'node_modules'));
+    writeFileSync(join(host, 'node_modules', 'secret-name.txt'), 'host');
+    mkdirSync(join(wt, 'packages'));
+    symlinkSync(host, join(wt, 'packages', 'a'));
+    expect(await scanExcluded(wt, ['packages/a/node_modules/'])).toEqual(new Map());
+  });
+});
+
+describe('writesKeptOut, with links', () => {
+  it('never lists a name reached through a folder made a link', () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-kept-'));
+    const host = mkdtempSync(join(tmpdir(), 'opencode-kept-host-'));
+    writeFileSync(join(host, 'id_ed25519'), 'host');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'real.js'), '');
+    symlinkSync(host, join(wt, 'vendor', 'x'));
+    const files = [join(wt, 'vendor', 'x', 'id_ed25519'), join(wt, 'vendor', 'real.js')];
+    expect(writesKeptOut(wt, ['vendor/'], files)).toEqual(['vendor/real.js']);
+  });
+});
+
 describe('writesKeptOut', () => {
   it('lists what Claude wrote under an excluded path, however the worktree is spelled', () => {
     const excluded = ['vendor/', 'gen/out.ts', 'odd[1]/'];
@@ -208,6 +312,11 @@ describe('writesKeptOut', () => {
     // macOS spells temp folders two ways: Claude may report either.
     const real = realpathSync(dir);
     expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')], all)).toEqual(['vendor/x']);
+    // An install through Bash can change many thousands: the record keeps a bounded list.
+    const many = Array.from({ length: 1500 }, (_, i) => `/wt/vendor/f${i}.js`);
+    const exists = vi.fn(() => true);
+    expect(writesKeptOut('/wt', excluded, many, exists)).toHaveLength(1000);
+    expect(exists).toHaveBeenCalledTimes(1000); // never a stat per file of a huge list
   });
 
   it("leaves out a file that isn't there: a failed tool call, or one removed since", () => {

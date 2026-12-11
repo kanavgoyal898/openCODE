@@ -137,6 +137,26 @@ describe('reproduceItem setup step', () => {
     expect(r.record.diff).not.toContain('tests/fixtures/repro.test.js');
   });
 
+  it('reports a file Claude wrote through Bash inside a setup folder', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    exec.mockImplementation(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'tests', 'fixtures'), { recursive: true });
+      return command === 'npm ci'
+        ? { exitCode: 0, timedOut: false, output: '' }
+        : { exitCode: 1, timedOut: false, output: 'TypeError: boom\n' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'tests', 'fixtures', 'data.json'), '{}\n');
+      return { ...(await first(o)), filesWritten: [] };
+    });
+    const r = await reproduceItem(deps, item.id, {
+      checksHash: checksHash([{ kind: 'setup', command: 'npm ci' }]),
+    });
+    expect(r.record.uncommittedWrites).toEqual(['tests/fixtures/data.json']);
+  });
+
   it('runs setup before Claude and keeps its result; a failure stops before any spend', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });

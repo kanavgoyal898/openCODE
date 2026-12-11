@@ -121,6 +121,8 @@ export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
   setup: CheckResultSchema.optional(),
   /** Files Claude wrote under paths the setup step kept out of the diff (older records have none). */
   uncommittedWrites: z.array(z.string()).default([]),
+  /** The scan around Claude's turn gave no answer: files it changed through commands may be missing. */
+  writesUnchecked: z.boolean().default(false),
   /** openCODE's own run of `command`: the real result, not Claude's account of it. */
   run: z
     .object({
@@ -194,6 +196,7 @@ export function renderReproduceMd(r: {
   /** The setup step that ran first, if any. */
   setup?: { command: string; exitCode: number | null; timedOut: boolean } | null;
   uncommittedWrites?: readonly string[];
+  writesUnchecked?: boolean;
 }): string {
   const lines = [`# Reproduction: ${VERDICT_TITLE[r.verdict]}`, '', r.output.observed];
   if (r.verdict === 'unconfirmed') lines.push('', `Not confirmed: ${unconfirmedReason(r.output, r.run)}.`);
@@ -220,7 +223,7 @@ export function renderReproduceMd(r: {
     lines.push('', '## Files');
     for (const f of r.output.testFiles) lines.push(`- ${codeSpan(f.path)}: ${f.what}`);
   }
-  lines.push(...uncommittedSection(r.uncommittedWrites, true));
+  lines.push(...uncommittedSection(r.uncommittedWrites, true, r.writesUnchecked));
   if (r.run?.outputTail.trim()) {
     // The output comes from the repo's code: a fence longer than any backtick run in it can't be closed early.
     const longest = Math.max(0, ...(r.run.outputTail.match(/`+/g) ?? []).map((m) => m.length));

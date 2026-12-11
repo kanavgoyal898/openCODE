@@ -257,20 +257,33 @@ const checkLine = (c: RenderedCheck) => {
  * Files Claude wrote that no commit or diff has: they are under a path a setup step created,
  * which openCODE keeps out of commits (ADR 0015). Empty when there are none.
  */
+/** The report lists this many files Claude left uncommitted; a Bash install can change thousands. */
+const MAX_UNCOMMITTED_SHOWN = 20;
+
 export function uncommittedSection(
   paths: readonly string[] | undefined,
   /** A reproduction's worktree is removed afterwards: the files went with it. */
   removed = false,
+  /** A scan around Claude's turns gave no answer: files changed through commands may be missing. */
+  unchecked = false,
 ): string[] {
-  if (!paths?.length) return [];
+  if (!paths?.length && !unchecked) return [];
+  const note = unchecked
+    ? [
+        "openCODE couldn't check for files Claude changed through commands inside those folders (too many files to look at, or their list couldn't be read): look in them before relying on the commit.",
+      ]
+    : [];
+  if (!paths?.length) return ['', '## Not committed', ...note];
   return [
     '',
     '## Not committed',
     'Claude wrote these inside folders the setup step created, which openCODE keeps out of commits and diffs:',
-    ...paths.map((p) => `- ${codeSpan(p)}`),
+    ...paths.slice(0, MAX_UNCOMMITTED_SHOWN).map((p) => `- ${codeSpan(p)}`),
+    ...(paths.length > MAX_UNCOMMITTED_SHOWN ? [`- and ${paths.length - MAX_UNCOMMITTED_SHOWN} more`] : []),
     removed
       ? "They aren't in the stored diff, and they were removed with the reproduction's worktree. Make the repo ignore or track that folder, then reproduce again to keep them."
       : 'Commit them by hand in the worktree (`git add -f`), or make the repo ignore or track that folder.',
+    ...note,
   ];
 }
 
@@ -297,6 +310,7 @@ export function renderImplementMd(
     } | null;
     reviewNote?: string | null;
     uncommittedWrites?: readonly string[];
+    writesUnchecked?: boolean;
   },
 ): string {
   const lines = [
@@ -308,7 +322,7 @@ export function renderImplementMd(
     '',
     '## Changes',
     ...(o.changes.length ? o.changes.map((c) => `- \`${c.path}\`: ${c.what}`) : ['- none']),
-    ...uncommittedSection(extra.uncommittedWrites),
+    ...uncommittedSection(extra.uncommittedWrites, false, extra.writesUnchecked),
     '',
     '## Checks (run by openCODE)',
     ...(extra.checks.length

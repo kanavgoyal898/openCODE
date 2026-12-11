@@ -83,6 +83,8 @@ export interface Implementation {
   }[];
   /** Files Claude wrote under paths the setup step keeps out of commits; absent on older records. */
   uncommittedWrites?: string[];
+  /** Files Claude changed through commands couldn't be checked; absent on older records. */
+  writesUnchecked?: boolean;
   /** The latest setup step (installing dependencies); absent on older records. */
   setup?: {
     kind: string;
