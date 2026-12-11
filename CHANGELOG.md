@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.1](https://github.com/kanavgoyal898/openCODE/compare/v3.10.0...v3.10.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **core:** analyse every PR in one shared worktree ([#115](https://github.com/kanavgoyal898/openCODE/issues/115)) ([e818bdb](https://github.com/kanavgoyal898/openCODE/commit/e818bdb290ab09f125b219810e75d8f6ffa8ec8b))
+
 ## [3.10.0](https://github.com/kanavgoyal898/openCODE/compare/v3.9.2...v3.10.0) (2026-12-11)
 
 
