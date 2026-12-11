@@ -912,6 +912,108 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('remembers the repos pane width for the next session', async () => {
+    await addRepo();
+    let send: MouseListener = () => {};
+    const ui = mount({
+      mouse: (l) => {
+        send = l;
+        return () => {};
+      },
+    });
+    const savedWidth = async () => {
+      const c = await daemon.control.connect();
+      try {
+        return (await c.call<{ dashboard: { reposWidth: number | 'auto' } }>('config.get')).dashboard
+          .reposWidth;
+      } finally {
+        c.close();
+      }
+    };
+    const until = async (want: number | 'auto') => {
+      for (let n = 0; (await savedWidth()) !== want; n++) {
+        if (n > 200) throw new Error(`The saved width stayed ${String(await savedWidth())}, not ${want}`);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    await ui.waitFor('▸ Backlog (2)');
+    expect(await savedWidth()).toBe('auto');
+    await ui.press(']', ']');
+    await until(34); // once the keys stop
+    // A drag saves once, on release; the width on screen, within bounds.
+    send({ type: 'press', button: 0, x: 34, y: 5 });
+    send({ type: 'drag', button: 0, x: 10, y: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await savedWidth()).toBe(34);
+    send({ type: 'release', button: 0, x: 10, y: 5 });
+    await until(20);
+    ui.app.unmount();
+    // The next session opens at the saved width.
+    const next = mount();
+    await next.waitFor('▸ Backlog (2)');
+    await next.waitFor(/^╭─{18}╮╭/m);
+    // Quitting right after a resize still saves it.
+    next.burst(']', 'q');
+    await next.app.waitUntilExit();
+    await until(22);
+  });
+
+  it('saves the repos pane width only when the user changed it', async () => {
+    await addRepo();
+    let send: MouseListener = () => {};
+    const ui = mount({
+      mouse: (l) => {
+        send = l;
+        return () => {};
+      },
+    });
+    const savedWidth = async () => {
+      const c = await daemon.control.connect();
+      try {
+        return (await c.call<{ dashboard: { reposWidth: number | 'auto' } }>('config.get')).dashboard
+          .reposWidth;
+      } finally {
+        c.close();
+      }
+    };
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.waitFor(/^╭─{28}╮╭/m);
+    // A click on the border that doesn't move it keeps the automatic width.
+    send({ type: 'press', button: 0, x: 30, y: 5 });
+    send({ type: 'release', button: 0, x: 30, y: 5 });
+    // A drag cut short by a dialog goes back to where it started, unsaved.
+    send({ type: 'press', button: 0, x: 30, y: 5 });
+    send({ type: 'drag', button: 0, x: 40, y: 5 });
+    await ui.waitFor(/^╭─{38}╮╭/m);
+    await ui.press('?');
+    send({ type: 'drag', button: 0, x: 45, y: 5 });
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^╭─{28}╮╭/m);
+    send({ type: 'release', button: 0, x: 45, y: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await savedWidth()).toBe('auto');
+    ui.app.unmount();
+  });
+
+  it('saves a width chosen while the daemon was away once it is back, and keeps it on screen', async () => {
+    await addRepo();
+    const c = await daemon.control.connect();
+    await c.call('config.update', { patch: { dashboard: { reposWidth: 24 } } });
+    c.close();
+    const ui = mount();
+    await ui.waitFor(/^╭─{22}╮╭/m);
+    for (const conn of conns) conn.close(); // the daemon goes away; the dashboard reconnects
+    await ui.press(']', ']', ']');
+    await ui.waitFor(/^╭─{28}╮╭/m); // 30 columns
+    await ui.waitFor('connected');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ui.screen()).toMatch(/^╭─{28}╮╭/m);
+    const d = await daemon.control.connect();
+    expect((await d.call<{ dashboard: { reposWidth: number } }>('config.get')).dashboard.reposWidth).toBe(30);
+    d.close();
+    ui.app.unmount();
+  });
+
   it('keeps the counts on the repo row when the terminal is too short for the details panel', async () => {
     await addRepo();
     daemon.h.db.update(items).set({ seen: false, status: 'new' }).run(); // new work, not looked at

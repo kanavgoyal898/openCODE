@@ -154,8 +154,23 @@ export function Dashboard(props: DashboardProps) {
   const [, forceRender] = useState(0);
   const [conn, setConn] = useState<Conn | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
-  /** The repos pane's width once the user has resized it ([ ] or a mouse drag), for this session. */
+  /** The repos pane's width once the user has resized it ([ ] or a mouse drag); saved in config. */
   const [reposWidth, setReposWidth] = useState<number>();
+  /** The width config holds (null: unknown), so an unchanged one isn't saved again. */
+  const savedReposWidth = useRef<number | 'auto' | null>(null);
+  /** The width the user chose in this session, saved or not. */
+  const chosenReposWidth = useRef<number | undefined>(undefined);
+  const reposWidthRef = useRef(reposWidth);
+  reposWidthRef.current = reposWidth;
+  const saveReposWidth = (c: Conn | null | undefined, w: number) => {
+    if (!c || w === savedReposWidth.current) return;
+    savedReposWidth.current = w;
+    // Saved at once, not after a pause, so quitting right after a resize can't lose it.
+    c.call('config.update', { patch: { dashboard: { reposWidth: w } } }).catch((err: unknown) => {
+      savedReposWidth.current = null;
+      toast(describeError(err), 'error');
+    });
+  };
   const [connError, setConnError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -247,6 +262,18 @@ export function Dashboard(props: DashboardProps) {
         setConnError(null);
         setConnState('connected');
         refresh();
+        // The repos pane width saved by an earlier session (an older daemon has no such key). A
+        // width the user chose in this session wins: it was never saved, or is newer than this.
+        c.call<{ dashboard?: { reposWidth?: unknown } }>('config.get').then(
+          (cfg) => {
+            const w = cfg.dashboard?.reposWidth;
+            savedReposWidth.current = typeof w === 'number' ? w : 'auto';
+            const chosen = chosenReposWidth.current;
+            if (chosen === undefined) setReposWidth(typeof w === 'number' ? w : undefined);
+            else saveReposWidth(c, chosen);
+          },
+          () => {},
+        );
       } catch (err) {
         // A socket that connected but failed to subscribe is never adopted: close it, or each
         // retry would leave another listener behind (duplicate refreshes, toasts and bells).
@@ -594,21 +621,45 @@ export function Dashboard(props: DashboardProps) {
   const layout = paneLayout(columns, ui.pane, repoLabel, reposWidth);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  // Dragging the border between the repos and the items resizes the repos pane.
-  const dragging = useRef(false);
+  /**
+   * Show the repos pane `raw` columns wide (undefined: fit the names); the layout keeps it within
+   * bounds. `save` (three panes only) makes it the user's width, kept for next time.
+   */
+  const resizeRepos = (raw: number | undefined, save: boolean) => {
+    if (!save || raw === undefined) return setReposWidth(raw);
+    const w = paneLayout(columns, ui.pane, repoLabel, raw).repos;
+    setReposWidth(w);
+    chosenReposWidth.current = w;
+    saveReposWidth(conn, w);
+  };
+  const resizeRef = useRef(resizeRepos);
+  resizeRef.current = resizeRepos;
+  /** A drag of the border between the repos and the items: the width before it, and now. */
+  const drag = useRef<{ before: number | undefined; start: number; to: number } | null>(null);
   const { mouse } = props;
   useEffect(
     () =>
       mouse?.((e) => {
         const l = layoutRef.current;
+        const d = drag.current;
         if (latest.current.mode.type !== 'normal' || l.show.length < 3) {
-          dragging.current = false;
+          // A dialog opened or the terminal narrowed mid-drag: the drag is cancelled.
+          if (d) resizeRef.current(d.before, false);
+          drag.current = null;
           return;
         }
         // The repos pane's right border is column `l.repos`, the items pane's left one the next.
-        if (e.type === 'press') dragging.current = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
-        else if (e.type === 'release') dragging.current = false;
-        else if (dragging.current) setReposWidth(e.x);
+        if (e.type === 'press') {
+          const onEdge = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
+          drag.current = onEdge ? { before: reposWidthRef.current, start: l.repos, to: l.repos } : null;
+        } else if (e.type === 'release') {
+          // A click that didn't move the border keeps the width as it was (`auto` stays `auto`).
+          if (d && d.to !== d.start) resizeRef.current(d.to, true);
+          drag.current = null;
+        } else if (d) {
+          d.to = e.x;
+          resizeRef.current(e.x, false);
+        }
       }),
     [mouse],
   );
@@ -1170,7 +1221,7 @@ export function Dashboard(props: DashboardProps) {
     }
     if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
     if ((input === '[' || input === ']') && layout.show.length === 3)
-      return setReposWidth(layout.repos + (input === '[' ? -REPOS_STEP : REPOS_STEP));
+      return resizeRepos(layout.repos + (input === '[' ? -REPOS_STEP : REPOS_STEP), true);
     if (input === 'm') return openMemory();
     if (input === '/')
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: ui.filter } });

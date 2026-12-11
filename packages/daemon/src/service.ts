@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import {
   addNote,
   ClaudeRunError,
@@ -69,6 +70,7 @@ import {
   refineItem,
   RepoMirror,
   reserveBudget,
+  loadConfig,
   saveConfig,
   setRepoPollState,
   spendForItem,
@@ -665,7 +667,11 @@ export class DaemonService {
       // ------------------------------------------------------------ config
       'config.get': h(none, () => this.config),
       'config.update': h(z.object({ patch: z.record(z.string(), z.unknown()) }).strict(), ({ patch }) => {
-        const next = ConfigSchema.parse(deepMerge(this.config, patch));
+        // Merge into the file as it is now, so edits the user made to it by hand while the daemon
+        // runs aren't overwritten (the dashboard saves its pane width often).
+        const path = this.o.configPath;
+        const base = path && existsSync(path) ? loadConfig(path) : this.config;
+        const next = ConfigSchema.parse(deepMerge(base, patch));
         if (this.o.configPath) saveConfig(next, this.o.configPath);
         this.config = next;
         this.sandboxCache = undefined;

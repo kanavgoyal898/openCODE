@@ -187,6 +187,10 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('items --status ignored')).out).toMatch(
       /Issues \(1\)[\s\S]*\*\s+octo\/repo#2\s+ignored/,
     );
+    expect((await cli('config get dashboard.reposWidth')).out).toBe('auto');
+    expect((await cli('config set dashboard.reposWidth 36')).out).toBe('Set dashboard.reposWidth = 36');
+    expect((await cli('config set dashboard.reposWidth 5')).code).toBe(1); // too narrow
+    expect((await cli('config set dashboard.reposWidth auto')).out).toBe('Set dashboard.reposWidth = "auto"');
     const unknown = await cli('config set notifications.vscode false');
     expect(unknown.code).toBe(1);
     expect(unknown.err).toMatch(/Unknown setting: notifications.vscode \(nothing changed\)/);

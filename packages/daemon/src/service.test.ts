@@ -691,6 +691,21 @@ describe('handlers', () => {
     expect(() => call('config.update', { patch: { pollIntervalSec: 5 } })).toThrow();
   });
 
+  it('keeps edits made to the config file while it runs when it saves an update', async () => {
+    const configPath = join(base, 'config.json');
+    svc = makeService({ configPath });
+    await call('config.update', { patch: { budget: { dailyUsd: 2 } } });
+    const file = JSON.parse(readFileSync(configPath, 'utf8'));
+    file.budget.dailyUsd = 7; // the user edits the file by hand
+    writeFileSync(configPath, JSON.stringify(file));
+    const next = (await call('config.update', { patch: { dashboard: { reposWidth: 36 } } })) as {
+      budget: { dailyUsd: number };
+    };
+    expect(next.budget.dailyUsd).toBe(7);
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect([saved.budget.dailyUsd, saved.dashboard.reposWidth]).toEqual([7, 36]);
+  });
+
   it("fetches an item's conversation once per GitHub update, and totals its spend", async () => {
     let fetches = 0;
     let failNext = false;
