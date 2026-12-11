@@ -337,6 +337,31 @@ describe('ClaudeStreamReader', () => {
         // A results line too large to read whole: its failures aren't seen, so the call is kept.
         said(tool('h1', 'Edit', '/wt/huge-line.ts')),
         results({ type: 'tool_result', tool_use_id: 'r1', content: 'x'.repeat(1_100_000) }, failed('h1')),
+        // An error that may follow a write (a refused permission, a hook) keeps the file listed.
+        said(tool('p1', 'Write', '/wt/denied-later.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'p1',
+          content: 'PostToolUse hook blocked',
+          is_error: true,
+        }),
+        // A not-run error given as text blocks is still seen.
+        said(tool('b1', 'Edit', '/wt/blocks.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'b1',
+          content: [{ type: 'text', text: '<tool_use_error>x</tool_use_error>' }],
+          is_error: true,
+        }),
+        // The call's start after its name: the name still decides.
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            content: [
+              { name: 'Write', type: 'tool_use', id: 'n1', input: { file_path: '/wt/name-first.ts' } },
+            ],
+          },
+        }),
         envelope,
       ].join('\n') + '\n';
     for (const size of [1, 7, 4096, stream.length]) {
@@ -344,7 +369,9 @@ describe('ClaudeStreamReader', () => {
       for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
       r.end();
       expect([...r.filesWritten].sort()).toEqual([
+        '/wt/denied-later.ts',
         '/wt/huge-line.ts',
+        '/wt/name-first.ts',
         '/wt/ok.ts',
         '/wt/twice.ts',
         '/wt/unordered.ts',

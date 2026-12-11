@@ -254,10 +254,23 @@ const MAX_RESULTS_LINE = 1024 * 1024;
 const ResultsLine = z.object({
   message: z.object({
     content: z.array(
-      z.object({ type: z.string(), tool_use_id: z.string(), is_error: z.boolean() }).partial(),
+      z
+        .object({
+          type: z.string(),
+          tool_use_id: z.string(),
+          is_error: z.boolean(),
+          content: z.union([z.string(), z.array(z.object({ text: z.string() }).partial())]),
+        })
+        .partial(),
     ),
   }),
 });
+/**
+ * Claude Code's answer when a call was refused before the tool ran (an Edit whose text isn't in the
+ * file, a missing file). Other errors (a permission, a hook after the tool ran) may follow a write,
+ * so they don't count as a failed call.
+ */
+const NOT_RUN = '<tool_use_error>';
 
 /**
  * Reads `--output-format stream-json` incrementally. It keeps the result envelope (whose keys
@@ -347,8 +360,7 @@ export class ClaudeStreamReader {
     for (const m of window.matchAll(TOOL_KEY)) {
       if (m.index + m[0].length <= seen) continue; // whole in the earlier text: already counted
       if (m[1] !== undefined) {
-        this.callId = null;
-        this.inFileTool = false;
+        this.callId = null; // only the name says whether this is a file call
         continue;
       }
       if (m[2] !== undefined) {
@@ -391,8 +403,17 @@ export class ClaudeStreamReader {
     }
     if (results) {
       const parsed = ResultsLine.safeParse(msg);
-      for (const r of parsed.success ? parsed.data.message.content : [])
-        if (r.type === 'tool_result' && r.is_error === true && r.tool_use_id) this.failed.add(r.tool_use_id);
+      for (const r of parsed.success ? parsed.data.message.content : []) {
+        const text =
+          typeof r.content === 'string' ? r.content : (r.content ?? []).map((c) => c.text ?? '').join('');
+        if (
+          r.type === 'tool_result' &&
+          r.is_error === true &&
+          r.tool_use_id &&
+          text.trimStart().startsWith(NOT_RUN)
+        )
+          this.failed.add(r.tool_use_id);
+      }
       return;
     }
     const type = (msg as { type?: unknown } | null)?.type;
