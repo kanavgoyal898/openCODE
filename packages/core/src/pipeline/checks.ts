@@ -7,6 +7,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -14,6 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
@@ -287,11 +289,14 @@ function moveOut(from: string, to: string): string | null {
  * chose its name, so it is found even when the script's result was lost (a cut output, a
  * timeout); the stage is removed after the run. Only a real folder is moved.
  */
-function keepSaved(saved: string, dirs: SetupDirs): { to: string } | { error: string } | null {
+function keepSaved(
+  saved: string,
+  dirs: SetupDirs,
+): { to: string; instead?: string } | { error: string } | null {
   if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
-  let to = join(dirs.saveDir, basename(saved));
-  try {
-    mkdirSync(dirs.saveDir, { recursive: true });
+  const move = (into: string) => {
+    mkdirSync(into, { recursive: true });
+    let to = join(into, basename(saved));
     // Never into an earlier run's folder: a copy would merge the two.
     if (lstatSync(to, { throwIfNoEntry: false })) to += `-${randomUUID()}`;
     try {
@@ -299,9 +304,19 @@ function keepSaved(saved: string, dirs: SetupDirs): { to: string } | { error: st
     } catch {
       cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
     }
-    return { to };
+    return to;
+  };
+  const why = (e: unknown) => showDeceptiveChars(e instanceof Error ? e.message : String(e));
+  try {
+    return { to: move(dirs.saveDir) };
   } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) };
+    // The folder it came from is removed after the run: a new temp folder of openCODE's own
+    // (out of the sandbox's write area) beats losing the user's work.
+    try {
+      return { to: move(mkdtempSync(join(tmpdir(), 'opencode-saved-'))), instead: why(e) };
+    } catch (e2) {
+      return { error: `${why(e)}; ${why(e2)}` };
+    }
   }
 }
 
@@ -423,7 +438,8 @@ export async function runSetup(
         if (!moved) return '';
         // Said, not dropped: the copies are removed with the script's folder after this.
         if (!('to' in moved))
-          return ` openCODE couldn't keep copies of your uncommitted files from before the setup step in ${opts.saveDir}: ${showDeceptiveChars(moved.error)}.`;
+          return ` openCODE couldn't keep copies of your uncommitted files from before the setup step in ${opts.saveDir}: ${moved.error}.`;
+        const instead = moved.instead ? ` (${opts.saveDir} couldn't be used: ${moved.instead})` : '';
         // The list goes beside the folder, not in it, created new and never through a link (the
         // folder was written in the sandbox); a failure only leaves it out.
         const list = `${moved.to}.txt`;
@@ -437,22 +453,22 @@ export async function runSetup(
           );
           writeFileSync(fd, `${lines.join('\n')}\n`);
         } catch {
-          return ` Copies of your uncommitted files from before the setup step are in ${moved.to}.`;
+          return ` Copies of your uncommitted files from before the setup step are in ${moved.to}${instead}.`;
         } finally {
           if (fd !== undefined) closeSync(fd);
         }
-        return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them).`;
+        return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them)${instead}.`;
       };
       const done = await runScript('restore', { entries, snap: snap ?? '', saveTo }, RESTORE_RESULT);
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
       // A folder the script says it couldn't make is someone else's: left where it is.
       const kept = !done || done.saved !== false ? keepSaved(saveTo, opts) : null;
       const saved = kept && 'to' in kept ? kept.to : null;
-      const savedNote = saved ? ` Your versions are saved in ${saved}.` : '';
-      if (kept && 'error' in kept) {
-        problem(
-          `openCODE couldn't save the edits it couldn't put back in ${opts.saveDir}: ${showDeceptiveChars(kept.error)}.`,
-        );
+      const instead = kept && 'instead' in kept ? ` (${opts.saveDir} couldn't be used: ${kept.instead})` : '';
+      const savedNote = saved ? ` Your versions are saved in ${saved}${instead}.` : '';
+      const notSaved = !!kept && 'error' in kept;
+      if (notSaved) {
+        problem(`openCODE couldn't save the edits it couldn't put back in ${opts.saveDir}: ${kept.error}.`);
       }
       const name = (ps: string[], count: number) =>
         `${ps.map((p) => showDeceptiveChars(p)).join(', ')}${count > ps.length ? ` and ${count - ps.length} more` : ''}`;
@@ -460,7 +476,9 @@ export async function runSetup(
       // too, which the stage's removal would otherwise delete.
       // Copies the restore distrusted are kept too: the user decides what they are.
       const copiesNote =
-        snap && (!done || done.saved === false || done.untrustedCount > 0) ? keepCopies(snap) : '';
+        snap && (!done || done.saved === false || done.untrustedCount > 0 || notSaved)
+          ? keepCopies(snap)
+          : '';
       if (!done) {
         problem(
           `The setup step ran, but openCODE couldn't check that your changes and the committed files are as they were. Look at \`git status\` in the worktree before you commit.${saved ? ` Edits it couldn't put back are saved in ${saved}.` : ''}${copiesNote}`,

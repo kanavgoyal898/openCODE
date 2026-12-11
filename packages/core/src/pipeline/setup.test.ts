@@ -291,7 +291,7 @@ describe('runSetup', () => {
     expect(await mirror.git(['status', '--porcelain'], wt)).not.toContain('vendor');
   });
 
-  it("a later install reports, and doesn't throw, when it can't save the user's edits", async () => {
+  it("saves the user's edits in a temp folder of its own when saveDir can't be used", async () => {
     writeFileSync(dirs.saveDir, 'a file where the folder goes');
     writeFileSync(join(wt, 'gen', 'a.ts'), 'the user edit');
     const r = await run(
@@ -302,7 +302,9 @@ describe('runSetup', () => {
       { fail: false },
     );
     expect(r).toMatchObject({ exitCode: null, restoreFailed: true });
-    expect(r.outputTail).toMatch(/couldn't save the edits it couldn't put back in /);
+    const saved = /Your versions are saved in (\S+) \(\S+ couldn't be used: /.exec(r.outputTail)![1]!;
+    expect(saved.startsWith(join(tmpdir(), 'opencode-saved-'))).toBe(true);
+    expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
   });
 
   it("keeps the snapshot's copies when the restore never reports", async () => {
@@ -375,7 +377,7 @@ describe('runSetup', () => {
     expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
   });
 
-  it("keeps each run's copies apart, and says when it can't keep them", async () => {
+  it("keeps each run's copies apart, and somewhere safe when saveDir can't be used", async () => {
     const dead: CommandExecutor = async (command, o) => {
       if (command === 'npm ci') {
         writeFileSync(join(wt, 'README.md'), 'install output');
@@ -402,7 +404,9 @@ describe('runSetup', () => {
     rmSync(dirs.saveDir, { recursive: true });
     writeFileSync(dirs.saveDir, 'a file where the folder goes');
     writeFileSync(join(wt, 'README.md'), 'third edit');
-    expect((await go()).message).toMatch(/couldn't keep copies of your uncommitted files/);
+    const three = where(await go());
+    expect(three.startsWith(join(tmpdir(), 'opencode-saved-'))).toBe(true); // not lost with the run
+    expect(readFileSync(join(three, '0'), 'utf8')).toBe('third edit');
   });
 
   it('a later install never throws when the executor fails for the restore', async () => {
