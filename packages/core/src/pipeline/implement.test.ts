@@ -1,3 +1,4 @@
+import { isRestoreScript } from '../sandbox/restore-script.js';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -5,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -41,7 +43,7 @@ import {
   implementationChecks,
   recheckImplementation,
 } from './implement.js';
-import type { CommandExecutor } from './checks.js';
+import { hostExecutor, type CommandExecutor } from './checks.js';
 import { SelfReviewOutputSchema, type SelfReviewOutput } from '../claude/review-prompt.js';
 import { reviewImplementation } from './implement.js';
 import { checksHash } from '../rpc/checks.js';
@@ -125,7 +127,9 @@ beforeEach(() => {
     runner,
     sandboxCheck: async () => ({ ok: true }),
     // No real sandbox in tests: its executor is whatever the test put in `exec`.
-    sandboxExec: () => (command, o) => deps.exec!(command, o),
+    // The setup step's restore script runs for real; everything else goes to the test's fake.
+    sandboxExec: () => (command, o) =>
+      isRestoreScript(command) ? hostExecutor(command, o) : deps.exec!(command, o),
   };
 });
 afterEach(() => h.close());
@@ -380,6 +384,67 @@ describe('implementItem', () => {
     expect(order).toEqual(['npm ci', 'npm ci', 'npm test', 'npm ci', 'npm test']);
   });
 
+  it("commits nothing more and claims no checks when a reinstall's changes can't be undone", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    let installs = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      // The reinstall puts a folder where Claude's src.js was: it can't be put back.
+      if (command === 'npm ci' && ++installs === 2) {
+        rmSync(join(o.cwd, 'src.js'));
+        mkdirSync(join(o.cwd, 'src.js'));
+      }
+      const fail = command === 'npm test';
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(runner).toHaveBeenCalledTimes(1); // no fix round
+    expect(r.output.fixStopped).toMatch(/couldn't put back .* so the checks and fix rounds didn't run/);
+    expect(r.output.checks).toEqual([]); // nothing claimed for a commit the checks never saw
+    expect(deps.exec).not.toHaveBeenCalledWith('npm test', expect.anything());
+    expect(r.output.setup?.exitCode).toBeNull();
+    expect(git(r.output.worktree, 'show', `${r.output.commitSha}:src.js`)).toBe('if (config) run(config)');
+    expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);
+
+    // A re-check would take what's left for the user's edits: refused until the worktree is clean.
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    await expect(recheck()).rejects.toThrow(/left changes openCODE couldn't undo/);
+    rmSync(join(r.output.worktree, 'src.js'), { recursive: true });
+    git(r.output.worktree, 'checkout', '--', 'src.js');
+    await recheck();
+    expect(currentImplementation(deps, item.id)?.record.fixStopped).toBeNull();
+  });
+
+  it("a re-check whose setup can't undo its changes makes the next one wait for a clean tree", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    let breaks = false;
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci' && breaks) {
+        rmSync(join(o.cwd, 'src.js'));
+        mkdirSync(join(o.cwd, 'src.js'));
+      }
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    await implementItem(deps, item.id);
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    breaks = true;
+    await expect(recheck()).rejects.toThrow(/couldn't undo it: src\.js/);
+    breaks = false;
+    await expect(recheck()).rejects.toThrow(/left changes openCODE couldn't undo/);
+  });
+
   it('a re-check after the user changed a dependency keeps the lockfile update', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
@@ -397,6 +462,52 @@ describe('implementItem', () => {
       checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
     });
     expect(readFileSync(join(r.output.worktree, 'package-lock.json'), 'utf8')).toBe('{"installed":true}\n');
+  });
+
+  it('reports files Claude wrote inside a folder the setup step created, which no commit has', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') {
+        mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+        writeFileSync(join(o.cwd, 'vendor', 'lib.js'), 'installed');
+      }
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'vendor', 'patch.js'), 'by Claude');
+      return {
+        ...(await first(o)),
+        filesWritten: [join(o.cwd, 'vendor', 'patch.js'), join(o.cwd, 'src.js')],
+      };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/patch.js']);
+    expect(r.analysis.outputMd).toContain('## Not committed');
+    expect(r.analysis.outputMd).toContain('`vendor/patch.js`');
+    expect(git(r.output.worktree, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor/patch.js');
+  });
+
+  it('reports what a failed fix round wrote inside a setup folder, which undoing it leaves', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 1 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+      const fail = command === 'npm test';
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(first).mockImplementationOnce(async (o) => {
+      const file = join(o.cwd, 'vendor', 'half.js');
+      writeFileSync(file, 'by the failed round');
+      throw new ClaudeRunError('hit the cap', 'error_max_budget_usd', 0.2, 's', undefined, [file]);
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.fixStopped).toMatch(/^Fix round 1 failed: hit the cap/);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/half.js']);
   });
 
   it('goes on without a failed setup taken from the profile, and records it', async () => {

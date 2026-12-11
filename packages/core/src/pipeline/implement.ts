@@ -46,6 +46,7 @@ import {
   CheckResultSchema,
   resolveCheckCommands,
   dependenciesChanged,
+  writesKeptOut,
   resolveSetupCommand,
   runChecks,
   runSetup,
@@ -55,6 +56,8 @@ import {
 import { planReproductionId, ReproduceRecordSchema } from '../claude/reproduce-prompt.js';
 
 const REVIEW_FIX_BROKE_CHECKS = 'The review fix left failing checks.';
+const SETUP_BROKE =
+  "The setup step changed files openCODE couldn't put back (see the setup result), so the checks and fix rounds didn't run on the change. Look at `git status` in the worktree.";
 
 /** The implementation can't run (no plan, closed item, …); the message says what to do. */
 export class ImplementError extends Error {
@@ -77,6 +80,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
    * the dependency files changed or the checks were re-run. Null when there is none.
    */
   setup: CheckResultSchema.nullable().default(null),
+  /** Files Claude wrote under paths the setup step kept out of commits (older records have none). */
+  uncommittedWrites: z.array(z.string()).default([]),
   /** Fix rounds after failing checks: what each cost and how the checks ended up. */
   fixRounds: z
     .array(
@@ -303,12 +308,18 @@ export async function implementItem(
     sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
     // Claude, the checks and the fix rounds share one credential-free, sandboxed environment.
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
-    const { exec, policy } = sandbox;
+    const { exec, policy, setupDirs } = sandbox;
     // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
     // failed setup the user chose stops here, before any Claude spend.
     const setupCommand = commands.find((c) => c.kind === 'setup');
     let setup = setupCommand
-      ? await runSetup(mirror, worktree, setupCommand, { exec, env }, (m) => new ImplementError(m))
+      ? await runSetup(
+          mirror,
+          worktree,
+          setupCommand,
+          { exec, env, ...setupDirs },
+          (m) => new ImplementError(m),
+        )
       : null;
     const checkCommands = commands.filter((c) => c.kind !== 'setup');
     let result: ClaudeRunResult<ImplementOutput>;
@@ -358,6 +369,8 @@ export async function implementItem(
     });
     reservation.release(); // the spend is counted; the checks below can take a while
     let out = result.data as ImplementOutput;
+    // What Claude's file tools wrote, across the run and its fix rounds (for `uncommittedWrites`).
+    const written = new Set(result.filesWritten ?? []);
     let { sessionId } = result;
     let costUsd = result.costUsd;
     let tokens = { input: result.usage.inputTokens, output: result.usage.outputTokens };
@@ -372,6 +385,7 @@ export async function implementItem(
     let installedAt = baseSha; // the commit whose dependency files the last install saw
     let reinstall = false; // a discarded fix round may have left its own dependencies installed
     // Verify the result ourselves: the same credential-free environment as the run, real exit codes.
+    let setupBroke = false;
     const check = async () => {
       if (!commitSha) return [];
       // Claude changed what the install reads (a new dependency) since the last install: again.
@@ -379,7 +393,22 @@ export async function implementItem(
       if (setupCommand && (reinstall || depsChanged)) {
         // After a dependency change, the lockfile update belongs to the change: kept, and folded
         // into the commit. A reinstall only to undo a discarded round keeps nothing.
-        setup = await runSetup(mirror, worktree, setupCommand, { exec, env }, undefined, depsChanged);
+        const { restoreFailed, ...result } = await runSetup(
+          mirror,
+          worktree,
+          setupCommand,
+          { exec, env, ...setupDirs },
+          undefined,
+          depsChanged,
+        );
+        setup = result;
+        // What the install changed couldn't be undone: committing now would put it in the change,
+        // and checks on this tree wouldn't describe the commit. The last commit stays as it was,
+        // with no checks claimed for it, and nothing more runs (see `SETUP_BROKE`).
+        if (restoreFailed) {
+          setupBroke = true;
+          return [];
+        }
         const message = await mirror.git(['log', '-1', '--format=%B'], worktree);
         await mirror.commitAll(worktree, message.trimEnd(), { base: baseSha });
         commitSha = await headSha();
@@ -447,6 +476,8 @@ export async function implementItem(
       } catch (err) {
         // A failed fix round never loses the implementation it was fixing, nor its spend.
         const spent = err instanceof ClaudeRunError ? err.costUsd : 0;
+        // Undoing the round leaves files under excluded paths (git clean keeps ignored ones).
+        if (err instanceof ClaudeRunError) for (const f of err.filesWritten) written.add(f);
         try {
           if (err instanceof ClaudeRunError) {
             recordEvent(db, {
@@ -484,6 +515,7 @@ export async function implementItem(
         output: tokens.output + fix.usage.outputTokens,
       };
       sessionId = fix.sessionId;
+      for (const f of fix.filesWritten ?? []) written.add(f);
       const changed =
         (await mirror.git(['rev-parse', 'HEAD'], worktree)).trim() !== previous ||
         (await mirror.git(['status', '--porcelain'], worktree)).trim() !== '';
@@ -526,7 +558,7 @@ export async function implementItem(
 
     // Self-review: a read-only run reviews the diff; must-fix findings get one round of their own
     // (on top of implement.fixRounds, which is for failing checks).
-    if (commitSha && deps.config.implement.selfReview) {
+    if (commitSha && deps.config.implement.selfReview && !setupBroke) {
       const capLeft = deps.config.budget.implementRunUsd - costUsd;
       let r: SelfReviewResult | null = null;
       let reviewedDiff = '';
@@ -578,6 +610,7 @@ export async function implementItem(
         }
       }
     }
+    if (setupBroke) fixStopped = SETUP_BROKE;
     const diffStat = commitSha ? await mirror.worktreeDiff(worktree, baseSha, true) : '';
     // Did the final change keep the reproduction's test as it was? Only then does it passing count.
     const reproduction = repro
@@ -603,6 +636,7 @@ export async function implementItem(
       planMd: plan.outputMd,
       reproduction,
       memory,
+      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), written),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -732,6 +766,16 @@ export async function recheckImplementation(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
   }
+  // What a failed restore left would look like the user's own edits to the next setup step, which
+  // keeps those: the user sorts the worktree out first.
+  if (
+    cur.record.fixStopped === SETUP_BROKE &&
+    (await deps.mirrorFor(repo).git(['status', '--porcelain'], cur.record.worktree)).trim()
+  ) {
+    throw new ImplementError(
+      `The last setup step left changes openCODE couldn't undo (see its result). Put back or commit what you want to keep in ${cur.record.worktree} (\`git status\`), then check again.`,
+    );
+  }
   const sandboxed = await assertSandboxReady(deps);
   const sandbox = prepareSandbox(deps, sandboxed, {
     worktree: cur.record.worktree,
@@ -744,15 +788,23 @@ export async function recheckImplementation(
     // they did, the lockfile update is kept in the worktree for the user's commit.
     const setupCommand = commands.find((c) => c.kind === 'setup');
     const mirror = deps.mirrorFor(repo);
+    let broke = false;
     const setup = setupCommand
       ? await runSetup(
           mirror,
           cur.record.worktree,
           setupCommand,
-          { exec: sandbox.exec, env },
-          (m) => new ImplementError(m),
+          { exec: sandbox.exec, env, ...sandbox.setupDirs },
+          (m, changed) => ((broke ||= !!changed), new ImplementError(m)),
           await dependenciesChanged(mirror, cur.record.worktree, cur.record.commitSha ?? cur.record.baseSha),
-        )
+        ).catch((err: unknown) => {
+          // Left changes it couldn't undo: recorded, so the next re-check waits for a clean tree.
+          if (broke) {
+            const record: ImplementRecord = { ...cur.record, checks: [], fixStopped: SETUP_BROKE };
+            replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
+          }
+          throw err;
+        })
       : null; // setup is off now: an old result would describe something that no longer runs
     const checks = await runChecks(
       cur.record.worktree,
@@ -762,7 +814,8 @@ export async function recheckImplementation(
 
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
-    const fixStopped = allPass ? null : cur.record.fixStopped;
+    // A clean worktree has nothing left of a broken setup: that note is history too.
+    const fixStopped = allPass || cur.record.fixStopped === SETUP_BROKE ? null : cur.record.fixStopped;
     const reviewNote =
       allPass && cur.record.reviewNote === REVIEW_FIX_BROKE_CHECKS ? null : cur.record.reviewNote;
     // A review of a different diff (the user committed since) is out of date.

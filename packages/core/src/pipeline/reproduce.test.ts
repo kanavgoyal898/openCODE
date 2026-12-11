@@ -1,3 +1,4 @@
+import { isRestoreScript } from '../sandbox/restore-script.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ import { addNote, addSuggestedNotes } from '../store/notes.js';
 import { createRepo, updateRepo, type Repo } from '../store/repos.js';
 import { checksHash } from '../rpc/checks.js';
 import type { AnalysisDeps } from './analyze.js';
-import type { CommandExecutor } from './checks.js';
+import { hostExecutor, type CommandExecutor } from './checks.js';
 import { latestReproduction, reproduceItem, ReproduceError } from './reproduce.js';
 import type { SandboxPolicy } from '../sandbox/policy.js';
 import { SandboxUnavailableError } from '../sandbox/run.js';
@@ -101,7 +102,9 @@ beforeEach(() => {
     exec,
     sandboxCheck: async () => ({ ok: true }),
     // No real sandbox in tests: its executor is whatever the test put in `exec`.
-    sandboxExec: () => (command, o) => deps.exec!(command, o),
+    // The setup step's restore script runs for real; everything else goes to the test's fake.
+    sandboxExec: () => (command, o) =>
+      isRestoreScript(command) ? hostExecutor(command, o) : deps.exec!(command, o),
   };
 });
 afterEach(() => h.close());
@@ -110,6 +113,30 @@ const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') 
   saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
 
 describe('reproduceItem setup step', () => {
+  it('reports a test Claude wrote inside a folder the setup step created, which the diff leaves out', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    exec.mockImplementation(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'tests', 'fixtures'), { recursive: true });
+      return command === 'npm ci'
+        ? { exitCode: 0, timedOut: false, output: '' }
+        : { exitCode: 1, timedOut: false, output: 'TypeError: boom\n' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'tests', 'fixtures', 'repro.test.js'), 'run(null)\n');
+      return { ...(await first(o)), filesWritten: [join(o.cwd, 'tests', 'fixtures', 'repro.test.js')] };
+    });
+    const r = await reproduceItem(deps, item.id, {
+      checksHash: checksHash([{ kind: 'setup', command: 'npm ci' }]),
+    });
+    expect(r.record.uncommittedWrites).toEqual(['tests/fixtures/repro.test.js']);
+    expect(r.analysis.outputMd).toContain('## Not committed');
+    expect(r.analysis.outputMd).toContain("removed with the reproduction's worktree"); // not `git add -f`
+    expect(r.analysis.outputMd).not.toContain('git add -f');
+    expect(r.record.diff).not.toContain('tests/fixtures/repro.test.js');
+  });
+
   it('runs setup before Claude and keeps its result; a failure stops before any spend', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });

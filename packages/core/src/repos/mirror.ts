@@ -1,8 +1,11 @@
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -238,6 +241,50 @@ export class RepoMirror {
     // Anchored, with gitignore's special characters escaped: each line matches that path only.
     const lines = safe.map((p) => `/${p.replace(/[\\*?[\]!# ]/g, (c) => `\\${c}`)}`);
     appendFileSync(file, `${lines.join('\n')}\n`);
+  }
+
+  /**
+   * Write the worktree's index version of `paths` (what `git checkout -- <path>` would restore,
+   * staged changes included) under `dest`, a private folder, keeping modes and symlinks. It works
+   * from a copy of the worktree's index, so that index is never touched, and the content comes
+   * from the object store, never from the worktree's files.
+   */
+  async exportIndexed(worktree: string, paths: readonly string[], dest: string): Promise<void> {
+    const index = resolve(worktree, (await this.git(['rev-parse', '--git-path', 'index'], worktree)).trim());
+    mkdirSync(dest, { recursive: true });
+    // Beside the export, not in it, so no repository path can collide with the copies.
+    const at = mkdtempSync(`${dest}-index-`);
+    const copy = join(at, 'index');
+    copyFileSync(index, copy);
+    // A split index (core.splitIndex) needs its shared part, which git looks for beside the index.
+    for (const f of readdirSync(dirname(index)).filter((f) => f.startsWith('sharedindex.'))) {
+      copyFileSync(join(dirname(index), f), join(at, f));
+    }
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: copy };
+    // A path the index doesn't have is left out (git says so and goes on); the restore reports it.
+    await run(
+      this.gitBin,
+      [...CRED_ARGS, '--git-dir', this.gitDir, '--work-tree', dest, 'checkout-index', '-z', '--stdin'],
+      {
+        env,
+        input: paths.join('\0'),
+      },
+    ).catch(() => {});
+    rmSync(at, { recursive: true, force: true });
+  }
+
+  /** The paths setup steps excluded in this worktree (relative, as git listed them). */
+  excludedPaths(worktree: string): string[] {
+    const file = this.excludesFile(worktree);
+    if (!existsSync(file)) return [];
+    const text = readFileSync(file, 'utf8');
+    const at = text.indexOf(`${SETUP_MARK}\n`);
+    if (at < 0) return [];
+    return text
+      .slice(at + SETUP_MARK.length + 1)
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => l.slice(1).replace(/\\(.)/g, '$1'));
   }
 
   /** Stop excluding the paths a setup step excluded that `which` picks (its own lines only). */

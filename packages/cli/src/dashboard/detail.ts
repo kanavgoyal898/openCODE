@@ -294,6 +294,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         tone: 'warn',
       });
     }
+    if (d.impl.uncommittedWrites?.length) L.push(uncommittedLine(d.impl.uncommittedWrites));
     for (const c of checks) {
       const verdict =
         c.exitCode === 0
@@ -373,6 +374,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
       L.push({ text: `${line1(r.command)}  (${result})`, tone: 'code' });
     }
     for (const f of r.testFiles) L.push({ text: `+ ${line1(f.path)}: ${line1(f.what)}`, tone: 'dim' });
+    if (r.uncommittedWrites.length) L.push(uncommittedLine(r.uncommittedWrites));
     if (r.run?.outputTail.trim()) {
       for (const raw of clean(r.run.outputTail).trimEnd().split('\n').slice(-8))
         L.push({ text: `  ${raw}`, tone: 'dim' });
@@ -601,6 +603,13 @@ function reviewFindings(d: Detail, analysisId: number): Finding[] {
       (typeof (f as Finding).line === 'number' || (f as Finding).line === null) &&
       typeof (f as Finding).issue === 'string',
   );
+}
+
+/** Claude's files that no commit or diff has: under a folder the setup step created (ADR 0015). */
+function uncommittedLine(paths: readonly string[]): Line {
+  const shown = paths.slice(0, 3).map(line1).join(', ');
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return { text: `not committed (inside a folder the setup created): ${shown}${more}`, tone: 'warn' };
 }
 
 /** The item's latest reproduction, validated (records this version can't read are not shown). */

@@ -30,6 +30,7 @@ import {
   resolveSetupCommand,
   runSetup,
   tail,
+  writesKeptOut,
 } from './checks.js';
 
 /** The reproduction can't run (no plan, a PR, a closed issue, …); the message says what to do. */
@@ -138,7 +139,13 @@ export async function reproduceItem(
     const exec = sandbox.exec;
     // Setup first, in the same sandbox; a failure stops before any Claude spend.
     const setupResult = setup
-      ? await runSetup(mirror, worktree, setup, { exec, env }, (m) => new ReproduceError(m))
+      ? await runSetup(
+          mirror,
+          worktree,
+          setup,
+          { exec, env, ...sandbox.setupDirs },
+          (m) => new ReproduceError(m),
+        )
       : null;
     let result;
     try {
@@ -226,6 +233,7 @@ export async function reproduceItem(
       diff,
       memory,
       ...(setupResult ? { setup: setupResult } : {}),
+      uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), result.filesWritten ?? []),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -233,7 +241,13 @@ export async function reproduceItem(
       inputHash,
       model,
       output: record,
-      outputMd: renderReproduceMd({ verdict, output, run, setup: setupResult }),
+      outputMd: renderReproduceMd({
+        verdict,
+        output,
+        run,
+        setup: setupResult,
+        uncommittedWrites: record.uncommittedWrites,
+      }),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,
       inputTokens: result.usage.inputTokens,

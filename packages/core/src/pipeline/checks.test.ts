@@ -1,21 +1,11 @@
-import { hasDeceptiveChars } from '../rpc/drafts.js';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   isDependencyFile,
+  writesKeptOut,
   resolveSetupCommand,
-  runSetup,
   hostExecutor,
   OUTPUT_TAIL,
   resolveCheckCommands,
@@ -189,166 +179,6 @@ describe('runChecks', () => {
   });
 });
 
-describe('runSetup', () => {
-  const fakeMirror = () => {
-    const excluded: string[] = [];
-    let untracked = ['notes.txt'];
-    let modified = ['src.js']; // the user's own uncommitted edit
-    return {
-      excluded,
-      setUntracked: (u: string[]) => (untracked = u),
-      setModified: (m: string[]) => (modified = m),
-      git: vi.fn(async (args: readonly string[]) =>
-        args[0] === 'ls-files'
-          ? untracked.join('\0')
-          : args[0] === 'diff' && !args.includes('--diff-filter=D') // no deletions here
-            ? modified.join('\0')
-            : '',
-      ),
-      excludeFromCommits: async (_w: string, paths: readonly string[]) => void excluded.push(...paths),
-      includedAgain: [] as string[],
-      includeAgain(_w: string, which: (p: string) => boolean) {
-        this.includedAgain.push(...['package-lock.json', 'vendor/'].filter(which));
-      },
-    };
-  };
-  const setup = (source: 'repo setting' | 'profile') => ({
-    kind: 'setup' as const,
-    command: 'npm i',
-    source,
-  });
-
-  it('keeps what the install created out of commits, and puts tracked files back', async () => {
-    const m = fakeMirror();
-    const exec = vi.fn(async () => {
-      m.setUntracked(['notes.txt', 'vendor/', 'caf\u00e9/']);
-      m.setModified(['src.js', 'package-lock.json']);
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    const r = await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, (msg) => new Error(msg));
-    expect(r.exitCode).toBe(0);
-    expect(m.excluded).toEqual(['vendor/', 'caf\u00e9/']); // not what was there before
-    // Only the file the install rewrote is put back; the user's edit to src.js stays.
-    expect(m.git).toHaveBeenCalledWith(
-      ['checkout', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'],
-      dir,
-      ':(literal)package-lock.json',
-    );
-    expect(m.git.mock.calls.filter(([a]) => a[0] === 'checkout')).toHaveLength(1);
-  });
-
-  it("puts the user's own edits back as they were when the install rewrites them", async () => {
-    const m = fakeMirror();
-    writeFileSync(join(dir, 'src.js'), 'the user edit');
-    const exec = vi.fn(async () => {
-      writeFileSync(join(dir, 'src.js'), 'the install rewrote it');
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(m, dir, setup('repo setting'), { exec, env: {} });
-    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
-    // A reinstall after a dependency change keeps what it changed in dependency files only.
-    m.setModified(['src.js', 'package-lock.json']);
-    writeFileSync(join(dir, 'package-lock.json'), '{}');
-    const reinstall = vi.fn(async () => {
-      writeFileSync(join(dir, 'src.js'), 'the install rewrote it');
-      writeFileSync(join(dir, 'package-lock.json'), '{"foo":1}');
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(m, dir, setup('repo setting'), { exec: reinstall, env: {} }, undefined, true);
-    expect(readFileSync(join(dir, 'package-lock.json'), 'utf8')).toBe('{"foo":1}');
-    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
-    rmSync(join(dir, 'package-lock.json'));
-  });
-
-  it("recreates a removed folder to put the user's edit back, and keeps it safe when it can't", async () => {
-    const m = fakeMirror();
-    m.setModified(['gen/a.ts']);
-    mkdirSync(join(dir, 'gen'));
-    writeFileSync(join(dir, 'gen', 'a.ts'), 'the user edit');
-    const removeFolder = vi.fn(async () => {
-      rmSync(join(dir, 'gen'), { recursive: true });
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(m, dir, setup('repo setting'), { exec: removeFolder, env: {} });
-    expect(readFileSync(join(dir, 'gen', 'a.ts'), 'utf8')).toBe('the user edit');
-    // A folder where the file was: it can't go back, so it is saved and the user told.
-    const folderInstead = vi.fn(async () => {
-      rmSync(join(dir, 'gen', 'a.ts'));
-      mkdirSync(join(dir, 'gen', 'a.ts'));
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    const err = await runSetup(m, dir, setup('repo setting'), { exec: folderInstead, env: {} }).catch(
-      (e: unknown) => e as Error,
-    );
-    expect(err?.message).toMatch(/couldn't put them back: gen\/a\.ts\. Your versions are saved in (\S+)\.$/);
-    const saved = /saved in (\S+)\.$/.exec(err!.message)![1]!;
-    expect(readFileSync(join(saved, 'gen%2Fa.ts'), 'utf8')).toBe('the user edit');
-    rmSync(join(dir, 'gen'), { recursive: true });
-  });
-
-  it('after a dependency change, a lockfile the install created is part of the change', async () => {
-    const m = fakeMirror();
-    m.setModified([]);
-    const exec = vi.fn(async () => {
-      m.setUntracked(['notes.txt', 'package-lock.json', 'vendor/']);
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(m, dir, setup('repo setting'), { exec, env: {} }, undefined, true);
-    expect(m.excluded).toEqual(['vendor/']);
-    expect(m.includedAgain).toEqual(['package-lock.json']); // excluded by an earlier install: not now
-  });
-
-  it('never reads or writes through a symlink the install put in place', async () => {
-    const outside = mkdtempSync(join(tmpdir(), 'oc-outside-'));
-    writeFileSync(join(outside, 'rc'), 'safe');
-    writeFileSync(join(outside, 'secret'), 'SECRET');
-    // The install replaces the user's edited file with a link out of the worktree.
-    writeFileSync(join(dir, 'src.js'), 'the user edit');
-    const swap = vi.fn(async () => {
-      rmSync(join(dir, 'src.js'));
-      symlinkSync(join(outside, 'rc'), join(dir, 'src.js'));
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(fakeMirror(), dir, setup('repo setting'), { exec: swap, env: {} });
-    expect(readFileSync(join(outside, 'rc'), 'utf8')).toBe('safe');
-    expect(lstatSync(join(dir, 'src.js')).isSymbolicLink()).toBe(false);
-    expect(readFileSync(join(dir, 'src.js'), 'utf8')).toBe('the user edit');
-    // An edited file that is a link to a secret is never copied back as a regular file.
-    rmSync(join(dir, 'src.js'));
-    symlinkSync(join(outside, 'secret'), join(dir, 'src.js'));
-    const rewrite = vi.fn(async () => {
-      rmSync(join(dir, 'src.js'));
-      writeFileSync(join(dir, 'src.js'), 'install output');
-      return { exitCode: 0, timedOut: false, output: '' };
-    });
-    await runSetup(fakeMirror(), dir, setup('repo setting'), { exec: rewrite, env: {} });
-    expect(readFileSync(join(dir, 'src.js'), 'utf8')).not.toContain('SECRET');
-    rmSync(join(dir, 'src.js'));
-    rmSync(outside, { recursive: true });
-  });
-
-  it("stops the run only for the user's own command, with its output made safe to print", async () => {
-    const exec = vi.fn(async () => ({
-      exitCode: 1,
-      timedOut: false,
-      output: 'boom\u001b]52;c;x\u0007\rfake',
-    }));
-    const fail = (msg: string) => new Error(msg);
-    const err = await runSetup(fakeMirror(), dir, setup('repo setting'), { exec, env: {} }, fail).catch(
-      (e: unknown) => e as Error,
-    );
-    expect(err?.message).toMatch(/`npm i` exited 1/);
-    expect(hasDeceptiveChars(err!.message)).toBe(false);
-    expect(err?.message).not.toContain('\r');
-    expect(err?.message).toContain('\\u{1b}'); // shown, not sent to the terminal
-    // The profile's command: its failure is returned, not thrown.
-    const r = await runSetup(fakeMirror(), dir, setup('profile'), { exec, env: {} }, fail);
-    expect(r.exitCode).toBe(1);
-    // A later install (no `fail`) never throws.
-    expect((await runSetup(fakeMirror(), dir, setup('repo setting'), { exec, env: {} })).exitCode).toBe(1);
-  });
-});
-
 describe('isDependencyFile', () => {
   it('knows manifests, lockfiles and requirements files anywhere in the tree', () => {
     for (const p of ['package.json', 'web/bun.lock', 'requirements.txt', 'py/requirements-dev.txt']) {
@@ -357,5 +187,38 @@ describe('isDependencyFile', () => {
     for (const p of ['src/index.ts', 'requirements/notes.md', 'my-requirements.txt']) {
       expect(isDependencyFile(p)).toBe(false);
     }
+  });
+});
+
+describe('writesKeptOut', () => {
+  it('lists what Claude wrote under an excluded path, however the worktree is spelled', () => {
+    const excluded = ['vendor/', 'gen/out.ts', 'odd[1]/'];
+    const files = [
+      '/wt/vendor/a.js',
+      '/wt/vendor/a.js',
+      '/wt/src/b.ts',
+      '/wt/gen/out.ts',
+      '/wt/gen/out.tsx',
+      '/elsewhere/vendor/c.js',
+      '/wt/odd[1]/d',
+    ];
+    const all = () => true;
+    expect(writesKeptOut('/wt', excluded, files, all)).toEqual(['gen/out.ts', 'odd[1]/d', 'vendor/a.js']);
+    expect(writesKeptOut('/wt', [], files, all)).toEqual([]);
+    // macOS spells temp folders two ways: Claude may report either.
+    const real = realpathSync(dir);
+    expect(writesKeptOut(dir, ['vendor/'], [join(real, 'vendor', 'x')], all)).toEqual(['vendor/x']);
+  });
+
+  it("leaves out a file that isn't there: a failed tool call, or one removed since", () => {
+    const wt = mkdtempSync(join(dir, 'wt-'));
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'kept.js'), 'x');
+    const files = [
+      join(wt, 'vendor', 'kept.js'),
+      join(wt, 'vendor', 'never-written.js'),
+      join(wt, 'vendor', 'kept.js', 'x'), // under a file: ENOTDIR, never a throw
+    ];
+    expect(writesKeptOut(wt, ['vendor/'], files)).toEqual(['vendor/kept.js']);
   });
 });
