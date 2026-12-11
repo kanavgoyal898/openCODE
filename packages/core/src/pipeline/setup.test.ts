@@ -490,6 +490,18 @@ describe('runSetup', () => {
       expect(readFileSync(join(copies, f), 'utf8')).not.toBe('not the worktree');
   });
 
+  it("keeps the snapshot's copies when something throws between the setup and the restore", async () => {
+    writeFileSync(join(wt, 'README.md'), 'the user edit');
+    // The install rewrites the user's file and the worktree's .git pointer: openCODE's next git
+    // call, before the restore, throws.
+    const err = await run(() => {
+      writeFileSync(join(wt, 'README.md'), 'install output');
+      writeFileSync(join(wt, '.git'), 'gitdir: /nowhere\n');
+    }).catch((e: unknown) => e as Error);
+    const copies = /uncommitted files from before the setup step are in (\S+) /.exec(err!.message)![1]!;
+    expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
+  });
+
   it("runs the install when a file of the user's can't be read, and keeps the others", async () => {
     writeFileSync(join(wt, 'README.md'), 'the user edit');
     writeFileSync(join(wt, 'secret.bin'), 'x');

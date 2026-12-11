@@ -281,7 +281,18 @@ function moveOut(from: string, to: string): string | null {
       return null;
     }
   }
-  return to;
+  return realFolderAt(to) ? to : null;
+}
+
+/**
+ * Whether what was moved to `to` is a real folder. It came from a folder sandboxed processes can
+ * write, which one could swap for a link between the check before the move and the move itself:
+ * a link is removed, never kept for the user.
+ */
+function realFolderAt(to: string): boolean {
+  if (lstatSync(to, { throwIfNoEntry: false })?.isDirectory()) return true;
+  rmSync(to, { force: true });
+  return false;
 }
 
 /**
@@ -304,6 +315,7 @@ function keepSaved(
     } catch {
       cpSync(saved, to, { recursive: true, verbatimSymlinks: true }); // another file system
     }
+    if (!realFolderAt(to)) throw new Error('not a folder');
     return to;
   };
   const why = (e: unknown) => showDeceptiveChars(e instanceof Error ? e.message : String(e));
@@ -368,6 +380,7 @@ export async function runSetup(
   const deletedBefore = await list(['diff', '--name-only', '--diff-filter=D']);
 
   const { dir, script } = writeRestoreScript();
+  let rescue: (() => string) | null = null;
   try {
     const runScript = async <T>(op: 'snapshot' | 'restore', manifest: object, schema: z.ZodType<T>) => {
       const file = join(dir, `${op}.json`);
@@ -418,6 +431,35 @@ export async function runSetup(
         outputTail: message,
       };
     }
+    const keepCopies = (snap: string) => {
+      const moved = keepSaved(snap, opts);
+      if (!moved) return '';
+      // Said, not dropped: the copies are removed with the script's folder after this.
+      if (!('to' in moved))
+        return ` openCODE couldn't keep copies of your uncommitted files from before the setup step in ${opts.saveDir}: ${moved.error}.`;
+      const instead = moved.instead ? ` (${opts.saveDir} couldn't be used: ${moved.instead})` : '';
+      // The list goes beside the folder, not in it, created new and never through a link (the
+      // folder was written in the sandbox); a failure only leaves it out.
+      const list = `${moved.to}.txt`;
+      const lines = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
+      let fd: number | undefined;
+      try {
+        fd = openSync(
+          list,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+          0o600,
+        );
+        writeFileSync(fd, `${lines.join('\n')}\n`);
+      } catch {
+        return ` Copies of your uncommitted files from before the setup step are in ${moved.to}${instead}.`;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+      return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them)${instead}.`;
+    };
+    // From here until the restore is done, the snapshot holds the only copy of the user's edits,
+    // in a folder removed below: anything that throws first keeps the copies, and says where.
+    rescue = snap ? () => keepCopies(snap) : null;
     const [r] = await runChecks(worktree, [setup], opts);
     const keep = (p: string) => keepTracked && isDependencyFile(p);
     const rewritten = (await modified()).filter((p) => !modifiedBefore.has(p) && !keep(p));
@@ -433,32 +475,6 @@ export async function runSetup(
     ];
     if (entries.length) {
       const saveTo = join(opts.stageDir, `edits-${randomUUID()}`);
-      const keepCopies = (snap: string) => {
-        const moved = keepSaved(snap, opts);
-        if (!moved) return '';
-        // Said, not dropped: the copies are removed with the script's folder after this.
-        if (!('to' in moved))
-          return ` openCODE couldn't keep copies of your uncommitted files from before the setup step in ${opts.saveDir}: ${moved.error}.`;
-        const instead = moved.instead ? ` (${opts.saveDir} couldn't be used: ${moved.instead})` : '';
-        // The list goes beside the folder, not in it, created new and never through a link (the
-        // folder was written in the sandbox); a failure only leaves it out.
-        const list = `${moved.to}.txt`;
-        const lines = userFiles.flatMap((p, i) => (hashes?.[i] ? [`${i}\t${p}`] : []));
-        let fd: number | undefined;
-        try {
-          fd = openSync(
-            list,
-            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-            0o600,
-          );
-          writeFileSync(fd, `${lines.join('\n')}\n`);
-        } catch {
-          return ` Copies of your uncommitted files from before the setup step are in ${moved.to}${instead}.`;
-        } finally {
-          if (fd !== undefined) closeSync(fd);
-        }
-        return ` Copies of your uncommitted files from before the setup step are in ${moved.to} (${list} lists them)${instead}.`;
-      };
       const done = await runScript('restore', { entries, snap: snap ?? '', saveTo }, RESTORE_RESULT);
       // Out of the stage, which later sandboxed commands can write, into the repo's own folder.
       // A folder the script says it couldn't make is someone else's: left where it is.
@@ -499,6 +515,7 @@ export async function runSetup(
         }
       }
     }
+    rescue = null;
     // After a dependency change, a lockfile the install made is part of the change, even a new one.
     if (keepTracked) mirror.includeAgain(worktree, isDependencyFile);
     await mirror.excludeFromCommits(
@@ -516,6 +533,10 @@ export async function runSetup(
       };
     }
     return r!;
+  } catch (err) {
+    const note = rescue?.();
+    if (note && err instanceof Error) err.message += note;
+    throw err;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
