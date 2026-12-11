@@ -334,6 +334,12 @@ describe('ClaudeStreamReader', () => {
         // A call whose id comes after its input can't be paired: kept, never given the one before.
         said(tool('e2', 'Edit', '/wt/e2.ts'), tool(undefined, 'Write', '/wt/unordered.ts')),
         results(failed('e2'), failed('late')),
+        // Nor is the id of a block that ended with its id given to the next block.
+        said(
+          { type: 'tool_use', name: 'Edit', input: { file_path: '/wt/late.ts' }, id: 'late2' },
+          { name: 'Write', input: { file_path: '/wt/after-late.ts' }, type: 'tool_use', id: 'own' },
+        ),
+        results(failed('late2')),
         // A results line too large to read whole: its failures aren't seen, so the call is kept.
         said(tool('h1', 'Edit', '/wt/huge-line.ts')),
         results({ type: 'tool_result', tool_use_id: 'r1', content: 'x'.repeat(1_100_000) }, failed('h1')),
@@ -382,8 +388,10 @@ describe('ClaudeStreamReader', () => {
       for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
       r.end();
       expect([...r.filesWritten].sort()).toEqual([
+        '/wt/after-late.ts',
         '/wt/denied-later.ts',
         '/wt/huge-line.ts',
+        '/wt/late.ts',
         '/wt/name-first.ts',
         '/wt/ok.ts',
         '/wt/threw.ts',

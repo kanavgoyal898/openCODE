@@ -238,8 +238,8 @@ const HEAD = 48;
  * A tool call's start, its id, its name, or a path key, in an assistant line. A tool's input keys
  * come in the order the model chose, so a file tool's path is the first path key after its name,
  * wherever it is. A call's own keys come as `type, id, name, input`: an id is the call's only
- * when it follows the call's start. Unescaped quotes are JSON structure: text inside a string
- * can't match.
+ * when they come in that order, so an id of the block before is never given to the next. Unescaped
+ * quotes are JSON structure: text inside a string can't match.
  */
 const TOOL_KEY =
   /("type":"tool_use")|"id":"((?:[^"\\]|\\.)*)"|"name":"((?:[^"\\]|\\.)*)"|"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
@@ -284,8 +284,9 @@ export class ClaudeStreamReader {
   tooLarge = false;
   private scan: string | null = null;
   private inFileTool = false;
-  /** The current call's id, once seen after its start. */
+  /** The current call's id, kept only while its keys come as `type, id, name`. */
   private callId: string | null = null;
+  private callStage: 'none' | 'started' | 'id' = 'none';
   private calls: { id: string | null; path: string }[] = [];
   private failed = new Set<string>();
   private results = false;
@@ -362,20 +363,25 @@ export class ClaudeStreamReader {
       if (m.index + m[0].length <= seen) continue; // whole in the earlier text: already counted
       if (m[1] !== undefined) {
         this.callId = null; // only the name says whether this is a file call
+        this.callStage = 'started';
         continue;
       }
       if (m[2] !== undefined) {
-        this.callId ??= m[2];
+        this.callId = this.callStage === 'started' ? m[2] : null;
+        this.callStage = this.callStage === 'started' ? 'id' : 'none';
         continue;
       }
       if (m[3] !== undefined) {
         this.inFileTool = FILE_TOOLS.has(m[3]);
+        if (this.callStage !== 'id') this.callId = null;
+        this.callStage = 'none';
         continue;
       }
       if (!this.inFileTool) continue;
       this.inFileTool = false;
       try {
         this.calls.push({ id: this.callId, path: JSON.parse(`"${m[4]}"`) as string });
+        this.callId = null;
       } catch {
         // not a whole JSON string: ignored
       }
@@ -390,6 +396,7 @@ export class ClaudeStreamReader {
     this.scan = null;
     this.inFileTool = false;
     this.callId = null;
+    this.callStage = 'none';
     const results = this.results;
     this.results = false;
     this.decided = false;
