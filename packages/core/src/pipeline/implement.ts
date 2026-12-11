@@ -766,6 +766,16 @@ export async function recheckImplementation(
       `No test, lint or reproduction check is known for ${repo.owner}/${repo.name}. Set one with \`opencode repo set ${repo.owner}/${repo.name} --test-cmd "<command>"\`.`,
     );
   }
+  // What a failed restore left would look like the user's own edits to the next setup step, which
+  // keeps those: the user sorts the worktree out first.
+  if (
+    cur.record.fixStopped === SETUP_BROKE &&
+    (await deps.mirrorFor(repo).git(['status', '--porcelain'], cur.record.worktree)).trim()
+  ) {
+    throw new ImplementError(
+      `The last setup step left changes openCODE couldn't undo (see its result). Put back or commit what you want to keep in ${cur.record.worktree} (\`git status\`), then check again.`,
+    );
+  }
   const sandboxed = await assertSandboxReady(deps);
   const sandbox = prepareSandbox(deps, sandboxed, {
     worktree: cur.record.worktree,
@@ -796,7 +806,8 @@ export async function recheckImplementation(
 
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);
-    const fixStopped = allPass ? null : cur.record.fixStopped;
+    // A clean worktree has nothing left of a broken setup: that note is history too.
+    const fixStopped = allPass || cur.record.fixStopped === SETUP_BROKE ? null : cur.record.fixStopped;
     const reviewNote =
       allPass && cur.record.reviewNote === REVIEW_FIX_BROKE_CHECKS ? null : cur.record.reviewNote;
     // A review of a different diff (the user committed since) is out of date.

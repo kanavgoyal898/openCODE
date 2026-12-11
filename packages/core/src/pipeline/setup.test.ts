@@ -375,6 +375,36 @@ describe('runSetup', () => {
     expect(readFileSync(join(copies, '0'), 'utf8')).toBe('the user edit');
   });
 
+  it("keeps each run's copies apart, and says when it can't keep them", async () => {
+    const dead: CommandExecutor = async (command, o) => {
+      if (command === 'npm ci') {
+        writeFileSync(join(wt, 'README.md'), 'install output');
+        return { exitCode: 0, timedOut: false, output: '' };
+      }
+      if (command.includes(' restore ')) return { exitCode: null, timedOut: true, output: '' };
+      return hostExecutor(command, o);
+    };
+    const go = () =>
+      runSetup(mirror, wt, setup(), { exec: dead, env: process.env, ...dirs }, (m) => new Error(m)).catch(
+        (e: unknown) => e as Error,
+      );
+    const where = (e: Error) =>
+      /uncommitted files from before the setup step are in (\S+) /.exec(e.message)![1]!;
+    writeFileSync(join(wt, 'README.md'), 'first edit');
+    const one = where(await go());
+    writeFileSync(join(wt, 'README.md'), 'second edit');
+    const two = where(await go());
+    expect(two).not.toBe(one);
+    expect(readFileSync(join(one, '0'), 'utf8')).toBe('first edit');
+    expect(readFileSync(join(two, '0'), 'utf8')).toBe('second edit');
+    expect(readFileSync(`${two}.txt`, 'utf8')).toBe('0\tREADME.md\n');
+
+    rmSync(dirs.saveDir, { recursive: true });
+    writeFileSync(dirs.saveDir, 'a file where the folder goes');
+    writeFileSync(join(wt, 'README.md'), 'third edit');
+    expect((await go()).message).toMatch(/couldn't keep copies of your uncommitted files/);
+  });
+
   it("runs the install when a file of the user's can't be read, and keeps the others", async () => {
     writeFileSync(join(wt, 'README.md'), 'the user edit');
     writeFileSync(join(wt, 'secret.bin'), 'x');

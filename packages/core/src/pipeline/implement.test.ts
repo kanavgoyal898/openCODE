@@ -409,6 +409,17 @@ describe('implementItem', () => {
     expect(r.output.setup?.exitCode).toBeNull();
     expect(git(r.output.worktree, 'show', `${r.output.commitSha}:src.js`)).toBe('if (config) run(config)');
     expect(git(r.output.worktree, 'rev-parse', 'HEAD')).toBe(r.output.commitSha);
+
+    // A re-check would take what's left for the user's edits: refused until the worktree is clean.
+    const recheck = () =>
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      });
+    await expect(recheck()).rejects.toThrow(/left changes openCODE couldn't undo/);
+    rmSync(join(r.output.worktree, 'src.js'), { recursive: true });
+    git(r.output.worktree, 'checkout', '--', 'src.js');
+    await recheck();
+    expect(currentImplementation(deps, item.id)?.record.fixStopped).toBeNull();
   });
 
   it('a re-check after the user changed a dependency keeps the lockfile update', async () => {

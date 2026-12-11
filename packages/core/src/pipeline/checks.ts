@@ -282,9 +282,11 @@ function moveOut(from: string, to: string): string | null {
  */
 function keepSaved(saved: string, dirs: SetupDirs): { to: string } | { error: string } | null {
   if (!lstatSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
-  const to = join(dirs.saveDir, basename(saved));
+  let to = join(dirs.saveDir, basename(saved));
   try {
     mkdirSync(dirs.saveDir, { recursive: true });
+    // Never into an earlier run's folder: a copy would merge the two.
+    if (lstatSync(to, { throwIfNoEntry: false })) to += `-${randomUUID()}`;
     try {
       renameSync(saved, to);
     } catch {
@@ -373,7 +375,7 @@ export async function runSetup(
     const hashes = snapshot ? snapshotHashes(snapshot, opts.stageDir) : null;
     // The copies leave the stage (the setup's TMPDIR, which an install may wipe) for the script's
     // own folder, which the sandbox can read but not write, before the setup runs.
-    const snap = snapshot && hashes ? moveOut(snapshot.snap, join(dir, 'snap')) : null;
+    const snap = snapshot && hashes ? moveOut(snapshot.snap, join(dir, basename(snapshot.snap))) : null;
     if (snapshot && !snap) {
       const message =
         "openCODE couldn't check its copy of your uncommitted changes before the setup step, so it didn't run it. Commit or stash them, then try again.";
@@ -404,7 +406,10 @@ export async function runSetup(
       const saveTo = join(opts.stageDir, `edits-${randomUUID()}`);
       const keepCopies = (snap: string) => {
         const moved = keepSaved(snap, opts);
-        if (!moved || !('to' in moved)) return '';
+        if (!moved) return '';
+        // Said, not dropped: the copies are removed with the script's folder after this.
+        if (!('to' in moved))
+          return ` openCODE couldn't keep copies of your uncommitted files from before the setup step in ${opts.saveDir}: ${showDeceptiveChars(moved.error)}.`;
         // The list goes beside the folder, not in it, created new and never through a link (the
         // folder was written in the sandbox); a failure only leaves it out.
         const list = `${moved.to}.txt`;
