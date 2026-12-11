@@ -19,6 +19,7 @@ import { ProfileOutputSchema, schema } from '@opencode/core';
 const { items } = schema;
 import { Dashboard, window } from './App.js';
 import type { Conn } from './data.js';
+import type { MouseEvent, MouseListener } from './mouse.js';
 
 // ---------------------------------------------------------------- a fake terminal
 
@@ -84,7 +85,14 @@ afterEach(async () => {
   await daemon.stop();
 });
 
-function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promise<string> } = {}) {
+function mount(
+  o: {
+    columns?: number;
+    rows?: number;
+    edit?: (t: string) => Promise<string>;
+    mouse?: (l: MouseListener) => () => void;
+  } = {},
+) {
   const stdout = new FakeStdout(o.columns ?? 140, o.rows ?? 40);
   const stdin = new FakeStdin();
   const openUrl = vi.fn(async () => {});
@@ -101,6 +109,7 @@ function mount(o: { columns?: number; rows?: number; edit?: (t: string) => Promi
       seenAfterMs={20}
       threadAfterMs={20}
       reconnectMs={20}
+      mouse={o.mouse}
     />,
     {
       stdout: stdout as unknown as NodeJS.WriteStream,
@@ -249,9 +258,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       expect(s).toContain('Comments  ·  7');
       expect(s).toContain('I can take this');
       expect(s).toContain('bob (contributor)');
-      // A bot is one (wrapped) line: header and its text, no indented body.
+      // A bot is one (wrapped) line: header and its text, no indented body. Where it wraps depends
+      // on the detail's width; a wrapped part starts at the pane's edge ('│ '), not indented.
       expect(s).toMatch(
-        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*Deploy(?: |\s*│\n[^\n]*│ )preview ready/,
+        /netlify\[bot\] \(contributor\) {2}· {2}bot {2}·[^\n]*?(?: |\s*│\n[^\n]*│ )Deploy(?: |\s*│\n[^\n]*│ )preview ready/,
       );
       expect(s).toContain('evil \\u{1b}[2J'); // shown, not interpreted
       expect(s).not.toContain('The oldest comment');
@@ -852,8 +862,53 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(s).toContain('A test repository');
     expect(s).toContain('TypeScript  ·  MIT');
     expect(s).toContain('2 issues  ·  1 PR open');
-    // A blank row between the list and the panel, so their borders don't run together.
-    expect(s).toMatch(/╰─+╯│[^\n]*\n +│[^\n]*\n╭─+╮│/);
+    // The panel starts right under the list, with no blank row between them.
+    expect(s).toMatch(/╰─+╯│[^\n]*\n╭─+╮│/);
+    ui.app.unmount();
+  });
+
+  it('resizes the repos pane with [ and ], and by dragging its edge with the mouse', async () => {
+    await addRepo();
+    let send: MouseListener = () => {};
+    const ui = mount({
+      mouse: (l) => {
+        send = l;
+        return () => {};
+      },
+    });
+    /** The repos pane's width: where its top border ends. */
+    const reposWidth = (s: string) =>
+      s
+        .split('\n')
+        .find((l) => l.startsWith('╭'))!
+        .indexOf('╮') + 1;
+    const waitWidth = async (w: number) => {
+      for (let n = 0; reposWidth(ui.screen()) !== w; n++) {
+        if (n > 200) throw new Error(`The repos pane stayed ${reposWidth(ui.screen())} wide, not ${w}`);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+    await ui.waitFor('▸ Backlog (2)');
+    await waitWidth(30);
+    await ui.press(']');
+    await waitWidth(32);
+    await ui.press('[', '[');
+    await waitWidth(28);
+    const mouse = (e: MouseEvent) => send(e);
+    // A drag that starts away from the edge does nothing.
+    mouse({ type: 'press', button: 0, x: 10, y: 5 });
+    mouse({ type: 'drag', button: 0, x: 50, y: 5 });
+    mouse({ type: 'release', button: 0, x: 50, y: 5 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reposWidth(ui.screen())).toBe(28);
+    // From the edge, the edge follows the pointer.
+    mouse({ type: 'press', button: 0, x: 28, y: 5 });
+    mouse({ type: 'drag', button: 0, x: 45, y: 6 });
+    await waitWidth(45);
+    mouse({ type: 'release', button: 0, x: 45, y: 6 });
+    mouse({ type: 'drag', button: 0, x: 60, y: 6 }); // after the release it no longer follows
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reposWidth(ui.screen())).toBe(45);
     ui.app.unmount();
   });
 

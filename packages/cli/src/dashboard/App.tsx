@@ -76,6 +76,7 @@ import { fitHints, footerHints, HELP_ROWS } from './keys.js';
 import { paneLayout } from './layout.js';
 import { repoPanelLines, type RepoDetailsView } from './repo-panel.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
+import type { MouseListener } from './mouse.js';
 import {
   initialState,
   reducer,
@@ -101,6 +102,8 @@ export interface DashboardProps {
   threadAfterMs?: number;
   /** First reconnect delay; doubles up to 30 s. */
   reconnectMs?: number;
+  /** Subscribe to mouse events (dragging the repos pane's edge); returns the unsubscribe. */
+  mouse?: (listener: MouseListener) => () => void;
 }
 
 type ConnState = 'connecting' | 'connected' | 'disconnected';
@@ -151,6 +154,8 @@ export function Dashboard(props: DashboardProps) {
   const [, forceRender] = useState(0);
   const [conn, setConn] = useState<Conn | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
+  /** The repos pane's width once the user has resized it ([ ] or a mouse drag), for this session. */
+  const [reposWidth, setReposWidth] = useState<number>();
   const [connError, setConnError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -586,7 +591,27 @@ export function Dashboard(props: DashboardProps) {
       t.type === 'owner' ? t.owner.length + String(t.count).length + 5 : repoLabelText(t).length + 2,
     ),
   );
-  const layout = paneLayout(columns, ui.pane, repoLabel);
+  const layout = paneLayout(columns, ui.pane, repoLabel, reposWidth);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  // Dragging the border between the repos and the items resizes the repos pane.
+  const dragging = useRef(false);
+  const { mouse } = props;
+  useEffect(
+    () =>
+      mouse?.((e) => {
+        const l = layoutRef.current;
+        if (latest.current.mode.type !== 'normal' || l.show.length < 3) {
+          dragging.current = false;
+          return;
+        }
+        // The repos pane's right border is column `l.repos`, the items pane's left one the next.
+        if (e.type === 'press') dragging.current = e.button === 0 && (e.x === l.repos || e.x === l.repos + 1);
+        else if (e.type === 'release') dragging.current = false;
+        else if (dragging.current) setReposWidth(e.x);
+      }),
+    [mouse],
+  );
   const bodyHeight = Math.max(6, termRows - 3);
   /** Content rows inside a pane: the border takes 2, the title 1 and the space under it 1. */
   const innerHeight = bodyHeight - 4;
@@ -1144,6 +1169,8 @@ export function Dashboard(props: DashboardProps) {
       return;
     }
     if (input === '?') return dispatch({ type: 'mode', mode: { type: 'help' } });
+    if ((input === '[' || input === ']') && layout.show.length === 3)
+      return setReposWidth(layout.repos + (input === '[' ? -REPOS_STEP : REPOS_STEP));
     if (input === 'm') return openMemory();
     if (input === '/')
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'filter', value: ui.filter } });
@@ -1743,8 +1770,7 @@ export function Dashboard(props: DashboardProps) {
   } else {
     // The details panel takes the bottom of the column when there is room for the list too.
     const panelHeight = repo && bodyHeight >= 20 ? Math.min(12, Math.floor(bodyHeight / 2)) : 0;
-    // One blank row between the two panes, so their borders don't run together.
-    const treeHeight = bodyHeight - panelHeight - (panelHeight ? PANE_GAP : 0);
+    const treeHeight = bodyHeight - panelHeight;
     const panelLines = repo
       ? wrapLines(repoPanelLines(repo, repoDetailsView, overview?.counts[repo.id]), layout.repos - 4)
       : [];
@@ -1793,20 +1819,18 @@ export function Dashboard(props: DashboardProps) {
       <Box flexDirection="column">
         {repoTreePane}
         {panelHeight && repo ? (
-          <Box marginTop={PANE_GAP}>
-            <Pane
-              title={`${repo.owner}/${repo.name}`}
-              width={layout.repos}
-              height={panelHeight}
-              focused={false}
-            >
-              {panelLines.slice(0, panelHeight - 4).map((l, i) => (
-                <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
-                  {l.text || ' '}
-                </Text>
-              ))}
-            </Pane>
-          </Box>
+          <Pane
+            title={`${repo.owner}/${repo.name}`}
+            width={layout.repos}
+            height={panelHeight}
+            focused={false}
+          >
+            {panelLines.slice(0, panelHeight - 4).map((l, i) => (
+              <Text key={i} wrap="truncate-end" {...(l.tone ? TONE[l.tone] : {})}>
+                {l.text || ' '}
+              </Text>
+            ))}
+          </Pane>
         ) : null}
       </Box>
     );
@@ -1936,8 +1960,8 @@ function diffStyle(text: string) {
   return {};
 }
 
-/** Rows between the Repositories list and the details panel under it. */
-const PANE_GAP = 1;
+/** Columns one press of [ or ] narrows or widens the repos pane. */
+const REPOS_STEP = 2;
 
 function Pane(props: {
   title: string;
