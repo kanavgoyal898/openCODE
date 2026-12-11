@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.11.0](https://github.com/kanavgoyal898/openCODE/compare/v3.10.1...v3.11.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** remember the repos pane width across sessions ([#120](https://github.com/kanavgoyal898/openCODE/issues/120)) ([34f6e27](https://github.com/kanavgoyal898/openCODE/commit/34f6e27c3a22b55776673a87d23cf2897e43ac47))
+* **cli:** widen and resize the dashboard's repos pane ([#117](https://github.com/kanavgoyal898/openCODE/issues/117)) ([802eadc](https://github.com/kanavgoyal898/openCODE/commit/802eadccd1fc3acffed413923facfd9ada793a31))
+
 ## [3.10.1](https://github.com/kanavgoyal898/openCODE/compare/v3.10.0...v3.10.1) (2026-12-11)
 
 
