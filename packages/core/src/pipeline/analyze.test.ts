@@ -430,9 +430,51 @@ describe('planItem', () => {
     expect(git(cwds[0]!, 'rev-parse', 'HEAD')).toBe(heads[1]);
     expect(existsSync(join(cwds[0]!, 'feature-2.ts'))).toBe(false);
   });
+
+  it('removes the worktrees PRs had before they shared one', async () => {
+    const mirror = new RepoMirror({ owner: 'o', name: 'r' }, { reposDir, url: `file://${src}` });
+    await mirror.sync();
+    await mirror.worktree('pr-9', 'main');
+    await mirror.worktree('impl-pr-9', 'main');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'x\n'));
+    await planItem(deps, addIssue({ number: 2, pull_request: {} }).id);
+    const wt = join(reposDir, 'o', 'r', 'wt');
+    expect(readdirSync(wt).sort()).toEqual(['analysis', 'impl-pr-9', 'pr']);
+    expect(git(mirror.gitDir, 'worktree', 'list')).not.toContain(join('wt', 'pr-9'));
+  });
 });
 
 describe('refineItem', () => {
+  const pullRequest = (n: number) => {
+    git(src, 'update-ref', `refs/pull/${n}/head`, commit(`feature-${n}.ts`, 'x\n'));
+    return addIssue({ number: n, pull_request: {} });
+  };
+  const wtDir = () => join(reposDir, 'o', 'r', 'wt');
+
+  it('resumes a PR plan in the worktree its session was made in', async () => {
+    const pr = pullRequest(2);
+    const plan = await planItem(deps, pr.id);
+    expect(plan.analysis.output).toMatchObject({ worktree: 'pr' });
+    const res = await refineItem(deps, pr.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr'))).toBe(true);
+    expect(res.analysis.output).toMatchObject({ worktree: 'pr' });
+  });
+
+  it("resumes a PR plan from before PRs shared a worktree in that PR's own", async () => {
+    // Claude Code finds a session by the folder it was made in: such a plan's is `wt/pr-<n>`.
+    const pr = pullRequest(2);
+    const { analysis } = await planItem(deps, pr.id);
+    const { worktree: _w, ...legacy } = analysis.output as Record<string, unknown>;
+    h.db.update(analyses).set({ output: legacy }).where(eq(analyses.id, analysis.id)).run();
+    const res = await refineItem(deps, pr.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr-2'))).toBe(true);
+    // Its session stays there: the next refinement goes back to it.
+    expect(res.analysis.output).toMatchObject({ worktree: 'pr-2' });
+    // The next PR job removes that worktree again.
+    await planItem(deps, pullRequest(3).id);
+    expect(existsSync(join(wtDir(), 'pr-2'))).toBe(false);
+  });
+
   it('resumes the plan session with the request and new comments', async () => {
     const item = addIssue({ number: 1 });
     await expect(refineItem(deps, item.id, 'smaller please')).rejects.toBeInstanceOf(AnalysisError);

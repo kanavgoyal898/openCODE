@@ -129,7 +129,22 @@ export interface PlanProvenance {
   reproductionId?: number;
   /** What the run was given from the repo's memory. */
   memory?: MemoryUsed;
+  /**
+   * The worktree label the run's Claude session was made in: Claude Code finds a session by its
+   * folder, so a refinement resumes it there. Missing on plans from before PRs shared `wt/pr`.
+   */
+  worktree?: string;
 }
+
+/** Where a stored plan's session was made: older PR plans ran in a worktree of their own. */
+function sessionWorktree(output: unknown, item: Item, label: string): string {
+  const w = (output as { worktree?: unknown } | null)?.worktree;
+  if (typeof w === 'string') return w;
+  return item.kind === 'pr' ? `pr-${item.number}` : label;
+}
+
+/** The worktree each PR had before all PRs shared `wt/pr`. */
+const LEGACY_PR_WORKTREE = /^pr-\d+$/;
 
 function latestReproductionFor(db: Db, item: Item): Prepared['reproduction'] {
   if (item.kind !== 'issue') return null;
@@ -189,6 +204,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     // One worktree for all PRs: a repo's jobs never overlap and every run resets it to its own
     // head, while a worktree per PR would keep a full checkout for each PR ever analysed.
     label = 'pr';
+    // Drop the checkouts PRs had before they shared one (inside this repo's job, so none is in use).
+    await mirror.removeWorktrees(LEGACY_PR_WORKTREE);
   }
 
   const ctx: ItemContext = {
@@ -435,6 +452,7 @@ export async function planItem(
     extraOutput: {
       ...(p.reproduction ? { reproductionId: p.reproduction.id } : {}),
       memory: p.memory,
+      worktree: p.label,
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -491,7 +509,10 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     title: p.item.title,
     model,
   };
-  const res = await runStage(deps, p, {
+  const worktree = sessionWorktree(base.output, p.item, p.label);
+  // The next PR job removes an older plan's `wt/pr-<n>` again (`prepare`).
+  const inSession = { ...p, label: worktree };
+  const res = await runStage(deps, inSession, {
     stage: 'refine',
     model,
     // If the contributor edited the plan, their version is what we refine (AGENTS.md §6.4).
@@ -510,6 +531,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       ...((newRepro?.id ?? baseReproId) !== undefined ? { reproductionId: newRepro?.id ?? baseReproId } : {}),
       // A refinement resumes the plan's session and adds no notes: it was given what that plan was.
       ...(memoryUsed(base.output) ? { memory: memoryUsed(base.output) } : {}),
+      worktree,
     } satisfies PlanProvenance,
   });
   return {
