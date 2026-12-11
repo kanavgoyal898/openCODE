@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -442,6 +442,20 @@ describe('planItem', () => {
     expect(readdirSync(wt).sort()).toEqual(['analysis', 'impl-pr-9', 'pr']);
     expect(git(mirror.gitDir, 'worktree', 'list')).not.toContain(join('wt', 'pr-9'));
   });
+
+  it('still analyses PRs when an old worktree cannot be removed', async () => {
+    const stuck = join(reposDir, 'o', 'r', 'wt', 'pr-7', 'locked');
+    mkdirSync(stuck, { recursive: true });
+    writeFileSync(join(stuck, 'f'), 'x');
+    chmodSync(stuck, 0o555);
+    try {
+      git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'x\n'));
+      const res = await planItem(deps, addIssue({ number: 2, pull_request: {} }).id);
+      expect(res.analysis.stage).toBe('plan');
+    } finally {
+      chmodSync(stuck, 0o755);
+    }
+  });
 });
 
 describe('refineItem', () => {
@@ -473,6 +487,21 @@ describe('refineItem', () => {
     // The next PR job removes that worktree again.
     await planItem(deps, pullRequest(3).id);
     expect(existsSync(join(wtDir(), 'pr-2'))).toBe(false);
+  });
+
+  it("never resumes in a worktree that isn't an analysis one, whatever the stored plan says", async () => {
+    // A restored backup could name an implementation worktree, which a reset would wipe.
+    const pr = pullRequest(2);
+    const { analysis } = await planItem(deps, pr.id);
+    for (const worktree of ['impl-pr-2', 'pr-3', 'repro-pr-2']) {
+      h.db
+        .update(analyses)
+        .set({ output: { ...(analysis.output as object), worktree } })
+        .where(eq(analyses.id, analysis.id))
+        .run();
+      await refineItem(deps, pr.id, `try ${worktree}`);
+      expect(runner.mock.calls.at(-1)![0].cwd.endsWith(join('wt', 'pr-2'))).toBe(true);
+    }
   });
 
   it('resumes the plan session with the request and new comments', async () => {

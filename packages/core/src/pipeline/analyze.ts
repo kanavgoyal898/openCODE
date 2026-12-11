@@ -136,11 +136,15 @@ export interface PlanProvenance {
   worktree?: string;
 }
 
-/** Where a stored plan's session was made: older PR plans ran in a worktree of their own. */
+/**
+ * Where a stored plan's session was made: older PR plans ran in a worktree of their own. Only this
+ * item's analysis worktrees are accepted: a stored output (a restored backup, say) can't point a
+ * reset at an implementation worktree.
+ */
 function sessionWorktree(output: unknown, item: Item, label: string): string {
+  const legacy = item.kind === 'pr' ? `pr-${item.number}` : label;
   const w = (output as { worktree?: unknown } | null)?.worktree;
-  if (typeof w === 'string') return w;
-  return item.kind === 'pr' ? `pr-${item.number}` : label;
+  return w === label || w === legacy ? w : legacy;
 }
 
 /** The worktree each PR had before all PRs shared `wt/pr`. */
@@ -205,7 +209,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     // head, while a worktree per PR would keep a full checkout for each PR ever analysed.
     label = 'pr';
     // Drop the checkouts PRs had before they shared one (inside this repo's job, so none is in use).
-    await mirror.removeWorktrees(LEGACY_PR_WORKTREE);
+    // Best effort: one that can't be removed must not stop analysis; the next PR job tries again.
+    await mirror.removeWorktrees(LEGACY_PR_WORKTREE).catch(() => {});
   }
 
   const ctx: ItemContext = {
