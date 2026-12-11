@@ -530,14 +530,19 @@ export class RepoMirror {
     await this.locked(() => this.dropWorktree(path));
   }
 
-  /** Remove every worktree whose label matches `pattern`. */
+  /**
+   * Remove every worktree whose label matches `pattern`. One that can't be removed doesn't stop
+   * the others; the first failure is thrown once all were tried.
+   */
   async removeWorktrees(pattern: RegExp): Promise<void> {
     const dir = join(this.root, 'wt');
     if (!existsSync(dir)) return;
     const labels = readdirSync(dir).filter((l) => pattern.test(l) && SAFE_SEGMENT.test(l));
     if (!labels.length) return;
     await this.locked(async () => {
-      for (const l of labels) await this.dropWorktree(this.worktreePath(l));
+      const failures: unknown[] = [];
+      for (const l of labels) await this.dropWorktree(this.worktreePath(l)).catch((e) => failures.push(e));
+      if (failures.length) throw failures[0];
     });
   }
 

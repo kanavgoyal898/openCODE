@@ -448,10 +448,13 @@ describe('planItem', () => {
     mkdirSync(stuck, { recursive: true });
     writeFileSync(join(stuck, 'f'), 'x');
     chmodSync(stuck, 0o555);
+    // Listed after the stuck one: still removed.
+    mkdirSync(join(reposDir, 'o', 'r', 'wt', 'pr-8'));
     try {
       git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'x\n'));
       const res = await planItem(deps, addIssue({ number: 2, pull_request: {} }).id);
       expect(res.analysis.stage).toBe('plan');
+      expect(existsSync(join(reposDir, 'o', 'r', 'wt', 'pr-8'))).toBe(false);
     } finally {
       chmodSync(stuck, 0o755);
     }
