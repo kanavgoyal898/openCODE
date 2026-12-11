@@ -409,6 +409,7 @@ flowchart TB
 | `n` `R`       | watch a repo, remove the selected repo                                                                       |
 | `space` `u`   | pause or resume the repo, poll it now                                                                        |
 | `m`           | **Memory** of the repo (or the selected item's repo): profile, notes, and Claude's suggested notes to review |
+| `[` `]`       | narrow or widen the repos pane (or drag its right edge with the mouse)                                       |
 | `c` `?` `q`   | spend and budget, help, quit                                                                                 |
 
 ## Using the CLI

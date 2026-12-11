@@ -280,7 +280,7 @@ Plan ready ($0.05). A draft reply is waiting (a to review).
 - **Detail pane:** what to do first, then reference. The item's header, then **Next** (the keys that fit the item now) and **Waiting for you** (the reply draft, proposed issues and suggested notes, each previewed in a few lines; the dialog that asks before posting shows all of it). Then **Linked**: the issues and PRs linked to this one, each with its kind, number, state, title and how it is linked (`mentions this` for one that mentioned it on GitHub, `mentioned here` for a reference in the description or comments, `closed by this` after a closing keyword such as `Fixes #12`); it appears only when there are any. Then the newest work first: the implementation, the reproduction, the plan and the triage. Then the description (the part the author wrote; **g** opens the rest on GitHub), the latest comments (**C** shows up to 40 in full), a history of what was posted, and your notes.
 - **Bottom:** the latest message, then only the keys that work now, for the focused pane and the selected item (for example **a post reply** appears only when a reply draft is waiting). As many as fit the width are shown; **? keys** always opens the full list, grouped by what the keys are for.
 
-At 120 columns or wider all three panes show, and the repos pane is only as wide as its names need. From 90 columns the items and the detail show side by side, and the repo list takes the items' place while it has the focus (**←**). Narrower terminals show one pane at a time (**enter** goes in, **esc** comes back).
+At 120 columns or wider all three panes show, and the repos pane is as wide as its names need (30 to 40 columns). To change its width, press **[** or **]**, or drag the border between the repos and the items with the mouse; the width lasts until you quit. While the dashboard is open the terminal sends mouse clicks to it, so to select text, hold **Option** (iTerm2) or **fn** (Terminal.app) while dragging; the scroll wheel still moves the cursor. From 90 columns the items and the detail show side by side, and the repo list takes the items' place while it has the focus (**←**). Narrower terminals show one pane at a time (**enter** goes in, **esc** comes back).
 
 ### Keys
 
@@ -318,6 +318,7 @@ Press **?** at any time for this list.
 | `space`       | Pause or resume polling the repo                                                                                                                 |
 | `u`           | Poll the repo now                                                                                                                                |
 | `m`           | Memory: the repo's profile, notes and suggested notes                                                                                            |
+| `[` `]`       | Narrow or widen the repos pane (or drag its right edge with the mouse)                                                                           |
 | `c`           | Spend, budget and Claude plan usage                                                                                                              |
 | `q`           | Quit (the daemon keeps running)                                                                                                                  |
 

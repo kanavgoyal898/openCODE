@@ -71,6 +71,7 @@ export const HELP_GROUPS: readonly { title: string; keys: readonly Hint[] }[] = 
       ['n  R', 'watch a repo · remove the selected repo'],
       ['space  u', 'pause or resume the repo · poll now'],
       ['m', "memory: the repo's profile and notes, and Claude's suggested notes"],
+      ['[  ]', 'narrow or widen the repos pane (or drag its edge with the mouse)'],
       ['c', 'spend and budget'],
       ['?', 'this list'],
       ['q', 'quit'],

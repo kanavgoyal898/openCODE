@@ -4,6 +4,7 @@ import { render } from 'ink';
 import type { DaemonControl } from '../daemon.js';
 import { editInEditor } from '../editor.js';
 import { Dashboard } from './App.js';
+import { installMouse } from './mouse.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -22,6 +23,7 @@ export async function openUrl(url: string, platform: NodeJS.Platform = process.p
 /** The full-screen dashboard; resolves when the user quits. */
 export async function runDashboard(o: { control: DaemonControl; version: string; env: NodeJS.ProcessEnv }) {
   let first = true;
+  const mouse = process.stdin.isTTY ? installMouse(process.stdin, process.stdout) : undefined;
   const instance = render(
     <Dashboard
       version={o.version}
@@ -33,10 +35,18 @@ export async function runDashboard(o: { control: DaemonControl; version: string;
         return o.control.connect({ autostart });
       }}
       openUrl={(url) => openUrl(url)}
-      edit={(text, name) => editInEditor(text, name, o.env)}
+      // The editor gets the terminal without mouse reporting.
+      edit={(text, name) =>
+        mouse ? mouse.pause(() => editInEditor(text, name, o.env)) : editInEditor(text, name, o.env)
+      }
+      mouse={mouse?.subscribe}
       bell={() => process.stdout.write('\x07')}
     />,
     { alternateScreen: true },
   );
-  await instance.waitUntilExit();
+  try {
+    await instance.waitUntilExit();
+  } finally {
+    mouse?.dispose();
+  }
 }
