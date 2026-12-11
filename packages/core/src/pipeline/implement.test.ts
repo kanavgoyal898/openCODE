@@ -490,6 +490,50 @@ describe('implementItem', () => {
     expect(git(r.output.worktree, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('vendor/patch.js');
   });
 
+  it('reports files Claude changed inside a setup folder some other way (Bash), but not caches', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 0 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') {
+        mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+        writeFileSync(join(o.cwd, 'vendor', 'lib.js'), 'installed');
+        writeFileSync(join(o.cwd, 'vendor', 'untouched.js'), 'installed');
+      }
+      // openCODE's own checks run outside Claude's turn: what they write isn't Claude's.
+      if (command === 'npm test') writeFileSync(join(o.cwd, 'vendor', 'test-output.js'), 'by the check');
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'vendor', 'from-bash.js'), 'by a Bash command');
+      writeFileSync(join(o.cwd, 'vendor', 'lib.js'), 'patched by sed');
+      mkdirSync(join(o.cwd, 'vendor', '.cache'));
+      writeFileSync(join(o.cwd, 'vendor', '.cache', 'jest.json'), 'a cache');
+      return { ...(await first(o)), filesWritten: [] };
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/from-bash.js', 'vendor/lib.js']);
+  });
+
+  it('reports what a failed fix round changed through Bash inside a setup folder', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { ...deps.config.implement, fixRounds: 1 } };
+    deps.exec = vi.fn<CommandExecutor>(async (command, o) => {
+      if (command === 'npm ci') mkdirSync(join(o.cwd, 'vendor'), { recursive: true });
+      const fail = command === 'npm test';
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const first = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(first).mockImplementationOnce(async (o) => {
+      writeFileSync(join(o.cwd, 'vendor', 'half.js'), 'by the failed round, through Bash');
+      throw new ClaudeRunError('hit the cap', 'error_max_budget_usd', 0.2, 's', undefined, []);
+    });
+    const r = await implementItem(deps, item.id);
+    expect(r.output.uncommittedWrites).toEqual(['vendor/half.js']);
+  });
+
   it('reports what a failed fix round wrote inside a setup folder, which undoing it leaves', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });

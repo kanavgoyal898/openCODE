@@ -175,11 +175,61 @@ export async function dependenciesChanged(
   return changed.some(isDependencyFile);
 }
 
+/** Folders of tool caches (test runners, bundlers), which Claude's own test runs write: not reported. */
+const CACHE_DIRS = new Set(['.cache', '.vite', '.vitest', '__pycache__', '.pytest_cache']);
+/** A scan of the excluded paths stops past this many files and gives no answer: bounded time and memory. */
+export const MAX_SCAN_FILES = 200_000;
+
 /**
- * Of the files Claude's tools wrote (absolute paths), those under a path a setup step excluded
- * from commits (worktree-relative): they exist in the worktree but no commit or diff has them.
- * A file removed since (or never created: a failed Write) is left out. A failed Edit of a file that
- * exists still counts: the list is of files Claude's tools were pointed at, to look at.
+ * Each file under the paths a setup step excluded (worktree-relative, as `excludedPaths` gives
+ * them), with what changes when it is written: size, times (the change time can't be set back)
+ * and inode. Links aren't followed and cache folders are skipped. Taken before and after each of
+ * Claude's turns, it finds what Claude changed there some other way than its file tools (Bash).
+ * Null when there are more than `max` files.
+ */
+export function scanExcluded(
+  worktree: string,
+  excluded: readonly string[],
+  max = MAX_SCAN_FILES,
+): Map<string, string> | null {
+  const seen = new Map<string, string>();
+  const visit = (rel: string): boolean => {
+    const at = join(worktree, rel);
+    let s;
+    try {
+      s = lstatSync(at, { bigint: true });
+    } catch {
+      return true; // gone, or not readable: nothing to report
+    }
+    if (s.isDirectory()) {
+      if (CACHE_DIRS.has(basename(rel))) return true;
+      let names: string[];
+      try {
+        names = readdirSync(at);
+      } catch {
+        return true;
+      }
+      return names.every((n) => visit(`${rel}/${n}`));
+    }
+    seen.set(rel, `${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.ino}`);
+    return seen.size <= max;
+  };
+  return excluded.every((e) => visit(e.replace(/\/+$/, ''))) ? seen : null;
+}
+
+/** The files in `after` that are new or changed since `before` (worktree-relative). */
+export function changedFiles(before: Map<string, string>, after: Map<string, string>): string[] {
+  return [...after].filter(([p, sig]) => before.get(p) !== sig).map(([p]) => p);
+}
+
+/** The most files `writesKeptOut` keeps: the report shows a few, the record stays small. */
+const MAX_KEPT_OUT = 1000;
+
+/**
+ * Of the files Claude wrote (absolute paths: its file tools' calls, and what `scanExcluded` found
+ * changed around its turns), those under a path a setup step excluded from commits
+ * (worktree-relative): they exist in the worktree but no commit or diff has them. A file removed
+ * since (or never created: a failed Write) is left out. At most `MAX_KEPT_OUT`, sorted.
  */
 export function writesKeptOut(
   worktree: string,
@@ -213,7 +263,7 @@ export function writesKeptOut(
       break;
     }
   }
-  return [...out].sort();
+  return [...out].sort().slice(0, MAX_KEPT_OUT);
 }
 
 /** What `runSetup` needs from the mirror. */
