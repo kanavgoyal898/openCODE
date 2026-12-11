@@ -303,9 +303,17 @@ export function writesKeptOut(
   worktree: string,
   excluded: readonly string[],
   files: Iterable<string>,
+  /**
+   * Is it there, inside the worktree? Its folder must be the real one of that name (paths are
+   * given from the worktree's real path): a name reached through a link, which a process still
+   * running could have made after a scan, is never listed.
+   */
   exists = (path: string) => {
     try {
-      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+      return (
+        realpathSync(dirname(path)) === dirname(path) &&
+        lstatSync(path, { throwIfNoEntry: false }) !== undefined
+      );
     } catch {
       return false; // ENOTDIR (a file where a folder was), EACCES: not there to commit
     }
@@ -321,13 +329,13 @@ export function writesKeptOut(
   const roots = [...new Set([resolve(worktree), real])];
   const under = (p: string) =>
     excluded.some((e) => (e.endsWith('/') ? p.startsWith(e) : p === e || p.startsWith(`${e}/`)));
-  const candidates = new Map<string, string>(); // worktree-relative -> the path to look at
+  const candidates = new Map<string, string>(); // worktree-relative -> its real-path spelling
   for (const f of files) {
     for (const root of roots) {
       const rel = relative(root, resolve(root, f));
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
       const p = rel.split(sep).join('/');
-      if (under(p) && !candidates.has(p)) candidates.set(p, join(root, rel));
+      if (under(p) && !candidates.has(p)) candidates.set(p, join(real, rel));
       break;
     }
   }

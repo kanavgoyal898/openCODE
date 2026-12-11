@@ -281,6 +281,19 @@ describe('scanExcluded and changedFiles', () => {
   });
 });
 
+describe('writesKeptOut, with links', () => {
+  it('never lists a name reached through a folder made a link', () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-kept-'));
+    const host = mkdtempSync(join(tmpdir(), 'opencode-kept-host-'));
+    writeFileSync(join(host, 'id_ed25519'), 'host');
+    mkdirSync(join(wt, 'vendor'));
+    writeFileSync(join(wt, 'vendor', 'real.js'), '');
+    symlinkSync(host, join(wt, 'vendor', 'x'));
+    const files = [join(wt, 'vendor', 'x', 'id_ed25519'), join(wt, 'vendor', 'real.js')];
+    expect(writesKeptOut(wt, ['vendor/'], files)).toEqual(['vendor/real.js']);
+  });
+});
+
 describe('writesKeptOut', () => {
   it('lists what Claude wrote under an excluded path, however the worktree is spelled', () => {
     const excluded = ['vendor/', 'gen/out.ts', 'odd[1]/'];
