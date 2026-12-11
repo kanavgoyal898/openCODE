@@ -177,7 +177,18 @@ export async function dependenciesChanged(
 }
 
 /** Folders of tool caches (test runners, bundlers), which Claude's own test runs write: not reported. */
-const CACHE_DIRS = new Set(['.cache', '.vite', '.vitest', '__pycache__', '.pytest_cache']);
+const CACHE_DIRS = new Set([
+  '.cache',
+  '.vite',
+  '.vitest',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.turbo',
+  '.parcel-cache',
+  '.next',
+]);
 /** A scan of the excluded paths stops past this many files and gives no answer: bounded time and memory. */
 export const MAX_SCAN_FILES = 200_000;
 
@@ -228,6 +239,8 @@ export async function scanExcluded(
     if (s.isDirectory()) {
       if (CACHE_DIRS.has(basename(rel))) return;
       try {
+        // Checked again just before reading: a process still running may have made it a link.
+        if ((await realpath(at)) !== at) return;
         for (const n of await readdir(at)) queue.push(`${rel}/${n}`);
       } catch {
         // not readable: nothing to report
@@ -255,6 +268,21 @@ export async function scanExcluded(
   };
   await Promise.all(Array.from({ length: SCAN_WORKERS }, worker));
   return over ? null : seen;
+}
+
+/**
+ * `scanExcluded` of a worktree's excluded paths, never throwing: it runs between spending and
+ * recording or undoing, so a failure (the excludes file unreadable) is no answer instead.
+ */
+export async function scanExcludedOf(
+  mirror: { excludedPaths(worktree: string): string[] },
+  worktree: string,
+): Promise<Map<string, string> | null> {
+  try {
+    return await scanExcluded(worktree, mirror.excludedPaths(worktree));
+  } catch {
+    return null;
+  }
 }
 
 /** The files in `after` that are new or changed since `before` (worktree-relative). */

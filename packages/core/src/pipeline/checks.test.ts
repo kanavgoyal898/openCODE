@@ -16,6 +16,7 @@ import {
   isDependencyFile,
   writesKeptOut,
   scanExcluded,
+  scanExcludedOf,
   changedFiles,
   resolveSetupCommand,
   hostExecutor,
@@ -239,6 +240,24 @@ describe('scanExcluded and changedFiles', () => {
     // Too many files to scan: no answer rather than a partial one.
     expect(await scanExcluded(wt, excluded, 2)).toBeNull();
     expect(await scanExcluded(wt, [])).toEqual(new Map());
+  });
+
+  it("gives no answer, never an error, when the excluded paths can't be read", async () => {
+    const mirror = {
+      excludedPaths: () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    };
+    expect(await scanExcludedOf(mirror, '/wt')).toBeNull();
+  });
+
+  it('skips the caches of other common tools too', async () => {
+    const wt = mkdtempSync(join(tmpdir(), 'opencode-scan-'));
+    for (const d of ['.mypy_cache', '.ruff_cache', '.turbo', '.parcel-cache', '.next', 'kept']) {
+      mkdirSync(join(wt, 'gen', d), { recursive: true });
+      writeFileSync(join(wt, 'gen', d, 'f'), '');
+    }
+    expect([...(await scanExcluded(wt, ['gen/']))!.keys()]).toEqual(['gen/kept/f']);
   });
 
   it('lets the daemon go on while it scans', async () => {

@@ -47,7 +47,7 @@ import {
   resolveCheckCommands,
   dependenciesChanged,
   writesKeptOut,
-  scanExcluded,
+  scanExcludedOf,
   changedFiles,
   resolveSetupCommand,
   runChecks,
@@ -326,7 +326,7 @@ export async function implementItem(
     const checkCommands = commands.filter((c) => c.kind !== 'setup');
     // What Claude changes under the excluded paths some other way than its file tools (Bash) is
     // found by scanning them around each of its turns, never across openCODE's own commands.
-    const scan = () => scanExcluded(worktree, mirror.excludedPaths(worktree));
+    const scan = () => scanExcludedOf(mirror, worktree);
     const changedSince = async (before: Map<string, string> | null) => {
       const after = before && (await scan());
       return after ? changedFiles(before, after).map((p) => join(worktree, p)) : [];

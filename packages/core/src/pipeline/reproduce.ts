@@ -31,7 +31,7 @@ import {
   runSetup,
   tail,
   writesKeptOut,
-  scanExcluded,
+  scanExcludedOf,
   changedFiles,
 } from './checks.js';
 
@@ -151,7 +151,7 @@ export async function reproduceItem(
       : null;
     // What Claude changes under the excluded paths through Bash: scanned around its turn only,
     // before openCODE runs the reproduction's command.
-    const beforeRun = await scanExcluded(worktree, mirror.excludedPaths(worktree));
+    const beforeRun = await scanExcludedOf(mirror, worktree);
     let result;
     try {
       result = await (deps.runner ?? runClaude)({
@@ -194,7 +194,7 @@ export async function reproduceItem(
       costUsd: result.costUsd,
       detail: { stage: 'reproduce', model, turns: result.numTurns },
     });
-    const afterRun = beforeRun && (await scanExcluded(worktree, mirror.excludedPaths(worktree)));
+    const afterRun = beforeRun && (await scanExcludedOf(mirror, worktree));
     const bashWrites = afterRun ? changedFiles(beforeRun!, afterRun).map((p) => join(worktree, p)) : [];
     reservation.release(); // the spend is counted; the command below can take a while
     const output = result.data as ReproduceOutput;
