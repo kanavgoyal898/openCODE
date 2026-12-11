@@ -307,6 +307,101 @@ describe('ClaudeStreamReader', () => {
     }
   });
 
+  it("leaves out a file call that failed, and keeps any call it can't be sure of", () => {
+    const tool = (id: string | undefined, name: string, path: string) =>
+      id === undefined
+        ? { type: 'tool_use', name, input: { file_path: path }, id: 'late' } // the id after the input
+        : { type: 'tool_use', id, name, input: { file_path: path } };
+    const said = (...blocks: object[]) =>
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_1', content: blocks } });
+    // Claude Code writes a result's keys in more than one order.
+    const failed = (id: string) => ({
+      type: 'tool_result',
+      content: '<tool_use_error>String not found in file. Failed to apply edit.</tool_use_error>',
+      is_error: true,
+      tool_use_id: id,
+    });
+    const results = (...blocks: object[]) => JSON.stringify({ type: 'user', message: { content: blocks } });
+    const stream =
+      [
+        said(tool('e1', 'Edit', '/wt/failed.ts')),
+        results(failed('e1')),
+        said(tool('w1', 'Write', '/wt/ok.ts')),
+        results({ tool_use_id: 'w1', type: 'tool_result', content: 'done', is_error: false }),
+        said(tool('t1', 'Edit', '/wt/twice.ts')),
+        results(failed('t1')),
+        said(tool('t2', 'Edit', '/wt/twice.ts')), // no result: the run stopped during the call
+        // A call whose id comes after its input can't be paired: kept, never given the one before.
+        said(tool('e2', 'Edit', '/wt/e2.ts'), tool(undefined, 'Write', '/wt/unordered.ts')),
+        results(failed('e2'), failed('late')),
+        // Nor is the id of a block that ended with its id given to the next block.
+        said(
+          { type: 'tool_use', name: 'Edit', input: { file_path: '/wt/late.ts' }, id: 'late2' },
+          { name: 'Write', input: { file_path: '/wt/after-late.ts' }, type: 'tool_use', id: 'own' },
+        ),
+        results(failed('late2')),
+        // A results line too large to read whole: its failures aren't seen, so the call is kept.
+        said(tool('h1', 'Edit', '/wt/huge-line.ts')),
+        results({ type: 'tool_result', tool_use_id: 'r1', content: 'x'.repeat(1_100_000) }, failed('h1')),
+        // An error that may follow a write (a refused permission, a hook) keeps the file listed.
+        said(tool('p1', 'Write', '/wt/denied-later.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'p1',
+          content: 'PostToolUse hook blocked',
+          is_error: true,
+        }),
+        // A tool that threw while it ran may have written first.
+        said(tool('x1', 'Write', '/wt/threw.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'x1',
+          content: '<tool_use_error>Error calling tool: ENOSPC</tool_use_error>',
+          is_error: true,
+        }),
+        // A not-run error given as text blocks is still seen.
+        said(tool('b1', 'Edit', '/wt/blocks.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'b1',
+          content: [
+            {
+              type: 'text',
+              text: '<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>',
+            },
+          ],
+          is_error: true,
+        }),
+        // The call's start after its name: the name still decides.
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            content: [
+              { name: 'Write', type: 'tool_use', id: 'n1', input: { file_path: '/wt/name-first.ts' } },
+            ],
+          },
+        }),
+        envelope,
+      ].join('\n') + '\n';
+    for (const size of [1, 7, 4096, stream.length]) {
+      const r = new ClaudeStreamReader();
+      for (let i = 0; i < stream.length; i += size) r.push(stream.slice(i, i + size));
+      r.end();
+      expect([...r.filesWritten].sort()).toEqual([
+        '/wt/after-late.ts',
+        '/wt/denied-later.ts',
+        '/wt/huge-line.ts',
+        '/wt/late.ts',
+        '/wt/name-first.ts',
+        '/wt/ok.ts',
+        '/wt/threw.ts',
+        '/wt/twice.ts',
+        '/wt/unordered.ts',
+      ]);
+      expect(r.resultLine).toBe(envelope);
+    }
+  });
+
   it('reads a last line with no newline, and says when a line it needs is too large', () => {
     const r = new ClaudeStreamReader();
     r.push(envelope);
