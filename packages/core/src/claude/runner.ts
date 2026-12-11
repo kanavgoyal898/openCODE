@@ -266,11 +266,12 @@ const ResultsLine = z.object({
   }),
 });
 /**
- * Claude Code's answer when a call was refused before the tool ran (an Edit whose text isn't in the
- * file, a missing file). Other errors (a permission, a hook after the tool ran) may follow a write,
- * so they don't count as a failed call.
+ * Claude Code's answers when it refused a file call before the tool ran (texts from Claude Code
+ * 2.1.345, and older ones). `<tool_use_error>` alone isn't enough: a tool that throws while it runs
+ * gets it too, possibly after writing. A refusal worded differently keeps the file listed.
  */
-const NOT_RUN = '<tool_use_error>';
+const NOT_RUN =
+  /^\s*<tool_use_error>\s*(?:InputValidationError|(?:Error: )?(?:String not found in file|String to replace not found|Found \d+ matches of the string to replace|No changes to make|File has not been read yet|File has been modified since read|File content has changed since it was last read|Cannot create new file - file already exists|File is covered by a Read deny rule|File is a Jupyter Notebook))/;
 
 /**
  * Reads `--output-format stream-json` incrementally. It keeps the result envelope (whose keys
@@ -406,12 +407,7 @@ export class ClaudeStreamReader {
       for (const r of parsed.success ? parsed.data.message.content : []) {
         const text =
           typeof r.content === 'string' ? r.content : (r.content ?? []).map((c) => c.text ?? '').join('');
-        if (
-          r.type === 'tool_result' &&
-          r.is_error === true &&
-          r.tool_use_id &&
-          text.trimStart().startsWith(NOT_RUN)
-        )
+        if (r.type === 'tool_result' && r.is_error === true && r.tool_use_id && NOT_RUN.test(text))
           this.failed.add(r.tool_use_id);
       }
       return;

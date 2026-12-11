@@ -317,7 +317,7 @@ describe('ClaudeStreamReader', () => {
     // Claude Code writes a result's keys in more than one order.
     const failed = (id: string) => ({
       type: 'tool_result',
-      content: '<tool_use_error>no</tool_use_error>',
+      content: '<tool_use_error>String not found in file. Failed to apply edit.</tool_use_error>',
       is_error: true,
       tool_use_id: id,
     });
@@ -345,12 +345,25 @@ describe('ClaudeStreamReader', () => {
           content: 'PostToolUse hook blocked',
           is_error: true,
         }),
+        // A tool that threw while it ran may have written first.
+        said(tool('x1', 'Write', '/wt/threw.ts')),
+        results({
+          type: 'tool_result',
+          tool_use_id: 'x1',
+          content: '<tool_use_error>Error calling tool: ENOSPC</tool_use_error>',
+          is_error: true,
+        }),
         // A not-run error given as text blocks is still seen.
         said(tool('b1', 'Edit', '/wt/blocks.ts')),
         results({
           type: 'tool_result',
           tool_use_id: 'b1',
-          content: [{ type: 'text', text: '<tool_use_error>x</tool_use_error>' }],
+          content: [
+            {
+              type: 'text',
+              text: '<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>',
+            },
+          ],
           is_error: true,
         }),
         // The call's start after its name: the name still decides.
@@ -373,6 +386,7 @@ describe('ClaudeStreamReader', () => {
         '/wt/huge-line.ts',
         '/wt/name-first.ts',
         '/wt/ok.ts',
+        '/wt/threw.ts',
         '/wt/twice.ts',
         '/wt/unordered.ts',
       ]);
