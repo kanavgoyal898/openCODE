@@ -130,6 +130,22 @@ const real = (p: string) => {
   }
 };
 
+/** The longest unix socket path the OS takes: 104 bytes with the NUL on macOS (108 on Linux). */
+const SOCKET_PATH_MAX = 103;
+/**
+ * The runtime makes its sockets in its TMPDIR, which is the run's folder: `srt-mux-<pid>-<n>.sock`,
+ * and on Linux `srt-obs-XXXXXX/s<8 hex>.sock` (29 bytes). Plus the run folder's own name.
+ */
+const RUN_SOCKET_ROOM = '/opencode-run-XXXXXX/'.length + 30;
+
+/**
+ * Where the run's folder goes: the temp folder, or /tmp when the runtime's socket paths wouldn't
+ * fit under it (macOS's per-user TMPDIR is 57 bytes; one that is too long fails every command).
+ */
+export function runFolderParent(tmp: string): string {
+  return Buffer.byteLength(tmp) + RUN_SOCKET_ROOM <= SOCKET_PATH_MAX ? tmp : '/tmp';
+}
+
 export function prepareSandbox(
   deps: SandboxDeps,
   enabled: boolean,
@@ -147,7 +163,7 @@ export function prepareSandbox(
       cleanup: () => rmSync(stageDir, { recursive: true, force: true }),
     };
   }
-  const tmpDir = real(mkdtempSync(join(tmpdir(), 'opencode-run-')));
+  const tmpDir = real(mkdtempSync(join(runFolderParent(real(tmpdir())), 'opencode-run-')));
   const built = sandboxPolicy(deps.config.sandbox, {
     worktree: real(at.worktree),
     repoRoot: real(at.repoRoot),
