@@ -565,12 +565,18 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       res = parseEnvelope(raw);
     } catch (err) {
       // No usable result line (timeout, crash, output too large): this attempt's cost is
-      // unknown. If Claude may have spent (it called the model, or we killed it during a session,
-      // possibly mid-reply: the CLI writes an assistant line only once a reply is complete),
-      // count what it was allowed to spend, so the daily budget never undercounts. A run that
-      // ended by itself before any model call (no login, a rejected flag) spent nothing, and
-      // counting it would let a broken CLI use up the budget.
-      const mayHaveSpent = raw.calledModel || (raw.timedOut && raw.startedSession);
+      // unknowable, so the rule is to overcount when in doubt. An overcount only holds work until
+      // the budget resets; an undercount spends money the budget never sees (AGENTS.md 6.3).
+      // - Counted at what the attempt was allowed to spend: Claude called the model, or its
+      //   session started and it was killed (our timeout, or a signal such as an OOM kill),
+      //   possibly mid-reply, since the CLI writes an assistant line only once a reply is
+      //   complete. This overcounts a session that hung without calling the model (e.g. retrying
+      //   while the network is down), and a synthetic error message counts as a model call.
+      // - Not counted: a run that exited by itself before any model call (no login, a rejected
+      //   flag, a bad setting). It spent nothing, and counting it would let a broken CLI use up
+      //   the budget.
+      const killed = raw.timedOut || raw.code === null;
+      const mayHaveSpent = raw.calledModel || (raw.startedSession && killed);
       const unknown = mayHaveSpent ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
       if (err instanceof ClaudeRunError)
         throw new ClaudeRunError(err.message, err.subtype, costUsd + unknown, sessionId, limits, [

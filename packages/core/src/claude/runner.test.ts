@@ -35,6 +35,8 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
   if (mode === 'garbage') { console.error('boom'); process.exit(1); }
   // Starts a session, then fails before any model call (e.g. not logged in).
+  // Starts a session, then dies from a signal mid-reply (an OOM kill, an external SIGKILL).
+  if (mode === 'init-then-killed') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => process.kill(process.pid, 'SIGKILL'), 20); return; }
   // Starts a session, then the first model reply takes longer than the timeout.
   if (mode === 'init-then-hang') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => {}, 60000); return; }
   if (mode === 'init-then-fail') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); console.error('not logged in'); process.exit(1); }
@@ -218,6 +220,7 @@ describe('runClaude', () => {
       { env: withMode('stream-then-hang'), timeoutMs: 300 }, // timed out
       { env: withMode('stream-then-crash') }, // crashed
       { env: withMode('init-then-hang'), timeoutMs: 300 }, // killed during its first model reply
+      { env: withMode('init-then-killed') }, // died from a signal mid-reply
     ];
     for (const r of spent) {
       const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);
