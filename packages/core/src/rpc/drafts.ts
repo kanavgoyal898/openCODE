@@ -18,16 +18,25 @@ export function draftText(draft: { type: string; title?: string | null; body: st
 
 /**
  * Characters that can make displayed text differ from the actual text: C0/C1 controls (terminal
- * escapes) other than tab and newlines, DEL, and bidirectional overrides. Draft bodies come from
- * Claude reading untrusted issues, so these are never shown for approval or posted.
+ * escapes) other than tab and newlines, DEL, bidirectional overrides, isolates and marks, and
+ * invisible characters (zero-width space, word joiner, invisible operators, BOM). Draft bodies
+ * come from Claude reading untrusted issues, so these are never shown for approval or posted.
+ * ZWJ and ZWNJ (U+200D, U+200C) are allowed: emoji sequences and scripts such as Persian need
+ * them, as the prompt sanitizer keeps them too.
  */
 function isDeceptive(code: number): boolean {
   if (code === 0x09 || code === 0x0a || code === 0x0d) return false;
   return (
     code < 0x20 ||
     (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c || // Arabic letter mark
+    code === 0x200b || // zero-width space
+    code === 0x200e || // left-to-right mark
+    code === 0x200f || // right-to-left mark
     (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
+    (code >= 0x2060 && code <= 0x2064) || // word joiner, invisible operators
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff // byte order mark / zero-width no-break space
   );
 }
 
