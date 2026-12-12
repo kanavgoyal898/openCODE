@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { opencodePaths } from '@opencode/core';
+import { opencodePaths, schema } from '@opencode/core';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
@@ -258,6 +259,20 @@ describe('opencode CLI (end-to-end over RPC)', () => {
       expect(r.out).toContain('Secret\nVisible');
     }
     expect(posted).toHaveLength(0);
+  });
+
+  it('saves a draft that still holds a lone carriage return even when the editor changed nothing', async () => {
+    await cli('add octo/repo');
+    await settle();
+    const id = Number(/Draft #(\d+)/.exec((await cli('plan octo/repo#1')).out)![1]);
+    // A draft stored before drafts were normalized: posting refuses it and says an edit fixes it.
+    const drafts = schema.drafts;
+    daemon.h.db.update(drafts).set({ body: 'token abc\rThanks!' }).where(eq(drafts.id, id)).run();
+    // Saved unchanged (vim keeps the ^M): it must still be saved, which stores a line break.
+    const r = await cli(`draft edit ${id}`, { edit: async (t) => t });
+    expect(r.out).toContain('Saved.');
+    expect((await cli(`draft show ${id}`)).out).toContain('token abc\nThanks!');
+    expect(daemon.h.db.select().from(drafts).where(eq(drafts.id, id)).get()!.body).toBe('token abc\nThanks!');
   });
 
   it('finds a draft by its item, refusing to guess', async () => {

@@ -28,6 +28,7 @@ import {
   failedCheckKinds,
   draftBodyHash,
   draftText,
+  normalizeDraftText,
   PROTOCOL_VERSION,
   RpcError,
   RpcErrorCode,
@@ -1684,7 +1685,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const body = o.body ?? (await io.edit(d.body, `draft-${d.id}.md`));
       if (!body.trim())
         throw new UsageError('A draft cannot be empty; use `opencode draft discard` to drop it.');
-      if (body === d.body) return out('No changes.');
+      if (normalizeDraftText(body) === d.body) return out('No changes.');
       await rpc('drafts.update', { id: d.id, body });
       out('Saved. Re-plans will not replace your edited draft.');
     });

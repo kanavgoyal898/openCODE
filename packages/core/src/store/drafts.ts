@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, ne, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
+import { normalizeDraftText } from '../rpc/drafts.js';
 import type { DRAFT_STATUSES } from '../db/schema.js';
 import { DRAFT_TYPES, drafts, events, items } from '../db/schema.js';
 import { ConflictError, must } from './errors.js';
@@ -28,11 +29,7 @@ const Title = z
  * renders it as one, the displays show it as one, and in a terminal it would let the text after
  * it overwrite the start of the line. Posting refuses one stored before this (`hasDeceptiveChars`).
  */
-const Body = z
-  .string()
-  .trim()
-  .min(1)
-  .transform((b) => b.replace(/\r(?!\n)/g, '\n'));
+const Body = z.string().trim().min(1).transform(normalizeDraftText);
 
 export const CreateDraftSchema = z
   .object({

@@ -43,6 +43,15 @@ export function hasDeceptiveChars(text: string): boolean {
   return false;
 }
 
+/**
+ * Draft text as it is stored: a lone carriage return becomes a line break (`\r\n` is kept). Clients
+ * compare an edit with the stored text through this too, so saving a draft that still holds a lone
+ * `\r` (stored before drafts were normalized) is a change even when the editor kept it.
+ */
+export function normalizeDraftText(text: string): string {
+  return text.replace(/\r(?!\n)/g, '\n');
+}
+
 /** The text with deceptive characters shown as visible `\u{…}` escapes (for display only). */
 export function showDeceptiveChars(text: string): string {
   let out = '';

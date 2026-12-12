@@ -3,6 +3,7 @@ import {
   failedCheckKinds,
   draftBodyHash,
   draftText,
+  normalizeDraftText,
   RpcError,
   RpcErrorCode,
 } from '@opencode/core/rpc';
@@ -1171,7 +1172,7 @@ export function Dashboard(props: DashboardProps) {
     } catch (err) {
       return toast(describeError(err), 'error');
     }
-    if (body === draft.body) return toast('No changes.');
+    if (normalizeDraftText(body) === draft.body) return toast('No changes.');
     if (!body.trim())
       return toast('The draft is empty; nothing saved. Press d to discard it instead.', 'error');
     await act('Saving the draft', async (c) => {
