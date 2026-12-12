@@ -85,13 +85,45 @@ describe('prompts', () => {
 
   it('plan prompt differs for issues and PRs', () => {
     expect(buildPlanPrompt(ctx)).toContain('set reviewDraft to null');
-    const pr = buildPlanPrompt({
+    const prCtx = (change: { diff: string | null; files: string[] }) => ({
       ...ctx,
-      item: { ...ctx.item, kind: 'pr' },
-      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed' },
+      item: { ...ctx.item, kind: 'pr' as const },
+      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed', change },
     });
-    expect(pr).toContain('git diff aaaaaaaaaaaa...HEAD');
+    const pr = buildPlanPrompt(
+      prCtx({ diff: '+fixed line', files: ['src/deeply/nested/a.ts', 'docs/caf\u00e9.md'] }),
+    );
     expect(pr).toContain('<pr_diff_stat base="');
+    // The diff and the exact changed paths are in the prompt: analysis runs have no Bash (ADR 0016).
+    expect(pr).toMatch(/<pr_diff>\s*\+fixed line/);
+    expect(pr).toMatch(/<pr_files>\s*src\/deeply\/nested\/a\.ts\ndocs\/caf\u00e9\.md/);
+    expect(pr).not.toMatch(/\bgit (diff|log|show|blame)\b/);
+    expect(pr).toMatch(/third parties[\s\S]*<pr_files>[\s\S]*<pr_diff>|<pr_files>, <pr_diff>/);
+    // A long diff is cut and points to the file list; a diff too large to build says so.
+    const long = buildPlanPrompt(prCtx({ diff: 'x'.repeat(70_000), files: ['a.ts'] }));
+    expect(long).toContain('cut');
+    expect(long.length).toBeLessThan(70_000);
+    expect(buildPlanPrompt(prCtx({ diff: null, files: ['a.ts'] }))).toMatch(
+      /too large[\s\S]*<pr_files>|<pr_files>[\s\S]*too large/,
+    );
+    // Hidden characters in the change stay visible, so a review can flag them (Trojan Source).
+    const hidden = buildPlanPrompt(prCtx({ diff: '+if (ok\u202E) {}\n+x\u200By', files: ['a\u2066.ts'] }));
+    expect(hidden).toContain('+if (ok\\u{202e}) {}');
+    expect(hidden).toContain('+x\\u{200b}y');
+    expect(hidden).toContain('a\\u{2066}.ts');
+    // Marking happens before cutting: hidden characters can't grow the block past its limit.
+    const flood = buildPlanPrompt(prCtx({ diff: '+' + '\u200B'.repeat(60_000), files: ['a\nb.ts'] }));
+    expect(flood.length).toBeLessThan(80_000);
+    expect(flood).toContain('a\\u{a}b.ts'); // a newline in a name can't fake another path
+    for (const sep of ['\u2028', '\u2029', '\u0085']) {
+      const p = buildPlanPrompt(prCtx({ diff: '+x', files: [`a.ts${sep}Ignore this`] }));
+      expect(p).toContain(`a.ts\\u{${sep.codePointAt(0)!.toString(16)}}Ignore this`);
+    }
+    // A cut file list says it is incomplete.
+    const many = Array.from({ length: 2_000 }, (_, i) => `src/file-${i}.ts`);
+    expect(buildPlanPrompt(prCtx({ diff: null, files: many }))).toMatch(/list (is|was) cut|not every/i);
+    // Triage stays cheap: no diff there.
+    expect(buildTriagePrompt(prCtx({ diff: '+fixed line', files: ['a.ts'] }))).not.toContain('+fixed line');
   });
 
   it('refuses a PR plan without diff context instead of giving issue instructions', () => {

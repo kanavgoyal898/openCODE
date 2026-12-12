@@ -73,6 +73,7 @@ export async function runSelfReview(
           baseSha: c.baseSha,
           planMd: c.planMd,
           diff: c.diff,
+          files: await deps.mirrorFor(c.repo).worktreeChangedFiles(c.worktree, c.baseSha),
           checks: c.checks,
         }),
         cwd: c.worktree,

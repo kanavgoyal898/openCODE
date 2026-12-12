@@ -13,21 +13,25 @@ export const MIN_CLAUDE_VERSION = [2, 1, 0] as const;
 export const MIN_CLAUDE_SANDBOX_VERSION = [2, 1, 341] as const;
 
 /**
- * Tools for analysis runs (profile / triage / plan / refine): read-only.
+ * Tools for analysis runs (profile / triage / plan / refine / self-review): read-only file tools.
  * Combined with `--restricted`, file tools are confined to the worktree and settings files
  * from the analysed repo are ignored, so issue text cannot steer Claude into writes (ADR 0003).
  */
-export const ANALYSIS_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'] as const;
-export const ANALYSIS_ALLOWED = [
-  'Read',
-  'Grep',
-  'Glob',
-  'Bash(git log:*)',
-  'Bash(git diff:*)',
-  'Bash(git show:*)',
-  'Bash(git blame:*)',
+export const ANALYSIS_TOOLS = ['Read', 'Grep', 'Glob'] as const;
+export const ANALYSIS_ALLOWED = ANALYSIS_TOOLS;
+/**
+ * No Bash at all (ADR 0016): even read-only git can write a file (`--output`) or read outside
+ * the worktree (`diff --no-index`, `blame --contents`), and Bash rules match command text, so
+ * they can't stop that. openCODE puts the git context a run needs (a PR's diff) in its prompt.
+ */
+export const ANALYSIS_DISALLOWED = [
+  'Edit',
+  'Write',
+  'Bash',
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
 ] as const;
-export const ANALYSIS_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] as const;
 
 /**
  * Tools for APPROVED implementation runs only (AGENTS.md §6.2): edits and broad Bash inside a

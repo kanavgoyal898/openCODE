@@ -241,6 +241,23 @@ describe('RepoMirror', () => {
     expect((await mirror.changedFiles(before, after)).sort()).toEqual(['README.md', 'src.ts']);
     expect(await mirror.commitCount(before, after)).toBe(2);
     expect(await mirror.diffStat(before, after)).toMatch(/2 files changed/);
+    // A plain unified diff for prompts, whatever the user's git config says.
+    git(mirror.gitDir, 'config', 'color.ui', 'always');
+    git(mirror.gitDir, 'config', 'diff.noprefix', 'true');
+    const diff = (await mirror.diffForPrompt(before, after))!;
+    expect(diff).toContain('diff --git a/README.md b/README.md');
+    expect(diff).toContain('+v2');
+    expect(diff).not.toContain('\x1b');
+    // Too large to build: null, not a failed plan.
+    expect(await mirror.diffForPrompt(before, after, 10)).toBeNull();
+  });
+
+  it('lists changed paths exactly, even ones git would quote', async () => {
+    await mirror.sync();
+    const before = await mirror.resolve('main');
+    const after = commit('caf\u00e9 b.md', 'x', 'odd name');
+    await mirror.sync();
+    expect(await mirror.changedFiles(before, after)).toEqual(['caf\u00e9 b.md']);
   });
 
   it('fetches PR heads', async () => {

@@ -204,8 +204,8 @@ Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, 
 
 Every analysis run is `claude -p --output-format stream-json --verbose --model <m> --restricted --strict-mcp-config` with:
 
-- `--tools Read,Grep,Glob,Bash` and `--allowedTools Read,Grep,Glob,Bash(git log|diff|show|blame:*)`
-- `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`
+- `--tools Read,Grep,Glob` and `--allowedTools Read,Grep,Glob`: no Bash, because even read-only git can write a file (`--output`) or read outside the worktree, and Bash rules can't prevent that (ADR 0016). The git context a run needs, such as a PR's diff, is in its prompt.
+- `--disallowedTools Edit,Write,Bash,NotebookEdit,WebFetch,WebSearch`
 
 `--restricted` confines file tools to the worktree and ignores the analysed repo's settings files. The run's working directory is the worktree, and the prompt is sent on stdin.
 
@@ -254,7 +254,7 @@ Each stage works the same way:
 
 **User-edited plans (§6.4):** `processItem` never auto re-plans over a plan the user edited; it returns `planHeld` instead. `refineItem` sends the user's edited Markdown as the plan of record. `refineItem` also passes comments created _or edited_ since the base plan.
 
-**Prompt-injection hardening:** all third-party text sits inside fences: `<item>`, one `<comment>` per comment, and `<pr_diff_stat>`. Invisible characters are stripped: all Unicode format characters (`\p{Cf}`: zero-width, bidi, BOM, soft hyphen, the U+E0000 tag block used for ASCII smuggling), plus U+034F and the variation-selector supplement. ZWJ and ZWNJ are kept for emoji and scripts such as Persian, and tag matching tolerates them. Anything resembling the fence's own tag is neutralised (`</item>`, `< /item>`, `<\/item>`, any case). Authorship appears only in escaped attributes, so a comment can't fake a separator and pose as a maintainer.
+**Prompt-injection hardening:** all third-party text sits inside fences: `<item>`, one `<comment>` per comment, `<pr_diff_stat>`, `<pr_files>` and `<pr_diff>` (the last two in PR plans only), and `<changed_files>` in a profile refresh. In a change under review (a diff, file names), invisible and text-direction characters are shown as `\u{...}` escapes instead of being stripped, and a file name's control characters too, so it stays on one line. Invisible characters are stripped: all Unicode format characters (`\p{Cf}`: zero-width, bidi, BOM, soft hyphen, the U+E0000 tag block used for ASCII smuggling), plus U+034F and the variation-selector supplement. ZWJ and ZWNJ are kept for emoji and scripts such as Persian, and tag matching tolerates them. Anything resembling the fence's own tag is neutralised (`</item>`, `< /item>`, `<\/item>`, any case). Authorship appears only in escaped attributes, so a comment can't fake a separator and pose as a maintainer.
 
 **Measured live** on PR #12 of this repo (fresh DB): profile **$0.138**, triage **$0.003** (Haiku) and plan **$0.092** (Sonnet). The plan produced a comment draft and a review with 3 line comments, for **$0.23** in total. Repeat runs cost **$0**.
 

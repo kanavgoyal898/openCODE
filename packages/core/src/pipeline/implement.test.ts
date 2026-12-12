@@ -1059,9 +1059,9 @@ describe('implementation run tools', () => {
     expect(after('--disallowedTools')).toContain('Bash(git push:*)');
     expect(after('--disallowedTools')).toContain('Bash(gh:*)');
     expect(args).toContain('--restricted');
-    // Analysis runs are unchanged: read-only.
+    // Analysis runs stay read-only, without Bash (ADR 0016).
     const ro = buildClaudeArgs({ model: 'haiku' });
-    expect(ro[ro.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Bash');
+    expect(ro[ro.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
     expect(ro[ro.indexOf('--disallowedTools') + 1]).toContain('Edit');
   });
 });

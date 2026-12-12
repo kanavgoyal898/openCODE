@@ -122,7 +122,7 @@ interface Prepared {
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
-const PLAN_PROMPT_VERSION = 3;
+const PLAN_PROMPT_VERSION = 4;
 
 /** What a plan or refinement saves besides Claude's output: the reproduction it was given. */
 export interface PlanProvenance {
@@ -134,6 +134,8 @@ export interface PlanProvenance {
    * folder, so a refinement resumes it there. Missing on plans from before PRs shared `wt/pr`.
    */
   worktree?: string;
+  /** PRs: the head the run saw. A refinement after a new push is given the current change. */
+  prHead?: string;
 }
 
 /**
@@ -425,6 +427,20 @@ export interface PlanResult extends AnalysisResult<PlanOutput> {
   suggestions?: Note[];
 }
 
+/**
+ * A PR plan's context with the change itself (ADR 0016: analysis runs have no Bash to run git).
+ * Built only when a plan will call Claude, never for triage or a cached plan. `rev` is the head.
+ */
+async function withPrChange(p: Prepared): Promise<ItemContext> {
+  if (!p.ctx.pr) return p.ctx;
+  const { baseSha } = p.ctx.pr;
+  const [diff, files] = await Promise.all([
+    p.mirror.diffForPrompt(baseSha, p.rev),
+    p.mirror.changedFiles(baseSha, p.rev),
+  ]);
+  return { ...p.ctx, pr: { ...p.ctx.pr, change: { diff, files } } };
+}
+
 const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId: p.item.id, analysisId });
 
 /** Full plan of action (Sonnet by default; `tier: 'deep'` for Opus). Cached by input hash. */
@@ -454,7 +470,10 @@ export async function planItem(
   const res = await runStage(deps, p, {
     stage: 'plan',
     model,
-    prompt: buildPlanPrompt({ ...p.ctx, reproductionMd: p.reproduction?.md ?? null }),
+    prompt: buildPlanPrompt({
+      ...(await withPrChange(p)),
+      reproductionMd: p.reproduction?.md ?? null,
+    }),
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),
@@ -462,6 +481,7 @@ export async function planItem(
       ...(p.reproduction ? { reproductionId: p.reproduction.id } : {}),
       memory: p.memory,
       worktree: p.label,
+      ...(p.ctx.pr ? { prHead: p.rev } : {}),
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -519,6 +539,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     model,
   };
   const worktree = sessionWorktree(base.output, p.item, p.label);
+  const moved = !!p.ctx.pr && (base.output as PlanProvenance | null)?.prHead !== p.rev;
   // The next PR job removes an older plan's `wt/pr-<n>` again (`prepare`).
   const inSession = { ...p, label: worktree };
   const res = await runStage(deps, inSession, {
@@ -530,6 +551,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       newComments,
       base.userEdited ? base.outputMd : null,
       newRepro?.md ?? null,
+      // The run has no Bash to see a push since that version (ADR 0016); older plans don't say.
+      moved ? (await withPrChange(p)).pr!.change! : null,
     ),
     schema: PlanOutputSchema,
     inputHash,
@@ -541,6 +564,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       // A refinement resumes the plan's session and adds no notes: it was given what that plan was.
       ...(memoryUsed(base.output) ? { memory: memoryUsed(base.output) } : {}),
       worktree,
+      // This version has now seen the current head, either from its plan or from this prompt.
+      ...(p.ctx.pr ? { prHead: p.rev } : {}),
     } satisfies PlanProvenance,
   });
   return {

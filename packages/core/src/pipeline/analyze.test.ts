@@ -436,10 +436,34 @@ describe('planItem', () => {
     const res = await planItem(deps, pr.id);
     const call = callsFor(PlanOutputSchema)[0]![0];
     expect(call.cwd.endsWith(join('wt', 'pr'))).toBe(true);
-    expect(call.prompt).toContain(`git diff ${base.slice(0, 12)}...HEAD`);
-    expect(call.prompt).toContain('feature.ts');
+    // The PR's change against its merge base is in the prompt: analysis runs have no Bash to run
+    // git themselves (ADR 0016).
+    expect(call.prompt).toContain(`base="${base}"`);
+    expect(call.prompt).toMatch(/<pr_diff>[\s\S]*\+\+\+ b\/feature\.ts[\s\S]*\+export const x = 1;/);
+    expect(call.prompt).not.toMatch(/\bgit (diff|log)\b/);
     expect(res.drafts.map((d) => d.type).sort()).toEqual(['comment', 'review']);
     expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
+  });
+
+  it("refines a PR plan with the PR's current change when its head moved since", async () => {
+    git(src, 'switch', '-qc', 'feature');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'export const x = 1;\n'));
+    git(src, 'switch', '-q', 'main');
+    const pr = addIssue({ number: 2, pull_request: {} });
+    await planItem(deps, pr.id);
+    const lastPrompt = () => callsFor(PlanOutputSchema).at(-1)![0].prompt;
+
+    // Same head: the resumed session already has the change.
+    await refineItem(deps, pr.id, 'Shorter, please');
+    expect(lastPrompt()).not.toContain('+export const x');
+
+    // The author pushed again: the run has no Bash to see it, so the new change is sent.
+    git(src, 'switch', '-q', 'feature');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'export const x = 2;\n'));
+    git(src, 'switch', '-q', 'main');
+    await refineItem(deps, pr.id, 'Check the latest push');
+    expect(lastPrompt()).toMatch(/moved/);
+    expect(lastPrompt()).toMatch(/<pr_diff>[\s\S]*\+export const x = 2;/);
   });
 
   it('analyses every PR in one shared worktree, each at its own head', async () => {
