@@ -208,6 +208,22 @@ describe('runClaude', () => {
     });
   });
 
+  it('counts a run with no result line (cost unknown) at its cap, so the daily budget never undercounts', async () => {
+    const runs = [
+      { env: withMode('stream-then-hang'), timeoutMs: 300 }, // timed out
+      { env: withMode('stream-then-crash') }, // crashed
+      { env: withMode('garbage') }, // no transcript at all
+    ];
+    for (const r of runs) {
+      const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);
+      expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0.3 });
+    }
+    // Without a cap there is nothing better to count.
+    expect(await runClaude({ ...base, env: withMode('garbage') }).catch((e) => e)).toMatchObject({
+      costUsd: 0,
+    });
+  });
+
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
     await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({
       subtype: 'no_output',

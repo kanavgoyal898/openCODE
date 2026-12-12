@@ -552,8 +552,13 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     try {
       res = parseEnvelope(raw);
     } catch (err) {
+      // No usable result line (timeout, crash, output too large): this attempt's cost is
+      // unknown. Count what it was allowed to spend, so the daily budget never undercounts.
+      const unknown = capLeft(opts.maxBudgetUsd, costUsd) ?? 0;
       if (err instanceof ClaudeRunError)
-        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId, limits, [...filesWritten]);
+        throw new ClaudeRunError(err.message, err.subtype, costUsd + unknown, sessionId, limits, [
+          ...filesWritten,
+        ]);
       throw err;
     }
     costUsd += res.total_cost_usd;
