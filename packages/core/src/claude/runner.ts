@@ -229,6 +229,8 @@ interface RawRun {
   timedOut: boolean;
   /** Claude called the model (an assistant or stream event line passed), so it may have spent. */
   calledModel: boolean;
+  /** The session started (its `system` init line passed): a model call may be in flight. */
+  startedSession: boolean;
 }
 
 /** Bound on stderr, and on the lines kept from the stream (the envelope, usage events). */
@@ -287,6 +289,8 @@ export class ClaudeStreamReader {
   tooLarge = false;
   /** An assistant or stream event line passed: Claude called the model. */
   calledModel = false;
+  /** The `system` init line passed: the session started. */
+  startedSession = false;
   private scan: string | null = null;
   private inFileTool = false;
   /** The current call's id, kept only while its keys come as `type, id, name`. */
@@ -351,6 +355,7 @@ export class ClaudeStreamReader {
     const t = this.head.trimStart();
     const kind = TRANSCRIPT.exec(t)?.[1];
     if (kind === 'assistant' || kind === 'stream_event') this.calledModel = true;
+    if (kind === 'system') this.startedSession = true;
     // Tool results are kept (when small) only to see which calls failed.
     this.results = kind === 'user';
     this.kept = t.startsWith('{') && (!kind || this.results) ? [this.head] : null;
@@ -467,13 +472,14 @@ function spawnClaude(
     child.on('close', (code) => {
       clearTimeout(timer);
       reader.end();
-      const { resultLine, tooLarge, limits, calledModel } = reader;
+      const { resultLine, tooLarge, limits, calledModel, startedSession } = reader;
       resolve({
         code,
         resultLine,
         tooLarge,
         limits,
         calledModel,
+        startedSession,
         filesWritten: [...reader.filesWritten],
         stderr,
         timedOut,
@@ -559,10 +565,13 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       res = parseEnvelope(raw);
     } catch (err) {
       // No usable result line (timeout, crash, output too large): this attempt's cost is
-      // unknown. If Claude called the model, count what it was allowed to spend, so the daily
-      // budget never undercounts; a run that failed before that (no login, a rejected flag)
-      // spent nothing, and counting it would let a broken CLI use up the budget.
-      const unknown = raw.calledModel ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
+      // unknown. If Claude may have spent (it called the model, or we killed it during a session,
+      // possibly mid-reply: the CLI writes an assistant line only once a reply is complete),
+      // count what it was allowed to spend, so the daily budget never undercounts. A run that
+      // ended by itself before any model call (no login, a rejected flag) spent nothing, and
+      // counting it would let a broken CLI use up the budget.
+      const mayHaveSpent = raw.calledModel || (raw.timedOut && raw.startedSession);
+      const unknown = mayHaveSpent ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
       if (err instanceof ClaudeRunError)
         throw new ClaudeRunError(err.message, err.subtype, costUsd + unknown, sessionId, limits, [
           ...filesWritten,
