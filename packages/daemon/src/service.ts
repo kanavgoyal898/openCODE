@@ -205,6 +205,12 @@ export class DaemonService {
   private readonly posting = new Set<number>();
   /** Consecutive poll failures per repo, for backoff. */
   private readonly pollFailures = new Map<number, { count: number; at: number }>();
+  /**
+   * When each repo's last successful poll ran. Usually the same as its `lastPolledAt`, but a
+   * catch-up stores where it got to there instead (an earlier time), and the interval still
+   * counts from the run. In memory: after a restart, at most one poll comes early.
+   */
+  private readonly pollRanAt = new Map<number, number>();
   private readonly log: (line: string) => void;
   /**
    * Item conversations fetched for clients, keyed by item, last GitHub activity and size. GitHub
@@ -370,7 +376,8 @@ export class DaemonService {
   }
 
   /**
-   * Due when the repo's interval has elapsed since the last success. After failures, back off
+   * Due when the repo's interval has elapsed since the last success (when it ran, even if a
+   * catch-up stored an earlier `lastPolledAt`). After failures, back off
    * exponentially from the last attempt (interval × 2^(n-1), capped at 6 h) so a rate-limited
    * or deleted repo isn't hammered every tick.
    */
@@ -381,7 +388,8 @@ export class DaemonService {
       const backoff = Math.min(interval * 2 ** (failed.count - 1), 6 * 3600_000);
       return now - failed.at >= backoff;
     }
-    return !repo.lastPolledAt || now - repo.lastPolledAt.getTime() >= interval;
+    const last = Math.max(repo.lastPolledAt?.getTime() ?? 0, this.pollRanAt.get(repo.id) ?? 0);
+    return !last || now - last >= interval;
   }
 
   /** Background jobs report failures to the log, never as unhandled rejections. */
@@ -540,6 +548,7 @@ export class DaemonService {
       if (res.status === 'not-modified') {
         setRepoPollState(db, repoId, { lastPolledAt: res.polledAt });
         this.pollFailures.delete(repoId);
+        this.pollRanAt.set(repoId, Date.now());
         return { status: 'not-modified', imported: 0, queued: 0 };
       }
       let imported = 0;
@@ -548,8 +557,16 @@ export class DaemonService {
       const auto = autoAnalysisFor(repo, this.config);
       const announced: { itemId: number; ref: string; title: string }[] = [];
       for (const raw of res.items) {
-        // On the first poll PR details are fetched lazily (when analysed) to save API calls.
-        const n = first ? raw : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
+        // On the first poll PR details are fetched lazily (when analysed) to save API calls. Later,
+        // a PR stored with details at the same updated_at hasn't changed (polls re-read some
+        // items, a catch-up whole pages): skip its details call and keep the details stored with it.
+        const known = first || raw.kind !== 'pr' ? undefined : findItem(db, repoId, raw.number);
+        const same = known?.headSha != null && known.ghUpdatedAt?.getTime() === raw.ghUpdatedAt.getTime();
+        const n = first
+          ? raw
+          : same
+            ? { ...raw, headSha: known.headSha, isDraft: known.isDraft, state: known.state }
+            : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
         // First poll: create as `backlog` atomically. Later: mark changed open items as queued in
         // the same write, so the work survives a crash or shutdown before it runs.
         const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: auto !== 'off' });
@@ -570,6 +587,7 @@ export class DaemonService {
       }
       setRepoPollState(db, repoId, { etag: res.etag, lastPolledAt: res.polledAt });
       this.pollFailures.delete(repoId);
+      this.pollRanAt.set(repoId, Date.now());
       if (res.truncated) this.log(`${repo.owner}/${repo.name}: poll truncated at the page cap`);
       this.emitter.notify('repo.polled', { repoId, imported, queued });
       if (announced.length) this.announceNew(repo, announced);
@@ -752,6 +770,7 @@ export class DaemonService {
             const repo = deleteRepo(db, id);
             if (purge) this.mirrorFor(repo).destroy();
             this.pollFailures.delete(id);
+            this.pollRanAt.delete(id);
             changed(id);
             return repo;
           } finally {
