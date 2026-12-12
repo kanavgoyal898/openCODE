@@ -227,6 +227,8 @@ interface RawRun {
   filesWritten: string[];
   stderr: string;
   timedOut: boolean;
+  /** Claude called the model (an assistant or stream event line passed), so it may have spent. */
+  calledModel: boolean;
 }
 
 /** Bound on stderr, and on the lines kept from the stream (the envelope, usage events). */
@@ -283,6 +285,8 @@ export class ClaudeStreamReader {
   resultLine: string | null = null;
   limits: ClaudeLimits | undefined;
   tooLarge = false;
+  /** An assistant or stream event line passed: Claude called the model. */
+  calledModel = false;
   private scan: string | null = null;
   private inFileTool = false;
   /** The current call's id, kept only while its keys come as `type, id, name`. */
@@ -346,6 +350,7 @@ export class ClaudeStreamReader {
     this.decided = true;
     const t = this.head.trimStart();
     const kind = TRANSCRIPT.exec(t)?.[1];
+    if (kind === 'assistant' || kind === 'stream_event') this.calledModel = true;
     // Tool results are kept (when small) only to see which calls failed.
     this.results = kind === 'user';
     this.kept = t.startsWith('{') && (!kind || this.results) ? [this.head] : null;
@@ -462,12 +467,13 @@ function spawnClaude(
     child.on('close', (code) => {
       clearTimeout(timer);
       reader.end();
-      const { resultLine, tooLarge, limits } = reader;
+      const { resultLine, tooLarge, limits, calledModel } = reader;
       resolve({
         code,
         resultLine,
         tooLarge,
         limits,
+        calledModel,
         filesWritten: [...reader.filesWritten],
         stderr,
         timedOut,
@@ -553,8 +559,10 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       res = parseEnvelope(raw);
     } catch (err) {
       // No usable result line (timeout, crash, output too large): this attempt's cost is
-      // unknown. Count what it was allowed to spend, so the daily budget never undercounts.
-      const unknown = capLeft(opts.maxBudgetUsd, costUsd) ?? 0;
+      // unknown. If Claude called the model, count what it was allowed to spend, so the daily
+      // budget never undercounts; a run that failed before that (no login, a rejected flag)
+      // spent nothing, and counting it would let a broken CLI use up the budget.
+      const unknown = raw.calledModel ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
       if (err instanceof ClaudeRunError)
         throw new ClaudeRunError(err.message, err.subtype, costUsd + unknown, sessionId, limits, [
           ...filesWritten,

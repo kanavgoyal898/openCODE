@@ -34,6 +34,8 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   const resumed = argv.includes('--resume');
   if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
   if (mode === 'garbage') { console.error('boom'); process.exit(1); }
+  // Starts a session, then fails before any model call (e.g. not logged in).
+  if (mode === 'init-then-fail') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); console.error('not logged in'); process.exit(1); }
   if (mode === 'hang') { setTimeout(() => {}, 60000); return; }
   // Dies or hangs after streaming part of the transcript.
   if (mode === 'stream-then-hang' || mode === 'stream-then-crash') {
@@ -208,20 +210,22 @@ describe('runClaude', () => {
     });
   });
 
-  it('counts a run with no result line (cost unknown) at its cap, so the daily budget never undercounts', async () => {
-    const runs = [
+  it('counts a run that called the model but left no result (cost unknown) at its cap', async () => {
+    // Claude was answering (assistant lines streamed), so money may have been spent.
+    const spent = [
       { env: withMode('stream-then-hang'), timeoutMs: 300 }, // timed out
       { env: withMode('stream-then-crash') }, // crashed
-      { env: withMode('garbage') }, // no transcript at all
     ];
-    for (const r of runs) {
+    for (const r of spent) {
       const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);
       expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0.3 });
     }
-    // Without a cap there is nothing better to count.
-    expect(await runClaude({ ...base, env: withMode('garbage') }).catch((e) => e)).toMatchObject({
-      costUsd: 0,
-    });
+    // Failed before any model call (no login, a rejected flag): nothing was spent, and counting
+    // the cap would use up the daily budget on a broken CLI.
+    for (const mode of ['garbage', 'init-then-fail', 'early-exit']) {
+      const err = await runClaude({ ...base, env: withMode(mode), maxBudgetUsd: 0.3 }).catch((e) => e);
+      expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0 });
+    }
   });
 
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
