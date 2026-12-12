@@ -825,7 +825,7 @@ To step through the daemon, stop it and run it in the foreground: `OPENCODE_HOME
 These are product guarantees (AGENTS.md §6). Reviews and tests check them:
 
 1. **Draft-only by default.** Nothing is posted to GitHub and no code is written without an explicit approval action by the user. Every post is recorded in the `events` table.
-2. **Analysis runs are read-only.** Triage, plan and profile runs get only `Read, Grep, Glob, Bash(git log:*), Bash(git diff:*)`. Edit, Write and broad Bash are allowed only in approved implementation and reproduction runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
+2. **Analysis runs are read-only.** Triage, plan, profile and self-review runs get only `Read, Grep, Glob`, with no Bash (ADR 0016): openCODE puts the git context they need, such as a PR's diff, in the prompt. Edit, Write and broad Bash are allowed only in approved implementation and reproduction runs. Those run inside a dedicated worktree, without GitHub credentials, and with only the approved plan as instructions.
 3. **Credit discipline.** Check the cache before calling Claude, cap every run, respect the daily budget unless you turned it off, and use the cheapest adequate model.
 4. **User edits are authoritative.** Profiles, plans and drafts the user edited are never silently overwritten.
 5. **Claude-suggested notes are used only after the user accepts them.**

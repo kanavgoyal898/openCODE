@@ -108,9 +108,12 @@ describe('buildClaudeArgs', () => {
     expect(args).toEqual(
       expect.arrayContaining(['--resume', 's', '--max-budget-usd', '0.5', '--json-schema', '{"a":1}']),
     );
+    // No Bash at all: git's own flags can write (`--output`) or read (`--no-index`, `blame
+    // --contents`) outside the worktree, and Bash rules can't stop that (ADR 0016).
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
     const allowed = args[args.indexOf('--allowedTools') + 1]!;
-    expect(allowed).toContain('Bash(git log:*)');
-    expect(allowed).not.toMatch(/Edit|Write/);
+    expect(allowed).toBe('Read,Grep,Glob');
+    expect(args[args.indexOf('--disallowedTools') + 1]!.split(',')).toContain('Bash');
     expect(args[args.indexOf('--disallowedTools') + 1]).toMatch(/Edit.*Write/);
     expect(args.at(-2)).toBe('--disallowedTools'); // variadic flags come last
   });

@@ -88,10 +88,21 @@ describe('prompts', () => {
     const pr = buildPlanPrompt({
       ...ctx,
       item: { ...ctx.item, kind: 'pr' },
-      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed' },
+      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed', diff: '+fixed line' },
     });
-    expect(pr).toContain('git diff aaaaaaaaaaaa...HEAD');
     expect(pr).toContain('<pr_diff_stat base="');
+    // The diff is in the prompt: analysis runs have no Bash to run git (ADR 0016).
+    expect(pr).toMatch(/<pr_diff>\s*\+fixed line/);
+    expect(pr).not.toMatch(/\bgit (diff|log|show|blame)\b/);
+    expect(pr).toMatch(/<pr_diff>.*third parties|third parties[\s\S]*<pr_diff>/);
+    // A long diff is cut, and says where to read the rest.
+    const long = buildPlanPrompt({
+      ...ctx,
+      item: { ...ctx.item, kind: 'pr' },
+      pr: { baseSha: 'a'.repeat(40), diffStat: ' 1 file changed', diff: 'x'.repeat(70_000) },
+    });
+    expect(long).toContain('cut');
+    expect(long.length).toBeLessThan(70_000);
   });
 
   it('refuses a PR plan without diff context instead of giving issue instructions', () => {

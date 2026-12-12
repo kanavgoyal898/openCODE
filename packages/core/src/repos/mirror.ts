@@ -402,6 +402,11 @@ export class RepoMirror {
     return this.git(['diff', '--stat', `${from}..${to}`]);
   }
 
+  /** The full diff between two commits (a PR's change, for its plan prompt). */
+  async diff(from: string, to: string): Promise<string> {
+    return this.git(['diff', `${from}..${to}`]);
+  }
+
   async commitCount(from: string, to: string): Promise<number> {
     return Number((await this.git(['rev-list', '--count', `${from}..${to}`])).trim());
   }

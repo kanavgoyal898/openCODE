@@ -122,7 +122,7 @@ interface Prepared {
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
-const PLAN_PROMPT_VERSION = 3;
+const PLAN_PROMPT_VERSION = 4;
 
 /** What a plan or refinement saves besides Claude's output: the reproduction it was given. */
 export interface PlanProvenance {
@@ -198,7 +198,11 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   if (item.kind === 'pr') {
     headSha = await mirror.fetchPullHead(item.number);
     const baseSha = await mirror.mergeBase(rev, headSha);
-    pr = { baseSha, diffStat: await mirror.diffStat(baseSha, headSha) };
+    pr = {
+      baseSha,
+      diffStat: await mirror.diffStat(baseSha, headSha),
+      diff: await mirror.diff(baseSha, headSha),
+    };
     rev = headSha;
     // One worktree for all PRs: a repo's jobs never overlap and every run resets it to its own
     // head, while a worktree per PR would keep a full checkout for each PR ever analysed.

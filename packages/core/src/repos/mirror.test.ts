@@ -241,6 +241,9 @@ describe('RepoMirror', () => {
     expect((await mirror.changedFiles(before, after)).sort()).toEqual(['README.md', 'src.ts']);
     expect(await mirror.commitCount(before, after)).toBe(2);
     expect(await mirror.diffStat(before, after)).toMatch(/2 files changed/);
+    const diff = await mirror.diff(before, after);
+    expect(diff).toContain('diff --git a/README.md b/README.md');
+    expect(diff).toContain('+v2');
   });
 
   it('fetches PR heads', async () => {

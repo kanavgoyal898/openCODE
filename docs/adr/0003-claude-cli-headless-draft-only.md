@@ -1,6 +1,6 @@
 # 3. Use the Claude Code CLI headless; analysis is read-only and output is draft-only
 
-- Status: accepted
+- Status: accepted; the analysis tool list is superseded by [ADR 0016](0016-no-bash-in-analysis-runs.md)
 - Date: 2026-12-04
 
 ## Context

@@ -436,8 +436,11 @@ describe('planItem', () => {
     const res = await planItem(deps, pr.id);
     const call = callsFor(PlanOutputSchema)[0]![0];
     expect(call.cwd.endsWith(join('wt', 'pr'))).toBe(true);
-    expect(call.prompt).toContain(`git diff ${base.slice(0, 12)}...HEAD`);
-    expect(call.prompt).toContain('feature.ts');
+    // The PR's change against its merge base is in the prompt: analysis runs have no Bash to run
+    // git themselves (ADR 0016).
+    expect(call.prompt).toContain(`base="${base}"`);
+    expect(call.prompt).toMatch(/<pr_diff>[\s\S]*\+\+\+ b\/feature\.ts[\s\S]*\+export const x = 1;/);
+    expect(call.prompt).not.toMatch(/\bgit (diff|log)\b/);
     expect(res.drafts.map((d) => d.type).sort()).toEqual(['comment', 'review']);
     expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
   });
