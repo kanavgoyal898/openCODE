@@ -37,6 +37,8 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   // Starts a session, then fails before any model call (e.g. not logged in).
   // Starts a session, then dies from a signal mid-reply (an OOM kill, an external SIGKILL).
   if (mode === 'init-then-killed') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => process.kill(process.pid, 'SIGKILL'), 20); return; }
+  // Starts a session, then exits as a CLI does when it handles Ctrl-C (130) mid-reply.
+  if (mode === 'init-then-interrupted') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => process.exit(130), 20); return; }
   // Starts a session, then the first model reply takes longer than the timeout.
   if (mode === 'init-then-hang') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => {}, 60000); return; }
   if (mode === 'init-then-fail') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); console.error('not logged in'); process.exit(1); }
@@ -221,6 +223,7 @@ describe('runClaude', () => {
       { env: withMode('stream-then-crash') }, // crashed
       { env: withMode('init-then-hang'), timeoutMs: 300 }, // killed during its first model reply
       { env: withMode('init-then-killed') }, // died from a signal mid-reply
+      { env: withMode('init-then-interrupted') }, // handled Ctrl-C mid-reply, exit 130
     ];
     for (const r of spent) {
       const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);

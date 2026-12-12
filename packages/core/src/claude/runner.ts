@@ -568,14 +568,15 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       // unknowable, so the rule is to overcount when in doubt. An overcount only holds work until
       // the budget resets; an undercount spends money the budget never sees (AGENTS.md 6.3).
       // - Counted at what the attempt was allowed to spend: Claude called the model, or its
-      //   session started and it was killed (our timeout, or a signal such as an OOM kill),
+      //   session started and it was killed (our timeout, a signal such as an OOM kill, or an
+      //   exit code of 128 or more, as when the CLI handles Ctrl-C or SIGTERM itself),
       //   possibly mid-reply, since the CLI writes an assistant line only once a reply is
       //   complete. This overcounts a session that hung without calling the model (e.g. retrying
       //   while the network is down), and a synthetic error message counts as a model call.
       // - Not counted: a run that exited by itself before any model call (no login, a rejected
       //   flag, a bad setting). It spent nothing, and counting it would let a broken CLI use up
       //   the budget.
-      const killed = raw.timedOut || raw.code === null;
+      const killed = raw.timedOut || raw.code === null || raw.code >= SIGNAL_EXIT;
       const mayHaveSpent = raw.calledModel || (raw.startedSession && killed);
       const unknown = mayHaveSpent ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
       if (err instanceof ClaudeRunError)
@@ -639,6 +640,9 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       '\nReturn the corrected structured output only.';
   }
 }
+
+/** Exit codes from 128 up mean "ended by a signal" (128 + its number) when a process handles it. */
+const SIGNAL_EXIT = 128;
 
 /**
  * What is left of the run's cap after `spentUsd`, rounded down to 1/10000 USD. The schema repair
