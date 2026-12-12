@@ -59,9 +59,7 @@ Only re-examine what the changes affect; keep everything else from the previous 
 ${args.previousProfileMd}
 </previous_profile>
 
-<diff_stat>
-${args.diffStat.trim().slice(0, 8000)}
-</diff_stat>
+${fence('diff_stat', args.diffStat.trim().slice(0, 8000))}
 
 ${fence('changed_files', `${files}${more}`)}`;
 }
