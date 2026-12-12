@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.11.1](https://github.com/kanavgoyal898/openCODE/compare/v3.11.0...v3.11.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cli:** show a lone carriage return as a line break before approval ([#121](https://github.com/kanavgoyal898/openCODE/issues/121)) ([8280d85](https://github.com/kanavgoyal898/openCODE/commit/8280d850830318acff253657a6d02c382e72d661))
+* **cli:** show escapes and carriage returns in untrusted text visibly ([#127](https://github.com/kanavgoyal898/openCODE/issues/127)) ([9026e3e](https://github.com/kanavgoyal898/openCODE/commit/9026e3eb30f097152304d0c28eeea8bbec53656e))
+* **core:** fetch the updates a poll skipped at the page cap ([#126](https://github.com/kanavgoyal898/openCODE/issues/126)) ([ef041bb](https://github.com/kanavgoyal898/openCODE/commit/ef041bbda3dea967b7dca8e68aec4e7aaf5cea23))
+* **core:** keep lone carriage returns out of posted drafts ([#130](https://github.com/kanavgoyal898/openCODE/issues/130)) ([7e40522](https://github.com/kanavgoyal898/openCODE/commit/7e405221660c604bb3672f8885c9b7507240f62f))
+* **core:** record every claude spend and cap the schema repair ([#124](https://github.com/kanavgoyal898/openCODE/issues/124)) ([77d59df](https://github.com/kanavgoyal898/openCODE/commit/77d59df148a4c78b736b59614edfcf60307d2225))
+* **core:** reserve profile budget only when a build is needed ([#128](https://github.com/kanavgoyal898/openCODE/issues/128)) ([95c2700](https://github.com/kanavgoyal898/openCODE/commit/95c2700e9da2f4b52fb637e8acba9a73b9de54e8))
+* **daemon:** hold a repo's queued background work when it is paused ([#129](https://github.com/kanavgoyal898/openCODE/issues/129)) ([b3bd20c](https://github.com/kanavgoyal898/openCODE/commit/b3bd20c7937293b7cfa62736a41a227e2952db51))
+* **daemon:** skip a repo being removed when the scheduler polls ([#122](https://github.com/kanavgoyal898/openCODE/issues/122)) ([5c0bfb1](https://github.com/kanavgoyal898/openCODE/commit/5c0bfb17f2926331be5997fa18d998fab74efff1))
+* **daemon:** spend nothing on paused or removing repos ([#125](https://github.com/kanavgoyal898/openCODE/issues/125)) ([85997c8](https://github.com/kanavgoyal898/openCODE/commit/85997c89f2ac1d049767485c271aadcc6306a99b))
+
 ## [3.11.0](https://github.com/kanavgoyal898/openCODE/compare/v3.10.1...v3.11.0) (2026-12-11)
 
 
