@@ -8,18 +8,23 @@ const fileDiff = (path: string, body: string) =>
 describe('buildSelfReviewPrompt', () => {
   it('never asks for git (analysis runs have no Bash, ADR 0016) and lists every changed file', () => {
     const diff = fileDiff('src/a.ts', '+a') + fileDiff('src/b.ts', '+'.padEnd(70_000, 'x'));
-    const p = buildSelfReviewPrompt({ ...base, diff });
+    // The exact paths come from git, not from the diff's headers (quoted or odd names survive).
+    const files = ['src/a.ts', 'src/b.ts', 'docs/café b.md'];
+    const p = buildSelfReviewPrompt({ ...base, diff, files });
     expect(p).not.toMatch(/\bgit (diff|log|show|blame)\b/);
     // Cut, but the files left out of the diff can still be read in the worktree.
     expect(p).toContain('cut');
     expect(p).toMatch(/Read/);
-    expect(p).toContain('src/a.ts');
-    expect(p).toContain('src/b.ts');
+    for (const f of files) expect(p).toContain(f);
     expect(p.length).toBeLessThan(diff.length);
   });
 
   it('includes a short diff whole', () => {
-    const p = buildSelfReviewPrompt({ ...base, diff: fileDiff('README.md', '+Fixed.') });
+    const p = buildSelfReviewPrompt({
+      ...base,
+      diff: fileDiff('README.md', '+Fixed.'),
+      files: ['README.md'],
+    });
     expect(p).toContain('+Fixed.');
     expect(p).not.toContain('cut');
   });

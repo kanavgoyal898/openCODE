@@ -198,11 +198,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   if (item.kind === 'pr') {
     headSha = await mirror.fetchPullHead(item.number);
     const baseSha = await mirror.mergeBase(rev, headSha);
-    pr = {
-      baseSha,
-      diffStat: await mirror.diffStat(baseSha, headSha),
-      diff: await mirror.diff(baseSha, headSha),
-    };
+    pr = { baseSha, diffStat: await mirror.diffStat(baseSha, headSha) };
     rev = headSha;
     // One worktree for all PRs: a repo's jobs never overlap and every run resets it to its own
     // head, while a worktree per PR would keep a full checkout for each PR ever analysed.
@@ -429,6 +425,20 @@ export interface PlanResult extends AnalysisResult<PlanOutput> {
   suggestions?: Note[];
 }
 
+/**
+ * A PR plan's context with the change itself (ADR 0016: analysis runs have no Bash to run git).
+ * Built only when a plan will call Claude, never for triage or a cached plan. `rev` is the head.
+ */
+async function withPrChange(p: Prepared): Promise<ItemContext> {
+  if (!p.ctx.pr) return p.ctx;
+  const { baseSha } = p.ctx.pr;
+  const [diff, files] = await Promise.all([
+    p.mirror.diffForPrompt(baseSha, p.rev),
+    p.mirror.changedFiles(baseSha, p.rev),
+  ]);
+  return { ...p.ctx, pr: { ...p.ctx.pr, change: { diff, files } } };
+}
+
 const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId: p.item.id, analysisId });
 
 /** Full plan of action (Sonnet by default; `tier: 'deep'` for Opus). Cached by input hash. */
@@ -458,7 +468,10 @@ export async function planItem(
   const res = await runStage(deps, p, {
     stage: 'plan',
     model,
-    prompt: buildPlanPrompt({ ...p.ctx, reproductionMd: p.reproduction?.md ?? null }),
+    prompt: buildPlanPrompt({
+      ...(await withPrChange(p)),
+      reproductionMd: p.reproduction?.md ?? null,
+    }),
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),

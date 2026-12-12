@@ -85,24 +85,29 @@ describe('prompts', () => {
 
   it('plan prompt differs for issues and PRs', () => {
     expect(buildPlanPrompt(ctx)).toContain('set reviewDraft to null');
-    const pr = buildPlanPrompt({
+    const prCtx = (change: { diff: string | null; files: string[] }) => ({
       ...ctx,
-      item: { ...ctx.item, kind: 'pr' },
-      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed', diff: '+fixed line' },
+      item: { ...ctx.item, kind: 'pr' as const },
+      pr: { baseSha: 'a'.repeat(40), diffStat: ' 2 files changed', change },
     });
+    const pr = buildPlanPrompt(
+      prCtx({ diff: '+fixed line', files: ['src/deeply/nested/a.ts', 'docs/caf\u00e9.md'] }),
+    );
     expect(pr).toContain('<pr_diff_stat base="');
-    // The diff is in the prompt: analysis runs have no Bash to run git (ADR 0016).
+    // The diff and the exact changed paths are in the prompt: analysis runs have no Bash (ADR 0016).
     expect(pr).toMatch(/<pr_diff>\s*\+fixed line/);
+    expect(pr).toMatch(/<pr_files>\s*src\/deeply\/nested\/a\.ts\ndocs\/caf\u00e9\.md/);
     expect(pr).not.toMatch(/\bgit (diff|log|show|blame)\b/);
-    expect(pr).toMatch(/<pr_diff>.*third parties|third parties[\s\S]*<pr_diff>/);
-    // A long diff is cut, and says where to read the rest.
-    const long = buildPlanPrompt({
-      ...ctx,
-      item: { ...ctx.item, kind: 'pr' },
-      pr: { baseSha: 'a'.repeat(40), diffStat: ' 1 file changed', diff: 'x'.repeat(70_000) },
-    });
+    expect(pr).toMatch(/third parties[\s\S]*<pr_files>[\s\S]*<pr_diff>|<pr_files>, <pr_diff>/);
+    // A long diff is cut and points to the file list; a diff too large to build says so.
+    const long = buildPlanPrompt(prCtx({ diff: 'x'.repeat(70_000), files: ['a.ts'] }));
     expect(long).toContain('cut');
     expect(long.length).toBeLessThan(70_000);
+    expect(buildPlanPrompt(prCtx({ diff: null, files: ['a.ts'] }))).toMatch(
+      /too large[\s\S]*<pr_files>|<pr_files>[\s\S]*too large/,
+    );
+    // Triage stays cheap: no diff there.
+    expect(buildTriagePrompt(prCtx({ diff: '+fixed line', files: ['a.ts'] }))).not.toContain('+fixed line');
   });
 
   it('refuses a PR plan without diff context instead of giving issue instructions', () => {

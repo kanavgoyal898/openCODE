@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { devNull, homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { run } from '../util/exec.js';
+import { CommandError, run } from '../util/exec.js';
 
 /** Separates the copy of the user's global ignore file from setup's lines in an excludes file. */
 const SETUP_MARK = '# openCODE: paths a setup step created';
@@ -66,6 +66,15 @@ const IMPLEMENT_REFSPEC = '^refs/heads/opencode/*';
 
 /** Use `gh` for HTTPS credentials so private repos work without storing tokens. */
 const CRED_ARGS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+
+/**
+ * A plain unified diff whatever the user's git config says (`color.ui`, `diff.external`, textconv
+ * drivers, `diff.noprefix`): its text goes into prompts and onto the terminal.
+ */
+const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** A PR diff larger than this is not built for its prompt (which keeps only the first 60k chars). */
+const PROMPT_DIFF_MAX_BYTES = 4 * 1024 * 1024;
 /**
  * In a worktree, git never runs a command the repository chose: no hooks, no fsmonitor, and it
  * never looks inside a submodule (a nested repository a run created has its own config).
@@ -115,7 +124,7 @@ export class RepoMirror {
    * approved run's code ran, so git there never runs a hook or an fsmonitor command, and its `.git`
    * must still point into this mirror (`assertWorktree`).
    */
-  git(args: readonly string[], cwd?: string, input?: string): Promise<string> {
+  git(args: readonly string[], cwd?: string, input?: string, maxBuffer?: number): Promise<string> {
     // Every `cwd` is one of this mirror's worktrees: check it, however its path is spelled.
     if (cwd) {
       try {
@@ -136,6 +145,7 @@ export class RepoMirror {
     return run(this.gitBin, [...CRED_ARGS, ...base, ...args], {
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       input,
+      ...(maxBuffer === undefined ? {} : { maxBuffer }),
     });
   }
 
@@ -392,19 +402,28 @@ export class RepoMirror {
     return (await this.git(['merge-base', a, b])).trim();
   }
 
-  /** Changed paths between two commits (for incremental profile refresh). */
+  /** Changed paths between two commits, exactly (`-z`: no quoting of odd names). */
   async changedFiles(from: string, to: string): Promise<string[]> {
-    const out = await this.git(['diff', '--name-only', `${from}..${to}`]);
-    return out.split('\n').filter(Boolean);
+    const out = await this.git(['diff', '--name-only', '-z', `${from}..${to}`]);
+    return out.split('\0').filter(Boolean);
   }
 
   async diffStat(from: string, to: string): Promise<string> {
     return this.git(['diff', '--stat', `${from}..${to}`]);
   }
 
-  /** The full diff between two commits (a PR's change, for its plan prompt). */
-  async diff(from: string, to: string): Promise<string> {
-    return this.git(['diff', `${from}..${to}`]);
+  /**
+   * The diff between two commits for a prompt (a PR's change): a plain unified diff whatever the
+   * user's git config says. `null` when it is larger than `maxBytes` (a vendored bundle, say):
+   * the prompt then lists the changed files instead of failing the plan.
+   */
+  async diffForPrompt(from: string, to: string, maxBytes = PROMPT_DIFF_MAX_BYTES): Promise<string | null> {
+    try {
+      return await this.git(['diff', ...PLAIN_DIFF, `${from}..${to}`], undefined, undefined, maxBytes);
+    } catch (err) {
+      if (err instanceof CommandError && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return null;
+      throw err;
+    }
   }
 
   async commitCount(from: string, to: string): Promise<number> {
@@ -484,7 +503,13 @@ export class RepoMirror {
 
   /** Full diff of a worktree's HEAD against `base` (committed changes only). */
   async worktreeDiff(path: string, base: string, stat = false): Promise<string> {
-    return this.git(['diff', ...(stat ? ['--stat'] : []), `${base}...HEAD`], path);
+    return this.git(['diff', ...PLAIN_DIFF, ...(stat ? ['--stat'] : []), `${base}...HEAD`], path);
+  }
+
+  /** The paths a worktree's commits changed against `base`, exactly (`-z`). */
+  async worktreeChangedFiles(path: string, base: string): Promise<string[]> {
+    const out = await this.git(['diff', '--name-only', '-z', `${base}...HEAD`], path);
+    return out.split('\0').filter(Boolean);
   }
 
   /**
