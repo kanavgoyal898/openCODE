@@ -1,13 +1,20 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { opencodePaths } from '@opencode/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
 import { runCli, sandboxLine, type CliOptions } from './program.js';
 import { stripAnsi } from './format.js';
-import { outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
+import {
+  implemented,
+  issues,
+  outputs,
+  posted,
+  startFakeDaemon,
+  type FakeDaemon,
+} from './testing/fake-daemon.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
@@ -443,6 +450,50 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const out = (await cli('show octo/repo#1')).out;
     expect(out.includes('\x1b') || out.includes('\r')).toBe(false);
     expect(out).toContain('fake\\u{1b}[2K\\u{1b}[1Aline over');
+  });
+
+  it("neutralises terminal escapes in Claude's output, GitHub titles and the daemon log", async () => {
+    // Claude writes these after reading untrusted issue text.
+    const evil = 'Safe\x1b[2K\x1b[1Aline\rover';
+    const saved = structuredClone({
+      plan: outputs.plan,
+      triage: outputs.triage,
+      implement: outputs.implement,
+      profile: outputs.profile,
+    });
+    Object.assign(outputs.plan, { summary: evil });
+    Object.assign(outputs.triage, { summary: evil, reason: evil });
+    Object.assign(outputs.implement, { summary: evil, followUps: [evil] });
+    Object.assign(outputs.profile, { summary: evil });
+    implemented.readme = `# r\n\n${evil}\n`;
+    // Log lines carry error messages, and a failed Claude run's message carries Claude's text.
+    mkdirSync(dirname(control.logFile), { recursive: true });
+    writeFileSync(control.logFile, `job failed: ${evil}\n`);
+    issues.push({ number: 9, title: evil, state: 'open', updated_at: '2026-01-09T00:00:00Z' });
+    try {
+      await cli('add octo/repo');
+      await settle();
+      const runs = [
+        await cli('triage octo/repo#2'),
+        await cli('plan octo/repo#1'),
+        await cli('implement octo/repo#1 --yes'),
+        await cli('track octo/repo#9'),
+        await cli('changes octo/repo#1 --diff'),
+        await cli('profile show octo/repo'),
+        await cli('daemon logs'),
+      ];
+      for (const r of runs) {
+        expect(r.code, r.err).toBe(0);
+        expect(r.out.includes('\x1b[2K') || r.out.includes('\r')).toBe(false);
+        expect(r.out).toContain('Safe\\u{1b}[2K\\u{1b}[1Aline');
+      }
+      // In a diff a carriage return stays visible: as a line break, the text after it would look
+      // like an unchanged context line.
+      expect(runs[4]!.out).toContain('+Safe\\u{1b}[2K\\u{1b}[1Aline\\u{d}over');
+    } finally {
+      Object.assign(outputs, saved);
+      issues.pop();
+    }
   });
 
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {

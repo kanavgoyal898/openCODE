@@ -5,7 +5,6 @@ import {
   draftText,
   RpcError,
   RpcErrorCode,
-  showDeceptiveChars,
 } from '@opencode/core/rpc';
 import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +15,7 @@ import {
   limitsCompact,
   revertMessage,
   sandboxNote,
+  showDiff,
   spendOf,
   usd,
   type WireClaudeLimits,
@@ -39,6 +39,7 @@ import {
   type WireDraft,
 } from './data.js';
 import {
+  clean,
   detailLines,
   line1,
   postableDraft,
@@ -1521,7 +1522,7 @@ export function Dashboard(props: DashboardProps) {
           mode: {
             type: 'view',
             title: `Changes on ${line1(d.impl!.branch)}`,
-            lines: (diff.trimEnd() ? showDeceptiveChars(diff.trimEnd()) : '(no changes)').split('\n'),
+            lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
           },
         });
       });
@@ -2116,7 +2117,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
       return {
         title: `Post this ${c.what} publicly to ${c.ref} on GitHub?`,
         // The full text, with control characters made visible: approve exactly what is posted.
-        lines: showDeceptiveChars(c.body).split('\n'),
+        lines: clean(c.body).split('\n'),
         keys: 'y  post it      n  cancel',
       };
     case 'fileIssue':
@@ -2126,9 +2127,9 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         lines: [
           `Proposed issue ${c.index} of ${c.count}, found while working on ${c.ref}. Draft #${c.draftId}.`,
           '',
-          `Title: ${showDeceptiveChars(c.title)}`,
+          `Title: ${line1(c.title)}`,
           '',
-          ...showDeceptiveChars(c.body).split('\n'),
+          ...clean(c.body).split('\n'),
           '',
           ...(c.duplicates.length
             ? [
@@ -2208,7 +2209,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
     case 'openPr':
       return {
         title: `Push ${c.branch} (to your fork, created if needed) and open this pull request on ${c.ref.split('#')[0]}?`,
-        lines: showDeceptiveChars(c.body).split('\n'),
+        lines: clean(c.body).split('\n'),
         keys: 'y  open the pull request      D  open it as a draft PR      n  cancel',
       };
     case 'removeRepo':
@@ -2225,7 +2226,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         lines: [
           `It is deleted, and the version it refined (${c.current}) is the current plan again. Its cost stays in the spend history. This refinement:`,
           '',
-          ...showDeceptiveChars(c.removedMd).split('\n'),
+          ...clean(c.removedMd).split('\n'),
         ],
         keys: 'y  undo it      n  cancel',
       };
@@ -2239,18 +2240,14 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
             ? ["(Claude's plan as it was first written, from the output openCODE stored.)"]
             : c.md === null || !c.md.trim()
               ? ['(no text)']
-              : showDeceptiveChars(c.md).split('\n')),
+              : clean(c.md).split('\n')),
         ],
         keys: 'y  revert      n  cancel',
       };
     case 'deleteNote':
       return {
         title: `Delete note #${c.noteId} on ${c.where}?`,
-        lines: [
-          ...showDeceptiveChars(c.body).split('\n'),
-          '',
-          'It is no longer added to prompts. This cannot be undone.',
-        ],
+        lines: [...clean(c.body).split('\n'), '', 'It is no longer added to prompts. This cannot be undone.'],
         keys: 'y  delete      n  cancel',
       };
     case 'rebuildProfile':
