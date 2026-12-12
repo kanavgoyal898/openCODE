@@ -118,6 +118,8 @@ const request: RequestFn = async (route, params) => {
     return { status: 200, headers: {}, data: [] };
   throw new Error(`unexpected ${route} ${JSON.stringify(params)}`);
 };
+/** What the fake Claude writes to README.md when it implements (restored by `startFakeDaemon`). */
+export const implemented = { readme: '# r\n\nFixed.\n' };
 /** What the fake Claude returns per schema; tests may change it (restored by `startFakeDaemon`). */
 export const outputs = {
   selfReview: {
@@ -218,11 +220,12 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
   execFileSync('git', ['init', '-q', '--bare', remote]);
   const paths = opencodePaths(join(base, 'home'));
   const h = openDb(':memory:');
+  implemented.readme = '# r\n\nFixed.\n';
   outputs.plan.commentDraft = 'I can take this.';
   outputs.plan.suggestedNotes = [];
   outputs.plan.proposedIssues = [];
   const runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
-    if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), '# r\n\nFixed.\n');
+    if (o.schema === ImplementOutputSchema) writeFileSync(join(o.cwd, 'README.md'), implemented.readme);
     if (o.schema === ReproduceOutputSchema)
       writeFileSync(join(o.cwd, 'repro.sh'), 'echo "config is null"; exit 1\n');
     return {

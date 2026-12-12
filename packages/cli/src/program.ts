@@ -828,7 +828,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     .description('show the end of the daemon log')
     .option('-n, --lines <n>', 'number of lines', int, 40)
     .action((o: { lines: number }) => {
-      out(control.tail(control.logFile, o.lines) || s.dim(`(no log yet at ${control.logFile})`));
+      // Log lines carry error messages, which can quote GitHub or Claude text.
+      out(clean(control.tail(control.logFile, o.lines)) || s.dim(`(no log yet at ${control.logFile})`));
     });
 
   // repos
@@ -1524,7 +1525,9 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         }
         if (o.force && !o.review) throw new UsageError('--force only goes with --review.');
         if (o.diff)
-          return out((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd());
+          return out(
+            clean((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd()),
+          );
         if (o.review) {
           running('Reviewing the change');
           const r = await rpc<{ analysis: WAnalysis; cached: boolean; costUsd: number }>('implement.review', {
@@ -1861,7 +1864,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     const p = await rpc<Wire<RepoProfile> | null>('profile.get', { repoId: repo.id });
     if (!p)
       return out(s.dim('No profile yet; it is built on the first plan (or `opencode profile rebuild`).'));
-    out(p.profileMd);
+    out(clean(p.profileMd));
     out(
       s.dim(
         `\nrev ${p.revision} at ${p.commitSha.slice(0, 12)}${p.userEdited ? ' · edited by you' : ''} · ${usd(p.costUsd)}`,
