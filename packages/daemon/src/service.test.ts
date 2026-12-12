@@ -16,6 +16,7 @@ import {
   openDb,
   PlanOutputSchema,
   recordEvent,
+  setRepoPollState,
   ProfileOutputSchema,
   ReproduceOutputSchema,
   TriageOutputSchema,
@@ -535,6 +536,10 @@ describe('repos.add + polling', () => {
     const removed = call('repos.remove', { id: repo.id, purge: true }) as Promise<unknown>;
     await expect(queued).rejects.toThrow(/removed/);
     expect(() => call('analyze.triage', { itemId: a!.id })).toThrow(/being removed/);
+    // A scheduler tick that finds the repo due meanwhile skips it instead of throwing (the
+    // first tick runs inside start(); later ones run in setInterval, where a throw is uncaught).
+    setRepoPollState(h.db, repo.id, { lastPolledAt: new Date(0) });
+    expect(() => svc.start()).not.toThrow();
     let done = false;
     void removed.then(() => (done = true));
     await new Promise((r) => setTimeout(r, 30));
