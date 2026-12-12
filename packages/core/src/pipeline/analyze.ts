@@ -296,25 +296,34 @@ async function runStage<T>(
     const output = (
       args.extraOutput ? { ...(result.data as object), ...args.extraOutput } : result.data
     ) as T;
-    const analysis = saveAnalysis(deps.db, {
-      itemId: p.item.id,
-      stage: args.stage,
-      inputHash: args.inputHash,
-      model: args.model,
-      output,
-      outputMd: args.render?.(output) ?? null,
-      claudeSessionId: result.sessionId,
-      costUsd: result.costUsd,
-      inputTokens: result.usage.inputTokens,
-      outputTokens: result.usage.outputTokens,
-    });
-    recordEvent(deps.db, {
-      type: 'claude.run',
-      repoId: p.repo.id,
-      itemId: p.item.id,
-      costUsd: result.costUsd,
-      detail: { stage: args.stage, model: args.model, analysisId: analysis.id, turns: result.numTurns },
-    });
+    const spent = (detail: Record<string, unknown>) =>
+      recordEvent(deps.db, {
+        type: 'claude.run',
+        repoId: p.repo.id,
+        itemId: p.item.id,
+        costUsd: result.costUsd,
+        detail: { stage: args.stage, model: args.model, turns: result.numTurns, ...detail },
+      });
+    let analysis: ReturnType<typeof saveAnalysis>;
+    try {
+      analysis = saveAnalysis(deps.db, {
+        itemId: p.item.id,
+        stage: args.stage,
+        inputHash: args.inputHash,
+        model: args.model,
+        output,
+        outputMd: args.render?.(output) ?? null,
+        claudeSessionId: result.sessionId,
+        costUsd: result.costUsd,
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      });
+    } catch (err) {
+      // Claude was paid even if its result can't be kept (e.g. the item was deleted meanwhile).
+      spent({ saved: false });
+      throw err;
+    }
+    spent({ analysisId: analysis.id });
     return { analysis, output, cached: false, costUsd: result.costUsd };
   } finally {
     // Released only after the cost is in `events`, so the ledger never double-frees budget.

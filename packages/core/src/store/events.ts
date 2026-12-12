@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, like, sql, sum } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { events } from '../db/schema.js';
+import { events, items } from '../db/schema.js';
 
 export type EventType =
   | 'claude.run'
@@ -28,14 +28,20 @@ export interface NewEvent {
   costUsd?: number;
 }
 
-/** Append to the audit/spend log. Never throws away cost: failed runs are recorded too. */
+/**
+ * Append to the audit/spend log. Never throws away cost: failed runs are recorded too, and so are
+ * runs whose item was deleted while Claude worked (the event is kept without it, as the foreign
+ * key's ON DELETE SET NULL keeps events of items deleted later).
+ */
 export function recordEvent(db: Db, e: NewEvent) {
+  const itemGone =
+    e.itemId != null && !db.select({ id: items.id }).from(items).where(eq(items.id, e.itemId)).get();
   return db
     .insert(events)
     .values({
       type: e.type,
       repoId: e.repoId ?? null,
-      itemId: e.itemId ?? null,
+      itemId: itemGone ? null : (e.itemId ?? null),
       detail: e.detail ?? {},
       costUsd: e.costUsd ?? 0,
     })
