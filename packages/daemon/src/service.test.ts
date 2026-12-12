@@ -487,6 +487,30 @@ describe('repos.add + polling', () => {
     expect(svc.resumeHeld()).toBe(0); // resumed once, not on every tick
   });
 
+  it("never runs a paused repo's queued work in the background, and runs it once resumed", async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: true } } });
+    runner.mockClear();
+
+    // A manual poll of the paused repo, and a daemon restart, both find the queued item.
+    etag++;
+    ghIssues.push(issue(7, new Date().toISOString(), { title: 'New crash' }));
+    expect(await call('repos.poll', { id: repo.id })).toMatchObject({ queued: 1 });
+    await settle();
+    svc.start();
+    await settle();
+    expect(runner).not.toHaveBeenCalled();
+    const held = listItems(h.db).find((i) => i.number === 7)!;
+    expect(held).toMatchObject({ status: 'new', queuedAt: expect.any(Date) });
+
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: null } } });
+    expect(svc.resumeHeld()).toBe(1);
+    await settle();
+    expect(getItem(h.db, held.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
+  });
+
   it('resumes held work at the next local day', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
@@ -536,6 +560,7 @@ describe('repos.add + polling', () => {
     const removed = call('repos.remove', { id: repo.id, purge: true }) as Promise<unknown>;
     await expect(queued).rejects.toThrow(/removed/);
     expect(() => call('analyze.triage', { itemId: a!.id })).toThrow(/being removed/);
+    expect(() => call('profile.rebuild', { repoId: repo.id })).toThrow(/being removed/);
     // A scheduler tick that finds the repo due meanwhile skips it instead of throwing (the
     // first tick runs inside start(); later ones run in setInterval, where a throw is uncaught).
     setRepoPollState(h.db, repo.id, { lastPolledAt: new Date(0) });

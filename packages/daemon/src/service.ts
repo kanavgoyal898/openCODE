@@ -493,6 +493,13 @@ export class DaemonService {
       return { action: 'filtered', reason: 'automatic analysis is off' };
     };
     if (auto === 'off') return Promise.resolve(off());
+    // A paused repo spends nothing in the background (e.g. work queued before a restart, or by a
+    // manual poll): keep the marker, and resumeHeld runs it once the repo is resumed. Checked
+    // before queueing, so a user's request for the same item never joins a job that won't run.
+    if (priority === 'background' && getRepo(this.o.db, getItem(this.o.db, itemId).repoId).settings.paused) {
+      this.budgetHeld = true;
+      return Promise.resolve({ action: 'filtered', reason: 'the repo is paused' });
+    }
     // `through` is part of the key: a user's request never gets a background triage-only result.
     return this.analysisJob(`process-${auto}`, itemId, priority, async () => {
       // Read again when the job starts: turning auto off stops work still waiting in the queue.
@@ -1090,6 +1097,7 @@ export class DaemonService {
         z.object({ repoId: Id, force: z.boolean().default(false) }).strict(),
         ({ repoId, force }) => {
           const repo = getRepo(db, repoId);
+          this.assertNotRemoving(repoId);
           return this.queue.enqueue({
             key: `profile:${repoId}`,
             group: `repo:${repoId}`,
