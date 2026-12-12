@@ -3,6 +3,7 @@ import {
   failedCheckKinds,
   draftBodyHash,
   draftText,
+  normalizeDraftText,
   RpcError,
   RpcErrorCode,
 } from '@opencode/core/rpc';
@@ -1140,8 +1141,10 @@ export function Dashboard(props: DashboardProps) {
     } catch (err) {
       return toast(describeError(err), 'error');
     }
-    if (text === before) return toast('No changes.');
+    // Compared after parsing (which turns a lone \r into a line break), as the CLI does: saving a
+    // draft that still holds one is a change, even when the editor kept it.
     const next = parseIssueEdit(text);
+    if (next.title === c.title && next.body === c.body) return toast('No changes.');
     if (!next.title || !next.body)
       return toast('A proposed issue needs a title (the first line) and a body; nothing saved.', 'error');
     await act('Saving the proposed issue', async (conn) => {
@@ -1171,7 +1174,7 @@ export function Dashboard(props: DashboardProps) {
     } catch (err) {
       return toast(describeError(err), 'error');
     }
-    if (body === draft.body) return toast('No changes.');
+    if (normalizeDraftText(body) === draft.body) return toast('No changes.');
     if (!body.trim())
       return toast('The draft is empty; nothing saved. Press d to discard it instead.', 'error');
     await act('Saving the draft', async (c) => {

@@ -85,7 +85,7 @@ export async function openPullRequest(
   }
   if (hasDeceptiveChars(draft.body)) {
     throw new ConflictError(
-      'The PR description contains control or text-direction characters; edit it first',
+      'The PR description contains control or text-direction characters, or a lone carriage return; edit it first (saving an edit removes a lone carriage return)',
     );
   }
   const { title, body } = splitPrDraft(draft.body);

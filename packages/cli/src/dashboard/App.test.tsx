@@ -428,6 +428,30 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('e saves a proposed issue that still holds a lone carriage return, even unchanged', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+    ];
+    await addRepo();
+    const ui = mount({ edit: async (t: string) => t }); // saved unchanged (vim keeps the ^M)
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    await ui.press('p');
+    await ui.waitFor('Proposed issue #');
+    // Stored before drafts were normalized: posting refuses it until an edit is saved.
+    const { drafts } = schema;
+    daemon.h.db.update(drafts).set({ body: 'token abc\rThanks!' }).where(eq(drafts.type, 'issue')).run();
+    await ui.press('I');
+    await ui.waitFor('File this as a new issue in octo/repo on GitHub?');
+    await ui.press('e');
+    await ui.waitFor(/Saved proposed issue #\d+/);
+    expect(daemon.h.db.select().from(drafts).where(eq(drafts.type, 'issue')).get()!.body).toBe(
+      'token abc\nThanks!',
+    );
+    ui.app.unmount();
+  });
+
   it('files a proposed issue with I only after showing it and getting y; e edits it, x discards it', async () => {
     outputs.plan.proposedIssues = [
       { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },

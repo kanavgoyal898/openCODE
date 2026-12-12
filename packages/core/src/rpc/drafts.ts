@@ -31,9 +31,25 @@ function isDeceptive(code: number): boolean {
   );
 }
 
+/**
+ * Whether the text holds anything `isDeceptive` names, or a lone carriage return (one not part of
+ * `\r\n`): a terminal writes what follows it over the start of the line. Displays show a lone
+ * `\r` as a line break, as GitHub renders it, but posting refuses it so nothing depends on that.
+ * (`showDeceptiveChars` leaves `\r` alone: command output uses it for progress lines.)
+ */
 export function hasDeceptiveChars(text: string): boolean {
+  if (/\r(?!\n)/.test(text)) return true;
   for (const ch of text) if (isDeceptive(ch.codePointAt(0)!)) return true;
   return false;
+}
+
+/**
+ * Draft text as it is stored: a lone carriage return becomes a line break (`\r\n` is kept). Clients
+ * compare an edit with the stored text through this too, so saving a draft that still holds a lone
+ * `\r` (stored before drafts were normalized) is a change even when the editor kept it.
+ */
+export function normalizeDraftText(text: string): string {
+  return text.replace(/\r(?!\n)/g, '\n');
 }
 
 /** The text with deceptive characters shown as visible `\u{…}` escapes (for display only). */
