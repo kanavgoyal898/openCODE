@@ -590,6 +590,17 @@ describe('repos.add + polling', () => {
     await settle();
   });
 
+  it('polls no more often than the interval while a catch-up keeps lastPolledAt in the past', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    await svc.pollOnce(repo.id);
+    // What a truncated (or retried) poll stores: where the catch-up got to, not the time it ran.
+    setRepoPollState(h.db, repo.id, { lastPolledAt: new Date(0) });
+    const now = Date.now();
+    expect(svc.pollDue(getRepoRow(repo.id), now)).toBe(false);
+    expect(svc.pollDue(getRepoRow(repo.id), now + 301_000)).toBe(true); // the 300 s interval
+  });
+
   it('backs off after poll failures instead of retrying every tick', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
