@@ -295,18 +295,22 @@ export async function implementItem(
     dailyUsd: deps.config.budget.dailyUsd,
     perRunUsd: deps.config.budget.implementRunUsd,
   });
-  const before = getItem(db, itemId).status; // re-read: the user may have acted meanwhile
-  advanceItemStatus(
-    db,
-    item.id,
-    ['backlog', 'new', 'triaged', 'analyzed', 'approved', 'implementing'],
-    'implementing',
-  );
-  const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
+  // Everything after the reservation is inside the try, so a failure anywhere (even making the
+  // temp folder) releases it and restores the status.
+  let before: ReturnType<typeof getItem>['status'] | undefined;
+  let ghConfig: string | undefined;
   let touched = false;
   let ok = false;
   let sandbox: RunSandbox | undefined;
   try {
+    before = getItem(db, itemId).status; // re-read: the user may have acted meanwhile
+    advanceItemStatus(
+      db,
+      item.id,
+      ['backlog', 'new', 'triaged', 'analyzed', 'approved', 'implementing'],
+      'implementing',
+    );
+    ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
     touched = true; // from here on, any earlier implementation is gone
     const worktree = await mirror.branchWorktree(label, baseSha, branch);
     sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
@@ -452,6 +456,8 @@ export async function implementItem(
       const round = fixRounds.length + 1;
       if (!commitSha) return false; // nothing to fix
       const previous: string = commitSha;
+      // Before reserving: nothing may throw between the reservation and the try that releases it.
+      const beforeRound = await scan();
       let roundBudget;
       try {
         roundBudget = reserveBudget(db, deps.ledger, {
@@ -473,7 +479,6 @@ export async function implementItem(
         reinstall = true;
       };
       let fix: ClaudeRunResult<ImplementOutput>;
-      const beforeRound = await scan();
       try {
         fix = await (deps.runner ?? runClaude)({
           prompt: prompt(round),
@@ -695,9 +700,9 @@ export async function implementItem(
     return { analysis, output: record, diffStat, costUsd: costUsd + reviewCost, prDraft, suggestions };
   } finally {
     reservation.release();
-    rmSync(ghConfig, { recursive: true, force: true });
+    if (ghConfig) rmSync(ghConfig, { recursive: true, force: true });
     sandbox?.cleanup();
-    if (!ok) {
+    if (!ok && before !== undefined) {
       // A failed run leaves no half-done worktree behind (an earlier implementation it replaced
       // is gone too), and the item is never left "implementing" without an implementation.
       if (touched) await removeImplementation(deps, mirror, item).catch(() => {});

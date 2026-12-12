@@ -187,6 +187,23 @@ describe('reproduceItem setup step', () => {
   });
 });
 
+describe('reproduceItem budget', () => {
+  it('releases the budget when setting up the run fails', async () => {
+    plan();
+    // The private temp folder can't be made (a full disk, an unwritable TMPDIR).
+    const tmp = process.env.TMPDIR;
+    process.env.TMPDIR = join(tmpdir(), 'opencode-no-such-dir', 'x');
+    try {
+      await expect(reproduceItem(deps, item.id, {})).rejects.toThrow(/ENOENT/);
+    } finally {
+      if (tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmp;
+    }
+    expect(deps.ledger.reservedUsd).toBe(0); // was held until the daemon restarted
+    expect(runner).not.toHaveBeenCalled();
+  });
+});
+
 describe('reproduceItem in the sandbox', () => {
   it('refuses on a machine that cannot sandbox, before any spend, with the fix', async () => {
     plan();

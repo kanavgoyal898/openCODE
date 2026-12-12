@@ -143,6 +143,23 @@ describe('implementItem', () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
+  it('releases the budget and restores the status when setting up the run fails', async () => {
+    plan();
+    const before = getItem(h.db, item.id).status;
+    // The private temp folder can't be made (a full disk, an unwritable TMPDIR).
+    const tmp = process.env.TMPDIR;
+    process.env.TMPDIR = join(tmpdir(), 'opencode-no-such-dir', 'x');
+    try {
+      await expect(implementItem(deps, item.id)).rejects.toThrow(/ENOENT/);
+    } finally {
+      if (tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmp;
+    }
+    expect(deps.ledger.reservedUsd).toBe(0); // was held until the daemon restarted
+    expect(getItem(h.db, item.id).status).toBe(before); // was left "implementing"
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   it('runs on its own branch with edit tools, the approved plan only, and commits locally', async () => {
     const p = plan();
     updateAnalysisByUser(h.db, p.id, '# My plan\n\n1. Add a null check (my wording)');
