@@ -111,7 +111,13 @@ describe('buildClaudeArgs', () => {
     const allowed = args[args.indexOf('--allowedTools') + 1]!;
     expect(allowed).toContain('Bash(git log:*)');
     expect(allowed).not.toMatch(/Edit|Write/);
-    expect(args[args.indexOf('--disallowedTools') + 1]).toMatch(/Edit.*Write/);
+    const denied = args[args.indexOf('--disallowedTools') + 1]!.split(',');
+    expect(denied.join(',')).toMatch(/Edit.*Write/);
+    // `git diff/log/show --output=<file>` writes a file; deny rules win over the allow rules, and
+    // `*` matches anywhere, so the flag is refused wherever it appears in the command.
+    for (const cmd of ['diff', 'log', 'show']) expect(denied).toContain(`Bash(git ${cmd}*--output*)`);
+    // `git diff --no-index a b` reads files outside the worktree.
+    expect(denied).toContain('Bash(git diff*--no-index*)');
     expect(args.at(-2)).toBe('--disallowedTools'); // variadic flags come last
   });
 });

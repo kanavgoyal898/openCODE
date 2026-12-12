@@ -27,7 +27,23 @@ export const ANALYSIS_ALLOWED = [
   'Bash(git show:*)',
   'Bash(git blame:*)',
 ] as const;
-export const ANALYSIS_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'] as const;
+export const ANALYSIS_DISALLOWED = [
+  'Edit',
+  'Write',
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
+  // `--output=<file>` makes these write a file anywhere the daemon user can. Deny rules win over
+  // the allow rules above and `*` matches any text, so the flag is refused wherever it appears.
+  // (No spaces in the rules: the list is passed as one comma-separated argument.) Rules match
+  // the command text, not git's parsing, so this narrows the hole rather than being a sandbox.
+  'Bash(git diff*--output*)',
+  'Bash(git log*--output*)',
+  'Bash(git show*--output*)',
+  // `git diff --no-index <a> <b>` reads any two files on disk, outside the worktree that
+  // `--restricted` confines the file tools to (an ssh key, a token file).
+  'Bash(git diff*--no-index*)',
+] as const;
 
 /**
  * Tools for APPROVED implementation runs only (AGENTS.md §6.2): edits and broad Bash inside a

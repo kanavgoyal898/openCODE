@@ -205,7 +205,7 @@ Each watched repo gets `~/.opencode/repos/<owner>/<name>/mirror.git`, a **bare, 
 Every analysis run is `claude -p --output-format stream-json --verbose --model <m> --restricted --strict-mcp-config` with:
 
 - `--tools Read,Grep,Glob,Bash` and `--allowedTools Read,Grep,Glob,Bash(git log|diff|show|blame:*)`
-- `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch`
+- `--disallowedTools Edit,Write,NotebookEdit,WebFetch,WebSearch` plus `Bash(git diff|log|show*--output*)` (that flag writes a file anywhere) and `Bash(git diff*--no-index*)` (reads files outside the worktree). Deny rules win over allow rules and `*` matches anywhere in the command, but the rules match the command text, not git's parsing, so they narrow these holes rather than sandbox the run.
 
 `--restricted` confines file tools to the worktree and ignores the analysed repo's settings files. The run's working directory is the worktree, and the prompt is sent on stdin.
 
