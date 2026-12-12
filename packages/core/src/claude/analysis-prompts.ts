@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { ThreadComment } from '../github/thread.js';
+import { fence, markInvisible, MARKED_NOTE, pathForPrompt } from './fence.js';
 import { codeSpan } from './profile-prompt.js';
+
+export { fence, markInvisible, MARKED_NOTE, pathForPrompt, stripInvisible } from './fence.js';
 
 // ---------------------------------------------------------------- output schemas
 
@@ -188,45 +191,12 @@ export class AnalysisInputError extends Error {
   override name = 'AnalysisInputError';
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const escapeAttr = (s: string) =>
-  s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-/**
- * Invisible characters removed from untrusted text: every Unicode format character (`\p{Cf}`:
- * bidi controls, BOM, soft hyphen, word joiners, the U+E0000 "tag" block used for ASCII
- * smuggling, …) plus the combining grapheme joiner and the variation-selector supplement
- * (U+E0100–E01EF, another smuggling vector). ZWJ/ZWNJ are KEPT because emoji sequences and
- * scripts like Persian or Hindi need them; `fence` tolerates them inside tag lookalikes instead.
- */
-export function stripInvisible(text: string): string {
-  return text.replace(/\p{Cf}|\u034F|[\u{E0100}-\u{E01EF}]/gu, (ch) =>
-    ch === '\u200C' || ch === '\u200D' ? ch : '',
-  );
-}
-
-/**
- * Invisible and text-direction characters (the ones `stripInvisible` removes, plus the joiners it
- * keeps) shown as visible `\u{…}` escapes. For a change under review (a diff, its file names):
- * there they are a finding (Trojan Source, a zero-width character in an identifier), and `fence`
- * would otherwise delete them before the reviewer sees them.
- */
-export function markInvisible(text: string): string {
-  return text.replace(
-    /\p{Cf}|\u034F|[\u{E0100}-\u{E01EF}]/gu,
-    (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`,
-  );
-}
-
-/** How a review prompt says that hidden characters were marked. */
-export const MARKED_NOTE =
-  'Invisible or text-direction characters in the change are shown as \\u{...} escapes; flag any that do not belong.';
-
 /** A PR's change for a prompt: every changed path, then the diff (null: too large to build). */
 function renderPrChange(change: { diff: string | null; files: readonly string[] }): string[] {
   return [
-    fence('pr_files', markInvisible(clip(change.files.join('\n'), LIMITS.files))),
-    ...(change.diff === null ? [] : [fence('pr_diff', markInvisible(clip(change.diff.trim(), LIMITS.diff)))]),
+    // Marked before cut: escapes are longer than what they mark, and the cut must still hold.
+    fence('pr_files', clip(change.files.map(pathForPrompt).join('\n'), LIMITS.files)),
+    ...(change.diff === null ? [] : [fence('pr_diff', clip(markInvisible(change.diff.trim()), LIMITS.diff))]),
   ];
 }
 
@@ -237,29 +207,6 @@ function prChangeNote(diff: string | null): string {
       ? 'Its diff was too large to include: read the changed files listed in <pr_files>'
       : 'Its change against the base is in the <pr_diff> block (if it was cut, read the rest from the changed files listed in <pr_files>)';
   return `${where}; they are in the current directory. If the <pr_files> list was cut, not every changed file is listed: say so in your review. ${MARKED_NOTE}`;
-}
-
-/**
- * Wrap untrusted text in a tag, neutralising anything inside that looks like an opening or
- * closing tag of the same name (`</item>`, `< /item>`, `<\/item>`, `<ITEM>` …) so the content
- * can't "escape" its block and pose as instructions or as another block.
- */
-export function fence(
-  tag: string,
-  text: string,
-  attrs: Record<string, string | number | boolean | null | undefined> = {},
-): string {
-  // Letters of the tag may be separated by the joiners we keep (ZWJ/ZWNJ): `</it\u200Dem>` counts.
-  const name = [...tag].map(escapeRe).join('[\\u200C\\u200D]*');
-  const safe = stripInvisible(text).replace(
-    new RegExp(`<[\\s/\\\\\\u200C\\u200D]*${name}`, 'giu'),
-    (m) => `‹${m.slice(1)}`,
-  );
-  const attrText = Object.entries(attrs)
-    .filter(([, v]) => v !== undefined && v !== null && v !== false)
-    .map(([k, v]) => ` ${k}="${escapeAttr(String(v))}"`)
-    .join('');
-  return `<${tag}${attrText}>\n${safe}\n</${tag}>`;
 }
 
 /**

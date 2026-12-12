@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fence, MARKED_NOTE, markInvisible } from './analysis-prompts.js';
+import { fence, MARKED_NOTE, markInvisible, pathForPrompt } from './fence.js';
 
 /** Bump when the prompt or schema below changes, so cached reviews are not reused. */
 export const SELF_REVIEW_PROMPT_VERSION = 2;
@@ -53,10 +53,12 @@ export function buildSelfReviewPrompt(c: {
   files: readonly string[];
   checks: readonly { kind: string; command: string; exitCode: number | null }[];
 }): string {
-  const clipped = c.diff.length > DIFF_LIMIT;
+  // Marked before cut: escapes are longer than what they mark, and the cut must still hold.
+  const diff = markInvisible(c.diff);
+  const clipped = diff.length > DIFF_LIMIT;
   // No git here: review runs have no Bash (ADR 0016). The changed files are in the current
   // directory, so a cut diff is completed by reading them.
-  const list = c.files.join(', ');
+  const list = c.files.map(pathForPrompt).join(', ');
   const files = list.length > FILES_LIMIT ? `${list.slice(0, FILES_LIMIT)}, … (list cut)` : list;
   const parts = [
     `Review the change on the current branch of ${c.owner}/${c.name} against the approved plan below.`,
@@ -66,11 +68,7 @@ export function buildSelfReviewPrompt(c: {
     // Hidden characters marked, not stripped by the fence: in a change they are a finding.
     fence(
       'diff',
-      markInvisible(
-        clipped
-          ? `${c.diff.slice(0, DIFF_LIMIT)}\n… (cut; read the changed files for the rest: ${files})`
-          : c.diff,
-      ),
+      clipped ? `${diff.slice(0, DIFF_LIMIT)}\n… (cut; read the changed files for the rest: ${files})` : diff,
     ),
   ];
   if (c.checks.length) {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fence, pathForPrompt } from './fence.js';
 
 /** Structured repo profile produced by Claude; rendered to Markdown for storage and prompts. */
 export const ProfileOutputSchema = z.object({
@@ -46,7 +47,8 @@ export function buildProfileRefreshPrompt(args: {
   diffStat: string;
   changedFiles: string[];
 }): string {
-  const files = args.changedFiles.slice(0, 200).join('\n');
+  // File names are repository content: fenced, one per line (ADR 0016).
+  const files = args.changedFiles.slice(0, 200).map(pathForPrompt).join('\n');
   const more = args.changedFiles.length > 200 ? `\n… and ${args.changedFiles.length - 200} more` : '';
   return `Update the cached contributor profile of ${args.owner}/${args.name}. The code has moved from
 ${args.fromSha.slice(0, 12)} to ${args.toSha.slice(0, 12)} (now checked out in the current directory).
@@ -61,9 +63,7 @@ ${args.previousProfileMd}
 ${args.diffStat.trim().slice(0, 8000)}
 </diff_stat>
 
-<changed_files>
-${files}${more}
-</changed_files>`;
+${fence('changed_files', `${files}${more}`)}`;
 }
 
 /**

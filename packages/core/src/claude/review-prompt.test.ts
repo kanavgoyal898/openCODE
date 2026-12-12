@@ -25,6 +25,9 @@ describe('buildSelfReviewPrompt', () => {
     const files = Array.from({ length: 30_000 }, (_, i) => `vendor/pkg/file-${i}.js`);
     const big = buildSelfReviewPrompt({ ...base, diff: 'x'.repeat(70_000), files });
     expect(big.length).toBeLessThan(90_000);
+    // Marking happens before cutting.
+    const flood = buildSelfReviewPrompt({ ...base, diff: '+' + '\u200B'.repeat(70_000), files: ['a.ts'] });
+    expect(flood.length).toBeLessThan(90_000);
   });
 
   it('includes a short diff whole', () => {

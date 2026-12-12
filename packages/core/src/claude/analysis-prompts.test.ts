@@ -111,6 +111,10 @@ describe('prompts', () => {
     expect(hidden).toContain('+if (ok\\u{202e}) {}');
     expect(hidden).toContain('+x\\u{200b}y');
     expect(hidden).toContain('a\\u{2066}.ts');
+    // Marking happens before cutting: hidden characters can't grow the block past its limit.
+    const flood = buildPlanPrompt(prCtx({ diff: '+' + '\u200B'.repeat(60_000), files: ['a\nb.ts'] }));
+    expect(flood.length).toBeLessThan(80_000);
+    expect(flood).toContain('a\\u{a}b.ts'); // a newline in a name can't fake another path
     // A cut file list says it is incomplete.
     const many = Array.from({ length: 2_000 }, (_, i) => `src/file-${i}.ts`);
     expect(buildPlanPrompt(prCtx({ diff: null, files: many }))).toMatch(/list (is|was) cut|not every/i);
