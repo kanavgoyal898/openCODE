@@ -34,3 +34,12 @@ describe('describeError', () => {
     expect(describeError(new Error('boom'), true)).toMatch(/at /);
   });
 });
+
+describe('describeError on untrusted text', () => {
+  it('shows escapes and carriage returns in messages visibly', () => {
+    // Daemon messages can quote Claude or GitHub text, e.g. a failed run's output.
+    const msg = describeError(new RpcError(RpcErrorCode.Conflict, 'Claude said: ok\x1b[2K\x1b[1A\rhidden'));
+    expect(msg).toBe('Claude said: ok\\u{1b}[2K\\u{1b}[1A\nhidden');
+    expect(describeError(new DaemonControlError('The daemon exited: \x1b]0;x\x07'))).not.toContain('\x1b');
+  });
+});

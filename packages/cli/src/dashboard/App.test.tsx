@@ -17,7 +17,8 @@ import {
 import { ProfileOutputSchema, schema } from '@opencode/core';
 
 const { items } = schema;
-import { Dashboard, window } from './App.js';
+import { confirmContent, Dashboard, window } from './App.js';
+import type { Confirm } from './state.js';
 import type { Conn } from './data.js';
 import type { MouseEvent, MouseListener } from './mouse.js';
 
@@ -1163,5 +1164,33 @@ describe('list window', () => {
     expect(window(list, 5, 4).map((x) => x.value)).toEqual([3, 4, 5, 6]);
     expect(window(list, 9, 4).map((x) => x.value)).toEqual([6, 7, 8, 9]);
     expect(window([1], 0, 10).map((x) => x.value)).toEqual([1]);
+  });
+});
+
+describe('confirmContent', () => {
+  it('shows a lone carriage return as a line break, so a dialog cannot hide text it approves', () => {
+    // A terminal would write the text after \r over the start of the line.
+    const hidden = 'Here is my token: abc\rThanks, looks good!';
+    const dialogs = [
+      { type: 'post', draftId: 1, ref: 'o/r#1', what: 'comment', body: hidden, force: false },
+      {
+        type: 'fileIssue',
+        draftId: 2,
+        ref: 'o/r#1',
+        repo: 'o/r',
+        title: 'Hidden\rShown',
+        body: hidden,
+        duplicates: [],
+        index: 1,
+        count: 1,
+      },
+      { type: 'openPr', ref: 'o/r#1', branch: 'opencode/issue-1', body: hidden },
+    ] as unknown as Confirm[];
+    for (const c of dialogs) {
+      const { lines } = confirmContent(c);
+      expect(lines.join('\n')).not.toContain('\r');
+      expect(lines).toContain('Thanks, looks good!');
+    }
+    expect(confirmContent(dialogs[1]!).lines).toContain('Title: Hidden Shown');
   });
 });

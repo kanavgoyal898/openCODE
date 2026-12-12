@@ -59,6 +59,7 @@ import {
   type WireClaudeLimits,
   type Styles,
   sandboxNote,
+  showDiff,
 } from './format.js';
 import type { Io } from './io.js';
 import { issueEditText, parseIssueEdit } from './issue-draft.js';
@@ -1526,7 +1527,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         if (o.force && !o.review) throw new UsageError('--force only goes with --review.');
         if (o.diff)
           return out(
-            clean((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd()),
+            showDiff((await rpc<{ diff: string }>('implement.diff', { itemId: item.id })).diff.trimEnd()),
           );
         if (o.review) {
           running('Reviewing the change');

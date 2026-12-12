@@ -487,6 +487,9 @@ describe('opencode CLI (end-to-end over RPC)', () => {
         expect(r.out.includes('\x1b[2K') || r.out.includes('\r')).toBe(false);
         expect(r.out).toContain('Safe\\u{1b}[2K\\u{1b}[1Aline');
       }
+      // In a diff a carriage return stays visible: as a line break, the text after it would look
+      // like an unchanged context line.
+      expect(runs[4]!.out).toContain('+Safe\\u{1b}[2K\\u{1b}[1Aline\\u{d}over');
     } finally {
       Object.assign(outputs, saved);
       issues.pop();

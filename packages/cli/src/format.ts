@@ -1,3 +1,14 @@
+import { showDeceptiveChars } from '@opencode/core/rpc';
+
+/**
+ * A diff made safe for a terminal. Unlike other text, a carriage return shows as `\u{d}`, not
+ * as a line break: in a diff it would start a display line with no +/- marker (new text that
+ * looks unchanged), and a change of line endings alone would show as two identical lines.
+ */
+export function showDiff(diff: string): string {
+  return showDeceptiveChars(diff.replace(/\r/g, '\\u{d}'));
+}
+
 /** Minimal ANSI styling; disabled when not a TTY or when NO_COLOR is set. */
 export function styles(enabled: boolean) {
   const wrap = (open: number, close: number) => (s: string) =>

