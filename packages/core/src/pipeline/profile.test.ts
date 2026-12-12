@@ -152,4 +152,17 @@ describe('ensureProfile', () => {
       ['claude.run_failed', 0.07],
     ]);
   });
+
+  it('records spend when the user edits the profile while Claude rebuilds it', async () => {
+    await ensure();
+    commit('package.json', '{"x":2}');
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      updateProfileByUser(h.db, repoId, '# my notes'); // saved from the dashboard meanwhile
+      return inner(o);
+    });
+    await expect(ensure()).rejects.toThrow();
+    const rows = h.db.select().from(events).all();
+    expect(rows.reduce((sum, e) => sum + e.costUsd, 0)).toBeCloseTo(0.4); // both runs counted
+  });
 });

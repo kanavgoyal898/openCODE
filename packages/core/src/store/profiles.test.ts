@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDb, type DbHandle } from '../db/client.js';
 import { repos } from '../db/schema.js';
 import { recordEvent, spendSince } from './events.js';
@@ -71,5 +72,14 @@ describe('events store', () => {
     recordEvent(h.db, { type: 'profile.user_edited' });
     expect(spendSince(h.db, before)).toBeCloseTo(0.25);
     expect(spendSince(h.db, new Date(Date.now() + 60_000))).toBe(0);
+  });
+
+  it('keeps the spend of a run whose repo or item was deleted while Claude worked', () => {
+    const repoId = setup();
+    const before = new Date(Date.now() - 1000);
+    h.db.delete(repos).where(eq(repos.id, repoId)).run();
+    const e = recordEvent(h.db, { type: 'claude.run', repoId, itemId: 999, costUsd: 0.3 });
+    expect(e).toMatchObject({ repoId: null, itemId: null, costUsd: 0.3 });
+    expect(spendSince(h.db, before)).toBeCloseTo(0.3);
   });
 });
