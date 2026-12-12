@@ -1121,22 +1121,17 @@ export class DaemonService {
             key: `profile:${repoId}`,
             group: `repo:${repoId}`,
             priority: 'user',
-            run: async () => {
-              const reservation = reserveBudget(db, this.ledger, this.config.budget);
-              try {
-                return await ensureProfile({
-                  db,
-                  mirror: this.mirrorFor(repo),
-                  repoId,
-                  model: modelFor(repo, this.config, 'plan'),
-                  maxBudgetUsd: reservation.nextRunCapUsd,
-                  force,
-                  runner: this.runner,
-                });
-              } finally {
-                reservation.release();
-              }
-            },
+            run: () =>
+              ensureProfile({
+                db,
+                mirror: this.mirrorFor(repo),
+                repoId,
+                model: modelFor(repo, this.config, 'plan'),
+                // Only when a build is needed: an up-to-date profile doesn't fail on a spent budget.
+                reserve: () => reserveBudget(db, this.ledger, this.config.budget),
+                force,
+                runner: this.runner,
+              }),
           });
         },
       ),

@@ -601,6 +601,22 @@ describe('repos.add + polling', () => {
     expect(svc.pollDue(getRepoRow(repo.id), now + 301_000)).toBe(true); // the 300 s interval
   });
 
+  it('profile.rebuild of an up-to-date profile succeeds with the budget spent; a needed build is refused', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    expect(await call('profile.rebuild', { repoId: repo.id })).toMatchObject({
+      decision: { action: 'build' },
+    });
+    recordEvent(h.db, { type: 'claude.run', costUsd: 5 }); // today's $5 budget is spent
+    runner.mockClear();
+    expect(await call('profile.rebuild', { repoId: repo.id })).toMatchObject({
+      decision: { action: 'skip' },
+      costUsd: 0,
+    });
+    await expect(call('profile.rebuild', { repoId: repo.id, force: true })).rejects.toThrow(/budget/i);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   it('backs off after poll failures instead of retrying every tick', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();

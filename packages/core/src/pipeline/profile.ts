@@ -1,3 +1,4 @@
+import type { BudgetReservation } from '../budget.js';
 import type { Db } from '../db/client.js';
 import {
   ANALYSIS_SYSTEM_PROMPT,
@@ -75,7 +76,12 @@ export interface EnsureProfileOptions {
   mirror: RepoMirror;
   repoId: number;
   model: string;
-  maxBudgetUsd?: number;
+  /**
+   * Reserves the run's budget (`reserveBudget`); called only once a build or refresh is needed,
+   * so an up-to-date profile never fails on a spent budget. Released after the cost is recorded.
+   * Without it the run has no cap.
+   */
+  reserve?: () => Pick<BudgetReservation, 'nextRunCapUsd' | 'release'>;
   force?: boolean;
   policy?: ProfilePolicy;
   /** Injected for tests. */
@@ -122,80 +128,85 @@ export async function ensureProfile(o: EnsureProfileOptions): Promise<EnsureProf
     return { decision, profile: existing, costUsd: 0 };
   }
 
-  const cwd = await o.mirror.worktree('analysis', headSha);
-  const prompt =
-    decision.action === 'refresh' && existing && changedFiles
-      ? buildProfileRefreshPrompt({
-          owner,
-          name,
-          fromSha: existing.commitSha,
-          toSha: headSha,
-          previousProfileMd: existing.profileMd,
-          diffStat: await o.mirror.diffStat(existing.commitSha, headSha),
-          changedFiles,
-        })
-      : buildProfilePrompt({ owner, name, defaultBranch });
-
-  let result;
+  const reservation = o.reserve?.();
   try {
-    result = await runner({
-      prompt,
-      cwd,
-      model: o.model,
-      schema: ProfileOutputSchema,
-      appendSystemPrompt: ANALYSIS_SYSTEM_PROMPT,
-      maxBudgetUsd: o.maxBudgetUsd,
-    });
-  } catch (err) {
-    if (err instanceof ClaudeRunError) {
-      recordEvent(o.db, {
-        type: 'claude.run_failed',
-        repoId: o.repoId,
-        costUsd: err.costUsd,
-        detail: { stage: 'profile', action: decision.action, subtype: err.subtype, model: o.model },
-      });
-    }
-    throw err;
-  }
+    const cwd = await o.mirror.worktree('analysis', headSha);
+    const prompt =
+      decision.action === 'refresh' && existing && changedFiles
+        ? buildProfileRefreshPrompt({
+            owner,
+            name,
+            fromSha: existing.commitSha,
+            toSha: headSha,
+            previousProfileMd: existing.profileMd,
+            diffStat: await o.mirror.diffStat(existing.commitSha, headSha),
+            changedFiles,
+          })
+        : buildProfilePrompt({ owner, name, defaultBranch });
 
-  let profile: ReturnType<typeof saveGeneratedProfile>;
-  try {
-    profile = saveGeneratedProfile(
-      o.db,
-      {
-        repoId: o.repoId,
-        commitSha: headSha,
-        profileMd: renderProfileMd(result.data!, { owner, name, commitSha: headSha }),
-        commands: result.data!.commands,
-        claudeSessionId: result.sessionId,
+    let result;
+    try {
+      result = await runner({
+        prompt,
+        cwd,
         model: o.model,
+        schema: ProfileOutputSchema,
+        appendSystemPrompt: ANALYSIS_SYSTEM_PROMPT,
+        maxBudgetUsd: reservation?.nextRunCapUsd,
+      });
+    } catch (err) {
+      if (err instanceof ClaudeRunError) {
+        recordEvent(o.db, {
+          type: 'claude.run_failed',
+          repoId: o.repoId,
+          costUsd: err.costUsd,
+          detail: { stage: 'profile', action: decision.action, subtype: err.subtype, model: o.model },
+        });
+      }
+      throw err;
+    }
+
+    let profile: ReturnType<typeof saveGeneratedProfile>;
+    try {
+      profile = saveGeneratedProfile(
+        o.db,
+        {
+          repoId: o.repoId,
+          commitSha: headSha,
+          profileMd: renderProfileMd(result.data!, { owner, name, commitSha: headSha }),
+          commands: result.data!.commands,
+          claudeSessionId: result.sessionId,
+          model: o.model,
+          costUsd: result.costUsd,
+        },
+        { force: o.force },
+      );
+    } catch (err) {
+      // Claude was paid even if its profile isn't kept (e.g. the user edited it meanwhile).
+      recordEvent(o.db, {
+        type: 'claude.run',
+        repoId: o.repoId,
         costUsd: result.costUsd,
-      },
-      { force: o.force },
-    );
-  } catch (err) {
-    // Claude was paid even if its profile isn't kept (e.g. the user edited it meanwhile).
+        detail: { stage: 'profile', action: decision.action, model: o.model, saved: false },
+      });
+      throw err;
+    }
     recordEvent(o.db, {
-      type: 'claude.run',
+      type: decision.action === 'refresh' ? 'profile.refreshed' : 'profile.built',
       repoId: o.repoId,
       costUsd: result.costUsd,
-      detail: { stage: 'profile', action: decision.action, model: o.model, saved: false },
+      detail: {
+        model: o.model,
+        reason: decision.reason,
+        commitSha: headSha,
+        sessionId: result.sessionId,
+        turns: result.numTurns,
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      },
     });
-    throw err;
+    return { decision, profile, costUsd: result.costUsd };
+  } finally {
+    reservation?.release();
   }
-  recordEvent(o.db, {
-    type: decision.action === 'refresh' ? 'profile.refreshed' : 'profile.built',
-    repoId: o.repoId,
-    costUsd: result.costUsd,
-    detail: {
-      model: o.model,
-      reason: decision.reason,
-      commitSha: headSha,
-      sessionId: result.sessionId,
-      turns: result.numTurns,
-      inputTokens: result.usage.inputTokens,
-      outputTokens: result.usage.outputTokens,
-    },
-  });
-  return { decision, profile, costUsd: result.costUsd };
 }

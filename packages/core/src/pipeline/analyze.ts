@@ -175,21 +175,16 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   // Done before ANY stage so cache keys (which include the profile) are stable from the start.
   let profile = getProfile(deps.db, repo.id);
   if (!profile) {
-    const reservation = reserveBudget(deps.db, deps.ledger, deps.config.budget);
-    try {
-      profile = (
-        await ensureProfile({
-          db: deps.db,
-          mirror,
-          repoId: repo.id,
-          model: modelFor(repo, deps.config, 'plan'),
-          maxBudgetUsd: reservation.nextRunCapUsd,
-          runner: deps.runner,
-        })
-      ).profile;
-    } finally {
-      reservation.release();
-    }
+    profile = (
+      await ensureProfile({
+        db: deps.db,
+        mirror,
+        repoId: repo.id,
+        model: modelFor(repo, deps.config, 'plan'),
+        reserve: () => reserveBudget(deps.db, deps.ledger, deps.config.budget),
+        runner: deps.runner,
+      })
+    ).profile;
   }
 
   const comments = await fetchThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });

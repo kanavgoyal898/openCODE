@@ -9,6 +9,7 @@ import { openDb, type DbHandle } from '../db/client.js';
 import { events, repos } from '../db/schema.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { updateProfileByUser } from '../store/profiles.js';
+import { BudgetExceededError } from '../budget.js';
 import { decideProfileAction, ensureProfile } from './profile.js';
 
 describe('decideProfileAction', () => {
@@ -151,6 +152,30 @@ describe('ensureProfile', () => {
       ['profile.built', 0.2],
       ['claude.run_failed', 0.07],
     ]);
+  });
+
+  it('reserves budget only when Claude runs, and releases it afterwards', async () => {
+    const released: number[] = [];
+    const reserve = vi.fn(() => ({ nextRunCapUsd: 0.4, release: () => released.push(0.4) }));
+    await ensure({ reserve });
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(runner.mock.calls[0]![0]).toMatchObject({ maxBudgetUsd: 0.4 });
+    expect(released).toEqual([0.4]);
+
+    // Up to date: no run, so an exhausted budget doesn't matter.
+    const broke = vi.fn((): never => {
+      throw new BudgetExceededError(5, 5);
+    });
+    expect(await ensure({ reserve: broke })).toMatchObject({ decision: { action: 'skip' }, costUsd: 0 });
+    expect(broke).not.toHaveBeenCalled();
+    // A rebuild that is needed still refuses before calling Claude.
+    await expect(ensure({ reserve: broke, force: true })).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(runner).toHaveBeenCalledTimes(1);
+
+    // Released when the run fails too.
+    runner.mockRejectedValueOnce(new ClaudeRunError('boom', 'error_during_execution', 0.01, 's'));
+    await expect(ensure({ reserve, force: true })).rejects.toThrow('boom');
+    expect(released).toEqual([0.4, 0.4]);
   });
 
   it('records spend when the user edits the profile while Claude rebuilds it', async () => {
