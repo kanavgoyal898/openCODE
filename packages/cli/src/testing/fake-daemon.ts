@@ -216,6 +216,7 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
   execFileSync('git', ['init', '-q', '--bare', remote]);
   const paths = opencodePaths(join(base, 'home'));
   const h = openDb(':memory:');
+  outputs.plan.commentDraft = 'I can take this.';
   outputs.plan.suggestedNotes = [];
   outputs.plan.proposedIssues = [];
   const runner = vi.fn<typeof runClaude>().mockImplementation(async (o) => {
