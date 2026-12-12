@@ -20,4 +20,9 @@ describe('draft text helpers', () => {
     for (const t of ['\x1b[2J', '\u0085', '‮', '⁦', '\x7f', '\x00']) expect(hasDeceptiveChars(t)).toBe(true);
     expect(showDeceptiveChars('a\x1b[8mb‮c')).toBe('a\\u{1b}[8mb\\u{202e}c');
   });
+
+  it('flags a lone carriage return, but not a Windows line ending', () => {
+    for (const t of ['token abc\rThanks!', 'ends with\r', '\r\rn']) expect(hasDeceptiveChars(t)).toBe(true);
+    expect(hasDeceptiveChars('one\r\ntwo\r\n')).toBe(false);
+  });
 });

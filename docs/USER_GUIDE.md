@@ -709,7 +709,7 @@ opencode config set sandbox.allowedDomains '["registry.npmjs.org","npm.example.o
 - **What goes to GitHub:** read requests to poll your repos, and only when you approve, the post, push or pull request you confirmed.
 - **Your GitHub token** is read from `gh auth token` (or `GITHUB_TOKEN`) when needed, and is never written to disk or to logs.
 - **No telemetry.** openCODE sends nothing anywhere else.
-- **Untrusted text is shown safely.** Issue text can hide control characters or terminal escape sequences; the dashboard and the CLI make them visible instead of letting them act on your terminal.
+- **Untrusted text is shown safely.** Issue text can hide control characters or terminal escape sequences; the dashboard and the CLI make them visible instead of letting them act on your terminal. A draft that still holds any (including a lone carriage return) is never posted or opened as a pull request: edit it first.
 
 ## 12. Your data
 

@@ -164,7 +164,8 @@ describe('postDraft', () => {
 
   it('refuses bodies with terminal escapes or bidi overrides', async () => {
     const { item } = setup();
-    for (const body of ['ok \x1b[8mhidden\x1b[0m', 'abc \u202Eevil', 'bell\x07']) {
+    // A lone \r too: a terminal writes what follows over the start of the line.
+    for (const body of ['ok \x1b[8mhidden\x1b[0m', 'abc \u202Eevil', 'bell\x07', 'token abc\rThanks!']) {
       const d = createDraft(h.db, { itemId: item.id, type: 'comment', body });
       await expect(postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash(d.body) })).rejects.toThrow(
         /control or text-direction/,

@@ -31,7 +31,14 @@ function isDeceptive(code: number): boolean {
   );
 }
 
+/**
+ * Whether the text holds anything `isDeceptive` names, or a lone carriage return (one not part of
+ * `\r\n`): a terminal writes what follows it over the start of the line. Displays show a lone
+ * `\r` as a line break, as GitHub renders it, but posting refuses it so nothing depends on that.
+ * (`showDeceptiveChars` leaves `\r` alone: command output uses it for progress lines.)
+ */
 export function hasDeceptiveChars(text: string): boolean {
+  if (/\r(?!\n)/.test(text)) return true;
   for (const ch of text) if (isDeceptive(ch.codePointAt(0)!)) return true;
   return false;
 }
