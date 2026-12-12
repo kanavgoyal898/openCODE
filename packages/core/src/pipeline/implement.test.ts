@@ -158,6 +158,17 @@ describe('implementItem', () => {
     expect(deps.ledger.reservedUsd).toBe(0); // was held until the daemon restarted
     expect(getItem(h.db, item.id).status).toBe(before); // was left "implementing"
     expect(runner).not.toHaveBeenCalled();
+
+    // Nothing was touched, so an approved item (or one with an implementation) keeps its status.
+    updateItem(h.db, item.id, { status: 'approved' });
+    process.env.TMPDIR = join(tmpdir(), 'opencode-no-such-dir', 'x');
+    try {
+      await expect(implementItem(deps, item.id)).rejects.toThrow(/ENOENT/);
+    } finally {
+      if (tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmp;
+    }
+    expect(getItem(h.db, item.id).status).toBe('approved');
   });
 
   it('runs on its own branch with edit tools, the approved plan only, and commits locally', async () => {

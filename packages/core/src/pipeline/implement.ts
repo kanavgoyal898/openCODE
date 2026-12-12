@@ -706,8 +706,10 @@ export async function implementItem(
       // A failed run leaves no half-done worktree behind (an earlier implementation it replaced
       // is gone too), and the item is never left "implementing" without an implementation.
       if (touched) await removeImplementation(deps, mirror, item).catch(() => {});
-      const restore = before === 'implementing' || before === 'approved' ? 'analyzed' : before;
-      advanceItemStatus(db, item.id, ['implementing'], restore);
+      // Untouched (setup failed first): an earlier implementation, and the approval, are still
+      // there, so the status goes back exactly as it was.
+      const gone = touched && (before === 'implementing' || before === 'approved');
+      advanceItemStatus(db, item.id, ['implementing'], gone ? 'analyzed' : before);
     }
   }
 }
