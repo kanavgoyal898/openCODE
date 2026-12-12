@@ -34,6 +34,14 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   const resumed = argv.includes('--resume');
   if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION || '2.1.336 (Claude Code)'); return; }
   if (mode === 'garbage') { console.error('boom'); process.exit(1); }
+  // Starts a session, then fails before any model call (e.g. not logged in).
+  // Starts a session, then dies from a signal mid-reply (an OOM kill, an external SIGKILL).
+  if (mode === 'init-then-killed') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => process.kill(process.pid, 'SIGKILL'), 20); return; }
+  // Starts a session, then exits as a CLI does when it handles Ctrl-C (130) mid-reply.
+  if (mode === 'init-then-interrupted') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => process.exit(130), 20); return; }
+  // Starts a session, then the first model reply takes longer than the timeout.
+  if (mode === 'init-then-hang') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); setTimeout(() => {}, 60000); return; }
+  if (mode === 'init-then-fail') { console.log(JSON.stringify({ type: 'system', subtype: 'init' })); console.error('not logged in'); process.exit(1); }
   if (mode === 'hang') { setTimeout(() => {}, 60000); return; }
   // Dies or hangs after streaming part of the transcript.
   if (mode === 'stream-then-hang' || mode === 'stream-then-crash') {
@@ -209,6 +217,28 @@ describe('runClaude', () => {
       subtype: 'no_output',
       message: expect.stringMatching(/exit 2.*auth expired/),
     });
+  });
+
+  it('counts a run that called the model but left no result (cost unknown) at its cap', async () => {
+    // Claude was answering (assistant lines streamed), so money may have been spent.
+    const spent = [
+      { env: withMode('stream-then-hang'), timeoutMs: 300 }, // timed out
+      { env: withMode('stream-then-crash') }, // crashed
+      { env: withMode('init-then-hang'), timeoutMs: 300 }, // killed during its first model reply
+      { env: withMode('init-then-killed') }, // died from a signal mid-reply
+      { env: withMode('init-then-interrupted') }, // handled Ctrl-C mid-reply, exit 130
+      { env: withMode('init-then-fail') }, // ended by itself after the session started
+    ];
+    for (const r of spent) {
+      const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);
+      expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0.3 });
+    }
+    // Never started a session (a rejected flag, nothing on stdout): nothing was spent, and
+    // counting the cap would let a CLI that can't start use up the daily budget.
+    for (const mode of ['garbage', 'early-exit']) {
+      const err = await runClaude({ ...base, env: withMode(mode), maxBudgetUsd: 0.3 }).catch((e) => e);
+      expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0 });
+    }
   });
 
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {

@@ -231,6 +231,10 @@ interface RawRun {
   filesWritten: string[];
   stderr: string;
   timedOut: boolean;
+  /** Claude called the model (an assistant or stream event line passed), so it may have spent. */
+  calledModel: boolean;
+  /** The session started (its `system` init line passed): a model call may be in flight. */
+  startedSession: boolean;
 }
 
 /** Bound on stderr, and on the lines kept from the stream (the envelope, usage events). */
@@ -287,6 +291,10 @@ export class ClaudeStreamReader {
   resultLine: string | null = null;
   limits: ClaudeLimits | undefined;
   tooLarge = false;
+  /** An assistant or stream event line passed: Claude called the model. */
+  calledModel = false;
+  /** The `system` init line passed: the session started. */
+  startedSession = false;
   private scan: string | null = null;
   private inFileTool = false;
   /** The current call's id, kept only while its keys come as `type, id, name`. */
@@ -350,6 +358,8 @@ export class ClaudeStreamReader {
     this.decided = true;
     const t = this.head.trimStart();
     const kind = TRANSCRIPT.exec(t)?.[1];
+    if (kind === 'assistant' || kind === 'stream_event') this.calledModel = true;
+    if (kind === 'system') this.startedSession = true;
     // Tool results are kept (when small) only to see which calls failed.
     this.results = kind === 'user';
     this.kept = t.startsWith('{') && (!kind || this.results) ? [this.head] : null;
@@ -466,12 +476,14 @@ function spawnClaude(
     child.on('close', (code) => {
       clearTimeout(timer);
       reader.end();
-      const { resultLine, tooLarge, limits } = reader;
+      const { resultLine, tooLarge, limits, calledModel, startedSession } = reader;
       resolve({
         code,
         resultLine,
         tooLarge,
         limits,
+        calledModel,
+        startedSession,
         filesWritten: [...reader.filesWritten],
         stderr,
         timedOut,
@@ -556,8 +568,21 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     try {
       res = parseEnvelope(raw);
     } catch (err) {
+      // No usable result line (timeout, crash, output too large): this attempt's cost is
+      // unknowable, so the rule is to overcount when in doubt. An overcount only holds work until
+      // the budget resets; an undercount spends money the budget never sees (AGENTS.md 6.3).
+      // Once the session started (its init line passed), a model call may have been billed even
+      // with no assistant line yet (the CLI writes one only when a reply is complete), so the
+      // attempt counts at what it was allowed to spend. That overcounts a session that failed
+      // before calling the model (e.g. not logged in, or retrying while the network is down).
+      // A run that never started a session (a rejected flag, a missing setting) counts 0, so a
+      // CLI that can't even start doesn't use up the budget.
+      const mayHaveSpent = raw.calledModel || raw.startedSession;
+      const unknown = mayHaveSpent ? (capLeft(opts.maxBudgetUsd, costUsd) ?? 0) : 0;
       if (err instanceof ClaudeRunError)
-        throw new ClaudeRunError(err.message, err.subtype, costUsd, sessionId, limits, [...filesWritten]);
+        throw new ClaudeRunError(err.message, err.subtype, costUsd + unknown, sessionId, limits, [
+          ...filesWritten,
+        ]);
       throw err;
     }
     costUsd += res.total_cost_usd;
