@@ -224,14 +224,15 @@ describe('runClaude', () => {
       { env: withMode('init-then-hang'), timeoutMs: 300 }, // killed during its first model reply
       { env: withMode('init-then-killed') }, // died from a signal mid-reply
       { env: withMode('init-then-interrupted') }, // handled Ctrl-C mid-reply, exit 130
+      { env: withMode('init-then-fail') }, // ended by itself after the session started
     ];
     for (const r of spent) {
       const err = await runClaude({ ...base, ...r, maxBudgetUsd: 0.3 }).catch((e) => e);
       expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0.3 });
     }
-    // Failed before any model call (no login, a rejected flag): nothing was spent, and counting
-    // the cap would use up the daily budget on a broken CLI.
-    for (const mode of ['garbage', 'init-then-fail', 'early-exit']) {
+    // Never started a session (a rejected flag, nothing on stdout): nothing was spent, and
+    // counting the cap would let a CLI that can't start use up the daily budget.
+    for (const mode of ['garbage', 'early-exit']) {
       const err = await runClaude({ ...base, env: withMode(mode), maxBudgetUsd: 0.3 }).catch((e) => e);
       expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0 });
     }
