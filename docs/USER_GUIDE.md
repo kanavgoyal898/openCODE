@@ -581,7 +581,7 @@ Nothing you do to a plan is final.
 
 ### Pause, stop watching, or come back later
 
-- **Pause** a repo (**space**, or `opencode repo set <repo> --pause`): it isn't polled, and nothing in it runs automatically. `--resume` (or **space** again) restarts it.
+- **Pause** a repo (**space**, or `opencode repo set <repo> --pause`): it isn't polled, and nothing in it runs automatically. Analyses already waiting are held and run after you resume; one already running finishes. What you ask for yourself (`opencode plan`, a key in the dashboard) still runs. `--resume` (or **space** again) restarts it.
 - **Stop watching** (**R**, or `opencode remove <repo>`): deletes the repo's items, analyses, drafts and notes from openCODE. Add `--purge` to also delete the local git copy. Export first if you might want them back.
 
 ### Back up and restore

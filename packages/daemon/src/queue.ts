@@ -83,12 +83,12 @@ export class JobQueue {
     this.pump();
   }
 
-  /** Reject every pending job of `group` (running ones are unaffected). */
-  cancelGroup(group: string, reason: string): number {
+  /** Reject every pending job of `group`, or only those of `priority` (running ones are unaffected). */
+  cancelGroup(group: string, reason: string, priority?: Priority): number {
     let n = 0;
     for (let i = this.pending.length - 1; i >= 0; i--) {
       const e = this.pending[i]!;
-      if (e.spec.group !== group) continue;
+      if (e.spec.group !== group || (priority && e.spec.priority !== priority)) continue;
       this.pending.splice(i, 1);
       e.reject(new Error(reason));
       n++;
