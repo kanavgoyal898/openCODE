@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { openDb, type DbHandle } from '../db/client.js';
+import { drafts } from '../db/schema.js';
 import { draftBodyHash, draftText } from '../rpc/drafts.js';
 import { createDraft, discardDraft, getDraft, updateDraftBody } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
@@ -164,13 +166,26 @@ describe('postDraft', () => {
 
   it('refuses bodies with terminal escapes or bidi overrides', async () => {
     const { item } = setup();
-    // A lone \r too: a terminal writes what follows over the start of the line.
-    for (const body of ['ok \x1b[8mhidden\x1b[0m', 'abc \u202Eevil', 'bell\x07', 'token abc\rThanks!']) {
+    for (const body of ['ok \x1b[8mhidden\x1b[0m', 'abc \u202Eevil', 'bell\x07']) {
       const d = createDraft(h.db, { itemId: item.id, type: 'comment', body });
       await expect(postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash(d.body) })).rejects.toThrow(
         /control or text-direction/,
       );
     }
+  });
+});
+
+describe('postDraft: a lone carriage return stored before drafts were normalized', () => {
+  it('refuses it, names it, and posts once an edit has removed it', async () => {
+    const { item } = setup();
+    const d = createDraft(h.db, { itemId: item.id, type: 'comment', body: 'placeholder' });
+    h.db.update(drafts).set({ body: 'token abc\rThanks!' }).where(eq(drafts.id, d.id)).run();
+    await expect(
+      postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash('token abc\rThanks!') }),
+    ).rejects.toThrow(/lone carriage return[\s\S]*saving an edit removes/);
+    const edited = updateDraftBody(h.db, d.id, 'token abc\rThanks!');
+    const r = await postDraft(h.db, ok(), { draftId: d.id, bodyHash: draftBodyHash(edited.body) });
+    expect(r.draft.status).toBe('posted');
   });
 });
 

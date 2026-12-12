@@ -341,6 +341,12 @@ describe('drafts', () => {
     expect(d).toMatchObject({ body: 'hello', status: 'draft', analysisId: null });
     expect(() => createDraft(h.db, { itemId: it1.id, type: 'comment', body: '   ' })).toThrow();
     expect(updateDraftBody(h.db, d.id, 'edited').body).toBe('edited');
+    // A lone \r is stored as a line break (it would hide text in a terminal); \r\n is kept.
+    const cr = createDraft(h.db, { itemId: it1.id, type: 'comment', body: 'a\rb\r\nc' });
+    expect(cr.body).toBe('a\nb\r\nc');
+    deleteDraft(h.db, cr.id);
+    expect(updateDraftBody(h.db, d.id, 'token abc\rThanks!').body).toBe('token abc\nThanks!');
+    expect(updateDraftBody(h.db, d.id, 'edited').body).toBe('edited');
 
     const posted = markDraftPosted(h.db, d.id, 'https://github.com/o/r/issues/1#c1', 'edited');
     expect(posted).toMatchObject({ status: 'posted', githubUrl: expect.stringContaining('#c1') });

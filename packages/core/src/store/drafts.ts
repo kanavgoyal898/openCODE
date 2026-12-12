@@ -23,13 +23,24 @@ const Title = z
   .max(256)
   .refine((t) => !/[\r\n]/.test(t), { message: 'An issue title must be a single line' });
 
+/**
+ * A draft body. A lone carriage return (not part of `\r\n`) is stored as a line break: GitHub
+ * renders it as one, the displays show it as one, and in a terminal it would let the text after
+ * it overwrite the start of the line. Posting refuses one stored before this (`hasDeceptiveChars`).
+ */
+const Body = z
+  .string()
+  .trim()
+  .min(1)
+  .transform((b) => b.replace(/\r(?!\n)/g, '\n'));
+
 export const CreateDraftSchema = z
   .object({
     itemId: z.number().int().positive(),
     type: z.enum(DRAFT_TYPES),
     /** Issue drafts only (required for them). */
     title: Title.nullable().default(null),
-    body: z.string().trim().min(1),
+    body: Body,
     analysisId: z.number().int().positive().nullable().default(null),
   })
   .refine((d) => (d.type === 'issue') === (d.title !== null), {
@@ -89,7 +100,7 @@ function updateOpen(db: Db, id: number, set: Partial<typeof drafts.$inferInsert>
 /** Edit an unposted draft (e.g. saved from the editor). `title` applies to issue drafts only. */
 export function updateDraftBody(db: Db, id: number, body: string, title?: string): Draft {
   const set: Partial<typeof drafts.$inferInsert> = {
-    body: z.string().trim().min(1).parse(body),
+    body: Body.parse(body),
     userEdited: true,
   };
   if (title !== undefined) {

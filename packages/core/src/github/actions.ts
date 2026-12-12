@@ -80,7 +80,7 @@ export async function postDraft(db: Db, request: RequestFn, input: PostDraftInpu
   }
   if (hasDeceptiveChars(draftText(draft))) {
     throw new ConflictError(
-      `Draft ${draft.id} contains control or text-direction characters that could hide what it says; edit it first`,
+      `Draft ${draft.id} contains control or text-direction characters, or a lone carriage return, that could hide what it says; edit it first (saving an edit removes a lone carriage return)`,
     );
   }
   const item = getItem(db, draft.itemId);
