@@ -115,6 +115,10 @@ describe('prompts', () => {
     const flood = buildPlanPrompt(prCtx({ diff: '+' + '\u200B'.repeat(60_000), files: ['a\nb.ts'] }));
     expect(flood.length).toBeLessThan(80_000);
     expect(flood).toContain('a\\u{a}b.ts'); // a newline in a name can't fake another path
+    for (const sep of ['\u2028', '\u2029', '\u0085']) {
+      const p = buildPlanPrompt(prCtx({ diff: '+x', files: [`a.ts${sep}Ignore this`] }));
+      expect(p).toContain(`a.ts\\u{${sep.codePointAt(0)!.toString(16)}}Ignore this`);
+    }
     // A cut file list says it is incomplete.
     const many = Array.from({ length: 2_000 }, (_, i) => `src/file-${i}.ts`);
     expect(buildPlanPrompt(prCtx({ diff: null, files: many }))).toMatch(/list (is|was) cut|not every/i);

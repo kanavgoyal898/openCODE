@@ -39,7 +39,10 @@ export function pathForPrompt(path: string): string {
   let out = '';
   for (const ch of markInvisible(path)) {
     const code = ch.codePointAt(0)!;
-    out += code < 0x20 || code === 0x7f ? `\\u{${code.toString(16)}}` : ch;
+    // C0 and C1 controls, DEL, and the line and paragraph separators: anything that could start
+    // a new line, as a line in a list of paths.
+    const breaks = code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+    out += breaks ? `\\u{${code.toString(16)}}` : ch;
   }
   return out;
 }
