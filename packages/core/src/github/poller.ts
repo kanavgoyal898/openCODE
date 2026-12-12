@@ -20,6 +20,11 @@ export interface PollInput {
   maxPages?: number;
 }
 
+/**
+ * `polledAt` is what the next poll counts from (store it as `lastPolledAt`): normally the time the
+ * poll started. When `truncated` updates were left unfetched, it is where the catch-up got to,
+ * and `etag` is null so a 304 can't skip what is left.
+ */
 export type PollResult =
   | { status: 'not-modified'; polledAt: Date }
   | { status: 'ok'; etag: string | null; items: NormalizedItem[]; polledAt: Date; truncated: boolean };
@@ -42,6 +47,9 @@ function hasNextPage(link: string | number | undefined): boolean {
  * - Later polls: `state=all`, sorted by `updated` desc, with a **fixed URL** (no `since`) so the
  *   page-1 ETag stays valid until something changes; a 304 costs no rate limit. Items older than
  *   `lastPolledAt - SINCE_OVERLAP_MS` are cut client-side and pagination stops at the first one.
+ * - If that hits `maxPages`, the updates it skipped are the oldest ones, so a second pass fetches
+ *   them oldest first (`since` the cutoff) until it meets what the first pass fetched. If that
+ *   hits the cap too, the next poll continues from where it got to (see `PollResult`).
  */
 export async function pollRepo(request: RequestFn, input: PollInput): Promise<PollResult> {
   const polledAt = new Date();
@@ -59,6 +67,8 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
   const items: NormalizedItem[] = [];
   let etag: string | null = null;
   let truncated = false;
+  const parse = (data: unknown) =>
+    parseGitHub(z.array(GhIssueSchema), data, `${input.owner}/${input.name} issues`).map(normalizeIssue);
 
   for (let page = 1; page <= maxPages; page++) {
     const headers = page === 1 && input.etag ? { 'if-none-match': input.etag } : undefined;
@@ -72,11 +82,7 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
     if (page === 1 && res.status === 304) return { status: 'not-modified', polledAt };
     if (page === 1) etag = typeof res.headers.etag === 'string' ? res.headers.etag : null;
 
-    const pageItems = parseGitHub(
-      z.array(GhIssueSchema),
-      res.data,
-      `${input.owner}/${input.name} issues`,
-    ).map(normalizeIssue);
+    const pageItems = parse(res.data);
     const fresh = cutoff === null ? pageItems : pageItems.filter((i) => i.ghUpdatedAt.getTime() >= cutoff);
     items.push(...fresh);
 
@@ -84,7 +90,36 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
     if (reachedCutoff || !hasNextPage(res.headers.link)) break;
     if (page === maxPages) truncated = true;
   }
-  return { status: 'ok', etag, items, polledAt, truncated };
+  // The first poll imports open items only, as backlog; what it leaves out is picked up when it
+  // changes. A later poll must not lose updates, so fetch the gap it left.
+  if (!truncated || cutoff === null) return { status: 'ok', etag, items, polledAt, truncated };
+
+  // Everything updated after `oldest` was fetched above (newest first).
+  const oldest = items.at(-1)!.ghUpdatedAt.getTime();
+  const seen = new Set(items.map((i) => i.number));
+  let reached: number | null = null;
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await request('GET /repos/{owner}/{repo}/issues', {
+      ...params,
+      direction: 'asc',
+      since: new Date(cutoff).toISOString(),
+      page,
+      headers: undefined,
+    });
+    for (const item of parse(res.data)) {
+      if (item.ghUpdatedAt.getTime() > oldest)
+        return { status: 'ok', etag, items, polledAt, truncated: false };
+      if (!seen.has(item.number)) items.push(item);
+      seen.add(item.number);
+      reached = item.ghUpdatedAt.getTime();
+    }
+    if (!hasNextPage(res.headers.link)) return { status: 'ok', etag, items, polledAt, truncated: false };
+  }
+  // Still a gap: continue from `reached` next time. GitHub's own timestamps need no clock-skew
+  // overlap, so cancel it out. If nothing moved forward (more updates at one instant than the
+  // cap), give the gap up rather than fetch the same pages on every poll.
+  if (reached === null || reached <= cutoff) return { status: 'ok', etag, items, polledAt, truncated };
+  return { status: 'ok', etag: null, items, polledAt: new Date(reached + SINCE_OVERLAP_MS), truncated };
 }
 
 /** Fill PR-only fields (head SHA, draft flag, merged state) that the issues API omits. */

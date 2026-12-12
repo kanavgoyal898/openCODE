@@ -55,7 +55,8 @@ Results live in the DB. The dashboard shows them in its detail pane, and edits g
 
 - The **first poll** imports open items only.
 - **Later polls** use `state=all` with a **fixed URL** and no `since`, so the page-1 ETag stays valid. An unchanged repo then answers `304 Not Modified`, which costs no rate limit.
-- Items older than `lastPolledAt` minus 2 minutes are dropped client-side, and pagination stops at the first one. Pages are capped per poll, and `truncated` reports when the cap was hit.
+- Items older than `lastPolledAt` minus 2 minutes are dropped client-side, and pagination stops at the first one. Pages are capped per poll (5 pages of 100).
+- If a later poll hits the cap, the updates it skipped are the oldest ones. A second pass fetches them oldest first (`direction=asc`, `since` the cutoff) until it meets what the first pass fetched. If that pass hits the cap too, `truncated` is set, the stored ETag is cleared (so a 304 can't skip the gap) and `lastPolledAt` becomes the last update it fetched, so the next tick continues from there. If one instant has more updates than the cap allows, the gap is given up rather than fetched again on every poll. A truncated first poll leaves out older open items; they are imported when they next change.
 - PR-only fields (head SHA, draft, merged) come from `enrichPullRequest`.
 - `applyFilters` is the free pre-filter that runs before any Claude call. It checks kinds, bots, draft PRs, required and excluded labels, and allow/deny keywords. Per-repo filter overrides are merged over the config defaults by `resolveFilters`.
 - Tokens come from `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`, and are never stored.
