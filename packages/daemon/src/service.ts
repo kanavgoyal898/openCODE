@@ -548,8 +548,16 @@ export class DaemonService {
       const auto = autoAnalysisFor(repo, this.config);
       const announced: { itemId: number; ref: string; title: string }[] = [];
       for (const raw of res.items) {
-        // On the first poll PR details are fetched lazily (when analysed) to save API calls.
-        const n = first ? raw : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
+        // On the first poll PR details are fetched lazily (when analysed) to save API calls. Later,
+        // a PR stored with details at the same updated_at hasn't changed (polls re-read some
+        // items, a catch-up whole pages), so its details call couldn't change anything.
+        const known = first || raw.kind !== 'pr' ? undefined : findItem(db, repoId, raw.number);
+        const same = known?.headSha != null && known.ghUpdatedAt?.getTime() === raw.ghUpdatedAt.getTime();
+        const n = first
+          ? raw
+          : same
+            ? { ...raw, headSha: known.headSha, isDraft: known.isDraft }
+            : await enrichPullRequest(this.o.request, repo.owner, repo.name, raw);
         // First poll: create as `backlog` atomically. Later: mark changed open items as queued in
         // the same write, so the work survives a crash or shutdown before it runs.
         const r = upsertItem(db, repoId, n, first ? { createStatus: 'backlog' } : { queue: auto !== 'off' });

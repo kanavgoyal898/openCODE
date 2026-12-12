@@ -95,31 +95,40 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
   if (!truncated || cutoff === null) return { status: 'ok', etag, items, polledAt, truncated };
 
   // Everything updated after `oldest` was fetched above (newest first).
-  const oldest = items.at(-1)!.ghUpdatedAt.getTime();
+  const oldest = items.at(-1)?.ghUpdatedAt.getTime();
+  if (oldest === undefined) return { status: 'ok', etag, items, polledAt, truncated };
   const seen = new Set(items.map((i) => i.number));
-  let reached: number | null = null;
-  for (let page = 1; page <= maxPages; page++) {
+  // Each request starts at the last update seen, not at the next page number: an item that changes
+  // during the pass moves to the end, which shifts later items back across a page boundary. Only
+  // while one instant fills a whole page does the page number advance.
+  let since = cutoff;
+  let page = 1;
+  for (let request_ = 0; request_ < maxPages; request_++) {
     const res = await request('GET /repos/{owner}/{repo}/issues', {
       ...params,
       direction: 'asc',
-      since: new Date(cutoff).toISOString(),
+      since: new Date(since).toISOString(),
       page,
       headers: undefined,
     });
-    for (const item of parse(res.data)) {
+    const got = parse(res.data);
+    for (const item of got) {
       if (item.ghUpdatedAt.getTime() > oldest)
         return { status: 'ok', etag, items, polledAt, truncated: false };
       if (!seen.has(item.number)) items.push(item);
       seen.add(item.number);
-      reached = item.ghUpdatedAt.getTime();
     }
+    const last = got.at(-1)?.ghUpdatedAt.getTime();
+    if (last === undefined) break; // an empty page with a next link: try again next poll
     if (!hasNextPage(res.headers.link)) return { status: 'ok', etag, items, polledAt, truncated: false };
+    if (last > since) [since, page] = [last, 1];
+    else page++;
   }
-  // Still a gap: continue from `reached` next time. GitHub's own timestamps need no clock-skew
-  // overlap, so cancel it out. If nothing moved forward (more updates at one instant than the
-  // cap), give the gap up rather than fetch the same pages on every poll.
-  if (reached === null || reached <= cutoff) return { status: 'ok', etag, items, polledAt, truncated };
-  return { status: 'ok', etag: null, items, polledAt: new Date(reached + SINCE_OVERLAP_MS), truncated };
+  // Still a gap: continue from `since` next time. GitHub's own timestamps need no clock-skew
+  // overlap, so cancel it out. If one instant filled every page, step past it (losing only the
+  // rest of that instant) rather than fetch it again on every poll.
+  const next = since > cutoff ? since : since + 1000;
+  return { status: 'ok', etag: null, items, polledAt: new Date(next + SINCE_OVERLAP_MS), truncated };
 }
 
 /** Fill PR-only fields (head SHA, draft flag, merged state) that the issues API omits. */

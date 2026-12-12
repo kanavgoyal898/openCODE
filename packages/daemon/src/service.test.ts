@@ -528,6 +528,35 @@ describe('repos.add + polling', () => {
     expect(svc.resumeHeld(tomorrow)).toBe(1);
   });
 
+  it('fetches PR details only for PRs that changed on GitHub since they were stored', async () => {
+    let details = 0;
+    const withPulls: RequestFn = async (route, params) => {
+      if (route !== 'GET /repos/{owner}/{repo}/pulls/{pull_number}') return request(route, params);
+      details++;
+      return {
+        status: 200,
+        headers: {},
+        data: { number: params.pull_number, draft: false, merged_at: null, head: { sha: 'abc' } },
+      };
+    };
+    svc = makeService({ request: withPulls });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    expect(details).toBe(0); // the first poll fetches details lazily
+
+    ghIssues.push({ ...issue(5, new Date().toISOString()), pull_request: {} } as GhIssue);
+    etag++;
+    await svc.pollOnce(repo.id);
+    expect(details).toBe(1);
+    // Another change: #5 comes back too (the next poll re-reads a little before the last one,
+    // and a catch-up re-reads whole pages), but it hasn't changed, so no second details call.
+    ghIssues.push(issue(6, new Date().toISOString()));
+    etag++;
+    await svc.pollOnce(repo.id);
+    expect(details).toBe(1);
+    await settle();
+  });
+
   it('backs off after poll failures instead of retrying every tick', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();
