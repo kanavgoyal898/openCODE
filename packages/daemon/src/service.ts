@@ -751,7 +751,17 @@ export class DaemonService {
         };
       }),
       'repos.update': h(z.object({ id: Id, patch: UpdateRepoSchema }).strict(), ({ id, patch }) => {
+        const was = getRepo(db, id);
         const repo = updateRepo(db, id, patch);
+        if (repo.settings.paused && !was.settings.paused) {
+          // A paused repo spends nothing: drop its waiting background work. The items keep their
+          // queued marker, so resumeHeld runs them once the repo is resumed. A job already running
+          // finishes, and what the user asked for still runs.
+          for (const group of [`repo:${id}`, `poll:${id}`]) {
+            this.queue.cancelGroup(group, 'The repo was paused', 'background');
+          }
+          this.budgetHeld = true;
+        }
         changed(id);
         return repo;
       }),

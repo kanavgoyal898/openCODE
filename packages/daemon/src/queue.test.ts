@@ -28,6 +28,21 @@ describe('JobQueue', () => {
     expect(q.stats).toEqual({ running: 0, pending: 0, active: [] });
   });
 
+  it('cancels only the pending jobs of one priority in a group when asked', async () => {
+    const q = new JobQueue(1);
+    const a = gate('a');
+    const running = q.enqueue({ key: 'a', group: 'g', priority: 'background', run: a.run });
+    const bg = q.enqueue({ key: 'b', group: 'g', priority: 'background', run: async () => 'b' });
+    const user = q.enqueue({ key: 'c', group: 'g', priority: 'user', run: async () => 'c' });
+    const other = q.enqueue({ key: 'd', group: 'h', priority: 'background', run: async () => 'd' });
+    expect(q.cancelGroup('g', 'paused', 'background')).toBe(1);
+    await expect(bg).rejects.toThrow('paused');
+    a.release();
+    expect(await running).toBe('a'); // running jobs are unaffected
+    expect(await user).toBe('c');
+    expect(await other).toBe('d');
+  });
+
   it('runs io jobs (polls) in their own lane, never behind busy Claude slots', async () => {
     const q = new JobQueue(2);
     const a = gate('a');

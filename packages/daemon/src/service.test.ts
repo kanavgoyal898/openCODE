@@ -511,6 +511,32 @@ describe('repos.add + polling', () => {
     expect(getItem(h.db, held.id)).toMatchObject({ status: 'analyzed', queuedAt: null });
   });
 
+  it('pausing holds queued background work (keeping its marker) but lets a running job finish', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+
+    // Two new issues: one job runs (stuck in Claude), the other waits behind it (same repo).
+    etag++;
+    ghIssues.push(issue(7, new Date().toISOString()), issue(8, new Date().toISOString()));
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 2 });
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: true } } });
+    release();
+    await settle();
+    const byNumber = (n: number) => listItems(h.db).find((i) => i.number === n)!;
+    const statuses = [byNumber(7), byNumber(8)].map((i) => (i.queuedAt ? 'held' : i.status));
+    expect(statuses.sort()).toEqual(['analyzed', 'held']);
+
+    await call('repos.update', { id: repo.id, patch: { settings: { paused: null } } });
+    expect(svc.resumeHeld()).toBe(1);
+    await settle();
+    expect([byNumber(7).status, byNumber(8).status]).toEqual(['analyzed', 'analyzed']);
+  });
+
   it('resumes held work at the next local day', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
