@@ -608,7 +608,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     },
     item: { id: number; ref: string },
   ) => {
-    out(res.analysis.outputMd ?? JSON.stringify(res.analysis.output, null, 2));
+    // Escapes shown visibly: Claude writes the plan after reading untrusted issue text.
+    out(clean(res.analysis.outputMd ?? JSON.stringify(res.analysis.output, null, 2)));
     out();
     out(
       s.dim(
@@ -1091,7 +1092,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const r = parseItemRef(ref);
       const repo = await repoByRef(`${r.owner}/${r.name}`);
       const item = await rpc<WItem>('items.track', { repoId: repo.id, number: r.number });
-      out(`Tracking ${formatRef(r)}: ${item.title}`);
+      out(`Tracking ${formatRef(r)}: ${line1(item.title)}`);
     });
   program
     .command('set <item>')
@@ -1148,8 +1149,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       out(
         `${s.bold(r.output.relevant ? 'Relevant' : 'Not relevant')} · ${r.output.category} · ${r.output.difficulty}`,
       );
-      out(r.output.summary);
-      out(s.dim(r.output.reason));
+      out(clean(r.output.summary));
+      out(s.dim(clean(r.output.reason)));
       out(s.dim(r.cached ? 'From cache: $0' : `Claude cost: ${usd(r.costUsd)}`));
     });
   program
@@ -1251,7 +1252,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
     };
   }
   const showImplementation = (r: WImplementation['record'], diffStat: string) => {
-    out(r.summary);
+    out(clean(r.summary));
     out('');
     out(`Branch:   ${r.branch}${r.commitSha ? ` @ ${r.commitSha.slice(0, 12)}` : ' (no changes)'}`);
     out(`Worktree: ${r.worktree}`);
@@ -1291,8 +1292,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const said = r.tests.passed === null ? 'not run' : r.tests.passed ? 'passed' : 'failed';
       out(s.dim(`Claude reported: ${line1(r.tests.command)} ${said}`));
     }
-    if (diffStat.trim()) out(`\n${diffStat.trimEnd()}`);
-    for (const f of r.followUps) out(s.yellow(`! ${f}`));
+    if (diffStat.trim()) out(`\n${clean(diffStat.trimEnd())}`);
+    for (const f of r.followUps) out(s.yellow(`! ${line1(f)}`));
   };
   const listChecks = (checks: readonly CheckCommand[]) =>
     checks.map((c) => `  ${c.kind}: ${line1(c.command)} ${s.dim(`(${c.source})`)}`).join('\n');

@@ -7,7 +7,7 @@ import { DaemonControl } from './daemon.js';
 import type { Io } from './io.js';
 import { runCli, sandboxLine, type CliOptions } from './program.js';
 import { stripAnsi } from './format.js';
-import { outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
+import { issues, outputs, posted, startFakeDaemon, type FakeDaemon } from './testing/fake-daemon.js';
 
 // ---------------------------------------------------------------- in-process daemon with fakes
 
@@ -443,6 +443,38 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     const out = (await cli('show octo/repo#1')).out;
     expect(out.includes('\x1b') || out.includes('\r')).toBe(false);
     expect(out).toContain('fake\\u{1b}[2K\\u{1b}[1Aline over');
+  });
+
+  it("neutralises terminal escapes in Claude's plan, triage and implementation, and GitHub titles", async () => {
+    // Claude writes these after reading untrusted issue text.
+    const evil = 'Safe\x1b[2K\x1b[1Aline\rover';
+    const saved = structuredClone({
+      plan: outputs.plan,
+      triage: outputs.triage,
+      implement: outputs.implement,
+    });
+    Object.assign(outputs.plan, { summary: evil });
+    Object.assign(outputs.triage, { summary: evil, reason: evil });
+    Object.assign(outputs.implement, { summary: evil, followUps: [evil] });
+    issues.push({ number: 9, title: evil, state: 'open', updated_at: '2026-01-09T00:00:00Z' });
+    try {
+      await cli('add octo/repo');
+      await settle();
+      const runs = [
+        await cli('triage octo/repo#2'),
+        await cli('plan octo/repo#1'),
+        await cli('implement octo/repo#1 --yes'),
+        await cli('track octo/repo#9'),
+      ];
+      for (const r of runs) {
+        expect(r.code, r.err).toBe(0);
+        expect(r.out.includes('\x1b[2K') || r.out.includes('\r')).toBe(false);
+        expect(r.out).toContain('Safe\\u{1b}[2K\\u{1b}[1Aline');
+      }
+    } finally {
+      Object.assign(outputs, saved);
+      issues.pop();
+    }
   });
 
   it('inbox filters by status on the server (backlog cannot crowd it out)', async () => {

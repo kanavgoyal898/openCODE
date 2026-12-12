@@ -92,18 +92,20 @@ const request: RequestFn = async (route, params) => {
       },
     };
   }
+  const asGitHub = (i: Record<string, unknown>) => ({
+    labels: [],
+    ...i,
+    html_url: `https://github.com/octo/repo/issues/${i.number}`,
+    comments: threadComments[i.number as number]?.length ?? 0,
+    user: { login: 'a', type: 'User' },
+  });
   if (route === 'GET /repos/{owner}/{repo}/issues') {
-    return {
-      status: 200,
-      headers: {},
-      data: issues.map((i) => ({
-        labels: [],
-        ...i,
-        html_url: `https://github.com/octo/repo/issues/${i.number}`,
-        comments: threadComments[i.number as number]?.length ?? 0,
-        user: { login: 'a', type: 'User' },
-      })),
-    };
+    return { status: 200, headers: {}, data: issues.map(asGitHub) };
+  }
+  if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}') {
+    const i = issues.find((x) => x.number === params.issue_number);
+    if (!i) throw Object.assign(new Error('Not Found'), { status: 404 });
+    return { status: 200, headers: {}, data: asGitHub(i) };
   }
   if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/comments') {
     const delay = threadDelayMs[params.issue_number as number];
