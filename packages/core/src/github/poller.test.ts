@@ -77,14 +77,17 @@ describe('pollRepo', () => {
     const start = Date.parse('2026-12-04T10:00:00Z');
     const lastPolledAt = new Date(start);
     const at = (n: number) => new Date(start + n * 60_000).toISOString();
-    /** A GitHub that honours sort=updated, direction, since and paging (100 per page). */
+    /**
+     * A GitHub that honours sort=updated, direction, since and paging (100 per page). `since` is
+     * exclusive, as GitHub documents it ("updated after").
+     */
     const github = (times: Map<number, string>, before?: (call: number) => void): RequestFn => {
       let calls = 0;
       return vi.fn<RequestFn>(async (_route, p) => {
         before?.(++calls);
         const since = typeof p.since === 'string' ? Date.parse(p.since) : -Infinity;
         const all = [...times]
-          .filter(([, t]) => Date.parse(t) >= since)
+          .filter(([, t]) => Date.parse(t) > since)
           .sort(([a, ta], [b, tb]) => Date.parse(ta) - Date.parse(tb) || a - b)
           .map(([n]) => n);
         if (p.direction === 'desc') all.reverse();
@@ -158,7 +161,22 @@ describe('pollRepo', () => {
     it('survives an empty page that still has a next link', async () => {
       const request = vi.fn<RequestFn>().mockResolvedValue(ok([], { etag: 'e1', link: '<x>; rel="next"' }));
       const r = await pollRepo(request, { owner: 'o', name: 'r', lastPolledAt, maxPages: 1 });
-      expect(r).toMatchObject({ status: 'ok', items: [], truncated: true });
+      // Nothing fetched, so the next poll must try the same window again.
+      expect(r).toMatchObject({
+        status: 'ok',
+        items: [],
+        truncated: true,
+        etag: null,
+        polledAt: lastPolledAt,
+      });
+    });
+
+    it('misses nothing when a page ends partway through one second', async () => {
+      // #99-#103 share a second, and the first oldest-first page ends at #100.
+      const times = minutes(350);
+      for (const n of [100, 101, 102, 103]) times.set(n, at(99));
+      const r = await pollRepo(github(times), { owner: 'o', name: 'r', lastPolledAt, maxPages: 2 });
+      expect(numbers(r)).toEqual(range(1, 350));
     });
   });
 
