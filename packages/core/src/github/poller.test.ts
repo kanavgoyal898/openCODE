@@ -171,6 +171,15 @@ describe('pollRepo', () => {
       });
     });
 
+    it('retries the window when the first oldest-first page is empty', async () => {
+      const full = github(minutes(150));
+      const request = vi.fn<RequestFn>(async (route, p) =>
+        p.direction === 'asc' ? ok([], { link: '<x>; rel="next"' }) : full(route, p),
+      );
+      const r = await pollRepo(request, { owner: 'o', name: 'r', lastPolledAt, maxPages: 1 });
+      expect(r).toMatchObject({ truncated: true, etag: null, polledAt: lastPolledAt });
+    });
+
     it('misses nothing when a page ends partway through one second', async () => {
       // #99-#103 share a second, and the first oldest-first page ends at #100.
       const times = minutes(350);

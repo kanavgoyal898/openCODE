@@ -557,6 +557,39 @@ describe('repos.add + polling', () => {
     await settle();
   });
 
+  it('keeps a merged PR merged when a poll re-reads it unchanged', async () => {
+    // The issues API can omit merged_at; only the details call says the PR was merged.
+    const withPulls: RequestFn = async (route, params) =>
+      route === 'GET /repos/{owner}/{repo}/pulls/{pull_number}'
+        ? {
+            status: 200,
+            headers: {},
+            data: {
+              number: params.pull_number,
+              draft: false,
+              merged_at: '2026-01-02T00:00:00Z',
+              head: { sha: 'abc' },
+            },
+          }
+        : request(route, params);
+    svc = makeService({ request: withPulls });
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    ghIssues.push({
+      ...issue(5, new Date().toISOString(), { state: 'closed' }),
+      pull_request: {},
+    } as GhIssue);
+    etag++;
+    await svc.pollOnce(repo.id);
+    const pr = () => listItems(h.db).find((i) => i.number === 5)!;
+    expect(pr().state).toBe('merged');
+    ghIssues.push(issue(6, new Date().toISOString())); // #5 is re-read with the same updated_at
+    etag++;
+    await svc.pollOnce(repo.id);
+    expect(pr().state).toBe('merged');
+    await settle();
+  });
+
   it('backs off after poll failures instead of retrying every tick', async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();

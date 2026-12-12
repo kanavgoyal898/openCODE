@@ -129,7 +129,12 @@ export async function pollRepo(request: RequestFn, input: PollInput): Promise<Po
       seen.add(item.number);
     }
     const last = got.at(-1)?.ghUpdatedAt.getTime();
-    if (last === undefined) break; // an empty page with a next link: try again next poll
+    // An empty page with a next link (GitHub lagging): continue from what was fetched, or retry
+    // the whole window when nothing was, rather than step past a second unread.
+    if (last === undefined) {
+      if (since === cutoff) return retry;
+      break;
+    }
     if (!hasNextPage(res.headers.link)) return { status: 'ok', etag, items, polledAt, truncated: false };
     if (last - 1000 > since) [since, page] = [last - 1000, 1];
     else page++;
