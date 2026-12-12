@@ -19,6 +19,14 @@ describe('buildSelfReviewPrompt', () => {
     expect(p.length).toBeLessThan(diff.length);
   });
 
+  it('keeps hidden characters visible and bounds the file list', () => {
+    const p = buildSelfReviewPrompt({ ...base, diff: fileDiff('a.ts', '+x\u200By\u202E'), files: ['a.ts'] });
+    expect(p).toContain('+x\\u{200b}y\\u{202e}');
+    const files = Array.from({ length: 30_000 }, (_, i) => `vendor/pkg/file-${i}.js`);
+    const big = buildSelfReviewPrompt({ ...base, diff: 'x'.repeat(70_000), files });
+    expect(big.length).toBeLessThan(90_000);
+  });
+
   it('includes a short diff whole', () => {
     const p = buildSelfReviewPrompt({
       ...base,

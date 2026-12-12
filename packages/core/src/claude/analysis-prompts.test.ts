@@ -106,6 +106,14 @@ describe('prompts', () => {
     expect(buildPlanPrompt(prCtx({ diff: null, files: ['a.ts'] }))).toMatch(
       /too large[\s\S]*<pr_files>|<pr_files>[\s\S]*too large/,
     );
+    // Hidden characters in the change stay visible, so a review can flag them (Trojan Source).
+    const hidden = buildPlanPrompt(prCtx({ diff: '+if (ok\u202E) {}\n+x\u200By', files: ['a\u2066.ts'] }));
+    expect(hidden).toContain('+if (ok\\u{202e}) {}');
+    expect(hidden).toContain('+x\\u{200b}y');
+    expect(hidden).toContain('a\\u{2066}.ts');
+    // A cut file list says it is incomplete.
+    const many = Array.from({ length: 2_000 }, (_, i) => `src/file-${i}.ts`);
+    expect(buildPlanPrompt(prCtx({ diff: null, files: many }))).toMatch(/list (is|was) cut|not every/i);
     // Triage stays cheap: no diff there.
     expect(buildTriagePrompt(prCtx({ diff: '+fixed line', files: ['a.ts'] }))).not.toContain('+fixed line');
   });

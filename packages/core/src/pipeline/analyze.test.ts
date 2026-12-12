@@ -445,6 +445,27 @@ describe('planItem', () => {
     expect(res.drafts.find((d) => d.type === 'review')!.body).toContain('**Verdict: Request changes**');
   });
 
+  it("refines a PR plan with the PR's current change when its head moved since", async () => {
+    git(src, 'switch', '-qc', 'feature');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'export const x = 1;\n'));
+    git(src, 'switch', '-q', 'main');
+    const pr = addIssue({ number: 2, pull_request: {} });
+    await planItem(deps, pr.id);
+    const lastPrompt = () => callsFor(PlanOutputSchema).at(-1)![0].prompt;
+
+    // Same head: the resumed session already has the change.
+    await refineItem(deps, pr.id, 'Shorter, please');
+    expect(lastPrompt()).not.toContain('+export const x');
+
+    // The author pushed again: the run has no Bash to see it, so the new change is sent.
+    git(src, 'switch', '-q', 'feature');
+    git(src, 'update-ref', 'refs/pull/2/head', commit('feature.ts', 'export const x = 2;\n'));
+    git(src, 'switch', '-q', 'main');
+    await refineItem(deps, pr.id, 'Check the latest push');
+    expect(lastPrompt()).toMatch(/moved/);
+    expect(lastPrompt()).toMatch(/<pr_diff>[\s\S]*\+export const x = 2;/);
+  });
+
   it('analyses every PR in one shared worktree, each at its own head', async () => {
     // One worktree per PR would keep a full checkout of the repo for every PR ever analysed.
     const heads: string[] = [];
