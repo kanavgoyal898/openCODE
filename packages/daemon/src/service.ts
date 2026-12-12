@@ -317,7 +317,9 @@ export class DaemonService {
     const tick = () => {
       this.resumeHeld();
       for (const repo of listRepos(this.o.db)) {
-        if (!repo.settings.paused && this.pollDue(repo)) this.background(this.pollJob(repo.id, 'background'));
+        // pollJob throws for a repo being removed, and a throw here is uncaught (setInterval).
+        if (repo.settings.paused || this.removing.has(repo.id) || !this.pollDue(repo)) continue;
+        this.background(this.pollJob(repo.id, 'background'));
       }
     };
     tick();
