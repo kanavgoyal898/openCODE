@@ -158,19 +158,31 @@ export async function ensureProfile(o: EnsureProfileOptions): Promise<EnsureProf
     throw err;
   }
 
-  const profile = saveGeneratedProfile(
-    o.db,
-    {
+  let profile: ReturnType<typeof saveGeneratedProfile>;
+  try {
+    profile = saveGeneratedProfile(
+      o.db,
+      {
+        repoId: o.repoId,
+        commitSha: headSha,
+        profileMd: renderProfileMd(result.data!, { owner, name, commitSha: headSha }),
+        commands: result.data!.commands,
+        claudeSessionId: result.sessionId,
+        model: o.model,
+        costUsd: result.costUsd,
+      },
+      { force: o.force },
+    );
+  } catch (err) {
+    // Claude was paid even if its profile isn't kept (e.g. the user edited it meanwhile).
+    recordEvent(o.db, {
+      type: 'claude.run',
       repoId: o.repoId,
-      commitSha: headSha,
-      profileMd: renderProfileMd(result.data!, { owner, name, commitSha: headSha }),
-      commands: result.data!.commands,
-      claudeSessionId: result.sessionId,
-      model: o.model,
       costUsd: result.costUsd,
-    },
-    { force: o.force },
-  );
+      detail: { stage: 'profile', action: decision.action, model: o.model, saved: false },
+    });
+    throw err;
+  }
   recordEvent(o.db, {
     type: decision.action === 'refresh' ? 'profile.refreshed' : 'profile.built',
     repoId: o.repoId,

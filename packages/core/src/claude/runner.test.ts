@@ -164,6 +164,20 @@ describe('runClaude', () => {
     expect(echoed.input).toMatch(/did not match the required JSON schema/);
   });
 
+  it('gives the repair only what is left of the run cap, and skips it when too little is left', async () => {
+    const r = await runClaude({ ...base, schema: Out, maxBudgetUsd: 0.05, env: withMode('bad-then-good') });
+    const argv: string[] = JSON.parse(r.text).argv;
+    expect(argv[argv.indexOf('--max-budget-usd') + 1]).toBe('0.04'); // 0.05 cap - 0.01 spent
+
+    const err = await runClaude({
+      ...base,
+      schema: Out,
+      maxBudgetUsd: 0.015,
+      env: withMode('always-bad'),
+    }).catch((e) => e);
+    expect(err).toMatchObject({ subtype: 'schema_mismatch', costUsd: 0.01, sessionId: 'sess-1' });
+  });
+
   it('gives up after one repair, carrying the spent cost', async () => {
     const err = await runClaude({ ...base, schema: Out, env: withMode('always-bad') }).catch((e) => e);
     expect(err).toBeInstanceOf(ClaudeRunError);

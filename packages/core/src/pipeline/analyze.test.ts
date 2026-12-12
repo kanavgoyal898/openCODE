@@ -25,7 +25,7 @@ import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
 import { latestAnalysisOf, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
-import { getItem, updateItem, upsertItem } from '../store/items.js';
+import { deleteItem, getItem, updateItem, upsertItem } from '../store/items.js';
 import { acceptNote, addNote } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { createRepo, updateRepo, type Repo } from '../store/repos.js';
@@ -202,6 +202,35 @@ describe('triageItem', () => {
         .all()
         .map((e) => [e.type, e.costUsd]),
     ).toEqual([['claude.run_failed', 0.02]]);
+    expect(deps.ledger.reservedUsd).toBe(0);
+  });
+
+  it('records the cost when the item is deleted during the run, whether it succeeds or fails', async () => {
+    const spent = () =>
+      h.db
+        .select()
+        .from(events)
+        .all()
+        .map((e) => [e.type, e.itemId, e.costUsd]);
+    const inner = runner.getMockImplementation()!;
+    const deleting = (id: number, fail: boolean) =>
+      runner.mockImplementation(async (o) => {
+        const r = await inner(o);
+        if (o.schema !== TriageOutputSchema) return r;
+        deleteItem(h.db, id); // e.g. the user deletes it in the dashboard meanwhile
+        if (fail) throw new ClaudeRunError('boom', 'error_during_execution', 0.02, 's');
+        return r;
+      });
+
+    const a = addIssue({ number: 1 });
+    deleting(a.id, false);
+    await expect(triageItem(deps, a.id)).rejects.toThrow();
+    expect(spent()).toContainEqual(['claude.run', null, 0.05]);
+
+    const b = addIssue({ number: 2 });
+    deleting(b.id, true);
+    await expect(triageItem(deps, b.id)).rejects.toThrow('boom');
+    expect(spent()).toContainEqual(['claude.run_failed', null, 0.02]);
     expect(deps.ledger.reservedUsd).toBe(0);
   });
 });

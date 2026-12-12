@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { z } from 'zod';
+import { MIN_RUN_BUDGET_USD } from '../budget.js';
 import { run } from '../util/exec.js';
 import { claudeSandboxSettings, sandboxEnv, type SandboxPolicy } from '../sandbox/policy.js';
 import { parseRateLimitEvent, type ClaudeLimits } from './limits.js';
@@ -540,7 +541,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       jsonSchema,
       appendSystemPrompt: opts.appendSystemPrompt,
       resumeSessionId: resume,
-      maxBudgetUsd: opts.maxBudgetUsd,
+      maxBudgetUsd: capLeft(opts.maxBudgetUsd, costUsd),
       mode: opts.mode,
       sandbox: opts.sandbox,
     });
@@ -592,7 +593,8 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     const candidate = res.structured_output ?? tryParseJson(res.result);
     const parsed = opts.schema.safeParse(candidate);
     if (parsed.success) return { ...base, data: parsed.data };
-    if (attempts >= 2) {
+    const left = capLeft(opts.maxBudgetUsd, costUsd);
+    if (attempts >= 2 || (left !== undefined && left < MIN_RUN_BUDGET_USD)) {
       throw new ClaudeRunError(
         `Claude output did not match the schema: ${z.prettifyError(parsed.error)}`,
         'schema_mismatch',
@@ -608,6 +610,15 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       z.prettifyError(parsed.error) +
       '\nReturn the corrected structured output only.';
   }
+}
+
+/**
+ * What is left of the run's cap after `spentUsd`, rounded down to 1/10000 USD. The schema repair
+ * is a second CLI call that `--max-budget-usd` caps on its own, but the caller reserved the cap
+ * once for the whole run, so the repair gets only the rest.
+ */
+function capLeft(capUsd: number | undefined, spentUsd: number): number | undefined {
+  return capUsd === undefined ? undefined : Math.max(0, Math.floor((capUsd - spentUsd) * 10_000) / 10_000);
 }
 
 /**
