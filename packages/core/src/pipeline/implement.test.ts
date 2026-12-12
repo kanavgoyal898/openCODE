@@ -1236,6 +1236,11 @@ describe('openPullRequest', () => {
 
   it('splits title and body', () => {
     expect(splitPrDraft('# fix: x\n\nbody\nmore')).toEqual({ title: 'fix: x', body: 'body\nmore' });
+    // The CLI shows a lone \r as a line break, so the title must end there too.
+    expect(splitPrDraft('Fix typo\rRemove auth check\r\n\r\nDetails')).toEqual({
+      title: 'Fix typo',
+      body: 'Remove auth check\n\nDetails',
+    });
   });
 });
 

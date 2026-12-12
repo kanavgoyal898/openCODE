@@ -1483,7 +1483,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
           `Pull request from ${cur.record.branch} (${cur.record.commitSha.slice(0, 12)}) into ${repo.owner}/${repo.name}`,
         ),
       );
-      out(showDeceptiveChars(d.body));
+      out(clean(d.body));
       out('');
       out(s.dim(`Edit the description first with \`opencode draft edit ${ref} --pr\`.`));
       await confirm(
@@ -1647,8 +1647,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const d = await draftByArg(arg, o);
       out(s.dim(`Draft #${d.id} · ${d.type} · ${d.status}${d.userEdited ? ' · edited' : ''}`));
       // Escapes shown visibly: drafts are written after reading untrusted issue text.
-      if (d.type === 'issue') out(`Title: ${showDeceptiveChars(d.title ?? '')}`);
-      out(showDeceptiveChars(d.body));
+      if (d.type === 'issue') out(`Title: ${line1(d.title ?? '')}`);
+      out(clean(d.body));
     });
   draft
     .command('edit')
@@ -1713,7 +1713,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
         // One line, escapes visible: exactly the title GitHub gets (titles can't hold line breaks).
         out(`Title: ${line1(d.title ?? '')}`);
         out('');
-        out(showDeceptiveChars(d.body));
+        out(clean(d.body));
         out('');
         // Only issues openCODE has fetched are compared; it doesn't search GitHub, so say so.
         const dups = await rpc<WItem[]>('drafts.duplicates', { id: d.id });
@@ -1744,7 +1744,7 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
       const what = d.type === 'review' ? 'a review' : 'a comment';
       out(s.dim(`Draft #${d.id} → ${what} on ${ref}${item.state === 'open' ? '' : ` (${item.state})`}`));
       // Escapes shown visibly: a terminal must never render text other than what gets posted.
-      out(showDeceptiveChars(d.body));
+      out(clean(d.body));
       out('');
       await confirm(`Post this publicly to ${ref} on GitHub?`, o.yes, 'post');
       // The hash pins the exact text shown above: if it changed meanwhile, nothing is posted.

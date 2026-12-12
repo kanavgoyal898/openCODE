@@ -230,6 +230,29 @@ describe('opencode CLI (end-to-end over RPC)', () => {
     expect((await cli('drafts --status posted')).out).toContain(`#${draftId}`);
   });
 
+  it('shows a lone carriage return as a line break, so it cannot hide text before approval', async () => {
+    posted.length = 0;
+    // GitHub renders a lone \r as a line break; a terminal would write the next text over the line.
+    outputs.plan.commentDraft = 'Here is my token: abc\rThanks, looks good!';
+    outputs.plan.proposedIssues = [{ title: 'Hidden\rShown', body: 'Secret\rVisible', evidence: 'x' }];
+    await cli('add octo/repo');
+    await settle();
+    const planned = (await cli('plan octo/repo#1')).out;
+    const comment = /Draft #(\d+) \(comment\)/.exec(planned)?.[1] ?? /Draft #(\d+)/.exec(planned)![1];
+    const issue = /Draft #(\d+) \(issue\)/.exec(planned)![1];
+
+    for (const r of [await cli(`draft post ${comment}`), await cli(`draft show ${comment}`)]) {
+      expect(r.out).not.toContain('\r');
+      expect(r.out).toContain('Here is my token: abc\nThanks, looks good!');
+    }
+    for (const r of [await cli(`draft post ${issue}`), await cli(`draft show ${issue}`)]) {
+      expect(r.out).not.toContain('\r');
+      expect(r.out).toContain('Title: Hidden Shown');
+      expect(r.out).toContain('Secret\nVisible');
+    }
+    expect(posted).toHaveLength(0);
+  });
+
   it('finds a draft by its item, refusing to guess', async () => {
     posted.length = 0;
     await cli('add octo/repo');

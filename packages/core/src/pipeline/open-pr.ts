@@ -42,9 +42,12 @@ const RepoInfo = z.object({
 const Fork = z.object({ name: z.string(), owner: Login });
 const Pull = z.object({ number: z.number(), html_url: z.url() });
 
-/** Split a PR description draft into title (first line) and body. */
+/**
+ * Split a PR description draft into title (first line) and body. A lone \r ends a line too, as
+ * it does when the CLI and the dashboard show the draft for approval.
+ */
 export function splitPrDraft(text: string): { title: string; body: string } {
-  const [first = '', ...rest] = text.trim().split('\n');
+  const [first = '', ...rest] = text.trim().split(/\r\n?|\n/);
   return { title: first.replace(/^#+\s*/, '').trim(), body: rest.join('\n').trim() };
 }
 
