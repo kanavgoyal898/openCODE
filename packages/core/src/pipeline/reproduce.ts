@@ -132,9 +132,11 @@ export async function reproduceItem(
     perRunUsd: deps.config.budget.perRunUsd,
   });
   const label = worktreeLabel(item);
-  const ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
+  // Inside the try, so a failure making it still releases the reservation.
+  let ghConfig: string | undefined;
   let sandbox: RunSandbox | undefined;
   try {
+    ghConfig = mkdtempSync(join(tmpdir(), 'opencode-nogh-'));
     const worktree = await mirror.worktree(label, baseSha);
     sandbox = prepareSandbox(deps, sandboxed, { worktree, repoRoot: mirror.root });
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
@@ -273,7 +275,7 @@ export async function reproduceItem(
     return { analysis, record, cached: false, costUsd: result.costUsd, suggestions };
   } finally {
     reservation.release();
-    rmSync(ghConfig, { recursive: true, force: true });
+    if (ghConfig) rmSync(ghConfig, { recursive: true, force: true });
     sandbox?.cleanup();
     // Always: a reproduction leaves nothing behind on disk but its record.
     await mirror.removeWorktree(label).catch(() => {});
