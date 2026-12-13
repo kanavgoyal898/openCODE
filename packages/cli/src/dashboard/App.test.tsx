@@ -449,6 +449,31 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('says when a cached reproduction asked for again was replaced by a newer one', async () => {
+    await addRepo();
+    const ui = mount({ rows: 60, edit: async () => 'Try it on Windows paths' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('b  reproduce the bug first');
+    await ui.press('+', 'b');
+    await ui.waitFor('  Try it on Windows paths');
+    await ui.press('y');
+    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    await ui.waitFor('reproduced: the command fails with the reported'); // the detail has it
+    await ui.press('b');
+    await ui.waitFor('F  run Claude again');
+    await ui.press('F'); // a newer, plain reproduction
+    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    // The same instructions again: the cache answers, and says a newer one is current.
+    await ui.press('+', 'b');
+    await ui.waitFor('  Try it on Windows paths');
+    await ui.press('y');
+    await ui.waitFor('That was an earlier reproduction: a newer one is current.');
+    ui.app.unmount();
+  });
+
   it('plans, then posts the draft only after showing it and getting y', async () => {
     await addRepo();
     const ui = mount();

@@ -900,6 +900,7 @@ export function Dashboard(props: DashboardProps) {
             cached: boolean;
             costUsd: number;
             suggestions?: unknown[];
+            supersededBy?: number;
           }>('reproduce.run', {
             itemId: c.itemId,
             force: variant === 'force',
@@ -909,7 +910,7 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(c.itemId, c.instructions);
           const verdict = reproductionVerdictText(r.record);
           return verdict
-            ? `${verdict} (${cost(r)}). See the detail pane.${suggestedToast(r)}`
+            ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction')} See the detail pane.${suggestedToast(r)}`
             : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
         });
       case 'runChecks':
