@@ -80,6 +80,7 @@ import { repoPanelLines, type RepoDetailsView } from './repo-panel.js';
 import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './memory.js';
 import type { MouseListener } from './mouse.js';
 import {
+  busyLine,
   initialState,
   reducer,
   type Action,
@@ -130,6 +131,9 @@ const PROMPT: Record<PromptKind, { title: string; hint: string }> = {
   note: { title: 'New note', hint: 'a fact Claude should know, e.g. tests need NODE_ENV=test' },
   addRepo: { title: 'Watch a repo', hint: 'owner/name' },
 };
+
+/** A prompt's label: a question stands as it is, anything else gets a colon. */
+const promptLabel = (title: string) => (title.endsWith('?') ? title : `${title}:`);
 
 export function Dashboard(props: DashboardProps) {
   const { exit, suspendTerminal } = useApp();
@@ -201,6 +205,15 @@ export function Dashboard(props: DashboardProps) {
     t.unref?.();
     return () => clearInterval(t);
   }, []);
+  // While an action runs, its elapsed time in the status line counts every second. A clock of its
+  // own, so the per-minute views (detail, memory) aren't rebuilt each second.
+  const [busyClock, setBusyClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (ui.busy === null) return;
+    const t = setInterval(() => setBusyClock(Date.now()), 1_000);
+    t.unref?.();
+    return () => clearInterval(t);
+  }, [ui.busy]);
 
   // ------------------------------------------------------------ connection
 
@@ -744,7 +757,7 @@ export function Dashboard(props: DashboardProps) {
       if (!conn) return toast('Not connected to the daemon.', 'error');
       if (busy.current) return toast('Still working on the last action.', 'error');
       busy.current = true;
-      dispatch({ type: 'busy', text: label });
+      dispatch({ type: 'busy', text: label, at: Date.now() });
       try {
         const msg = await fn(conn);
         if (msg) toast(msg, 'success');
@@ -1743,7 +1756,7 @@ export function Dashboard(props: DashboardProps) {
   const footer = (
     <Box flexDirection="column" width={columns}>
       <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, ui.busy)}>
-        {ui.busy ? `⋯ ${ui.busy}…` : ui.toast ? ui.toast.text : ' '}
+        {busyLine(ui, Math.max(busyClock, Date.now())) ?? (ui.toast ? ui.toast.text : ' ')}
       </Text>
       <Text dimColor wrap="truncate-end">
         {ui.mode.type === 'memory'
@@ -1891,7 +1904,7 @@ export function Dashboard(props: DashboardProps) {
     );
     const counts = repo ? overview?.counts[repo.id]?.byKind : undefined;
     const tabs = (
-      <Text>
+      <Text wrap="truncate-end">
         {KINDS.map((k, n) => (
           // The gap between tabs stays outside the underline, so it marks only the tab's own words.
           <Text key={k}>
@@ -1901,9 +1914,17 @@ export function Dashboard(props: DashboardProps) {
             </Text>
           </Text>
         ))}
-        {ui.filter ? <Text color="yellow"> filter: {ui.filter}</Text> : null}
       </Text>
     );
+    // The filter gets a line of its own: on the tabs line it would wrap in a narrow pane and push
+    // the list down by a line the window below doesn't count.
+    const filterLine = ui.filter ? (
+      <Text color="yellow" wrap="truncate-end">
+        filter: {ui.filter}
+      </Text>
+    ) : null;
+    /** Lines above the list: the tabs, and the filter when one is applied. */
+    const listTop = ui.filter ? 2 : 1;
     const numWidth = Math.max(1, ...rows.map((r) => (r.type === 'item' ? String(r.item.number).length : 0)));
     // Rows are one or two lines (a long title wraps), so the window is counted in lines.
     const itemWindow = windowByHeight(
@@ -1911,12 +1932,12 @@ export function Dashboard(props: DashboardProps) {
         r.type === 'item'
           ? Math.min(
               rowText(r.item, line1(r.item.title), itemsWidth - 4, numWidth).title.length,
-              innerHeight - 1,
+              innerHeight - listTop,
             )
           : 1,
       ),
       ui.rowIndex,
-      innerHeight - 1,
+      innerHeight - listTop,
     );
     const itemPane = (
       <Pane
@@ -1930,6 +1951,7 @@ export function Dashboard(props: DashboardProps) {
         focused={ui.pane === 'items'}
       >
         {tabs}
+        {filterLine}
         {rows.slice(itemWindow.start, itemWindow.end).map((r, n) => {
           const index = itemWindow.start + n;
           return (
@@ -1941,7 +1963,7 @@ export function Dashboard(props: DashboardProps) {
               triage={r.type === 'item' ? triage[r.item.id] : undefined}
               width={itemsWidth - 4}
               numWidth={numWidth}
-              maxLines={innerHeight - 1}
+              maxLines={innerHeight - listTop}
             />
           );
         })}
@@ -1979,7 +2001,7 @@ export function Dashboard(props: DashboardProps) {
         <Box flexDirection="column" width={columns}>
           <Text wrap="truncate-end">
             <Text bold color="cyan">
-              {PROMPT[ui.mode.prompt].title}:{' '}
+              {promptLabel(PROMPT[ui.mode.prompt].title)}{' '}
             </Text>
             {ui.mode.value}
             <Text inverse> </Text>

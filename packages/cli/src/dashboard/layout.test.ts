@@ -8,6 +8,8 @@ describe('pane layout', () => {
     expect(l.repos).toBe(30); // the minimum
     expect(l.repos + l.items + l.detail).toBe(140);
     expect(l.detail).toBeGreaterThan(l.items);
+    // The detail wraps long text, so it gets three fifths of the room beside the repos.
+    expect([l.items, l.detail]).toEqual([44, 66]);
     expect(paneLayout(140, 'items', 34).repos).toBe(38); // the names plus border and padding
     expect(paneLayout(140, 'items', 60).repos).toBe(40); // the maximum
   });
