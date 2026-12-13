@@ -569,13 +569,22 @@ export class DaemonService {
         // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
         // Claude error, whose cost is already recorded) is not retried automatically.
         if (err instanceof BudgetExceededError) this.budgetHeld = true;
-        else clearItemQueued(this.o.db, itemId);
+        else this.doneProcessing(itemId);
         throw err;
       }
-      clearItemQueued(this.o.db, itemId);
+      this.doneProcessing(itemId);
       this.afterProcess(itemId, outcome);
       return outcome;
     });
+  }
+
+  /**
+   * Processing of the item ended: clear its marker, unless newer activity queued another job for
+   * it (possible after a stop: a stopped job still exiting isn't joined), whose marker it is.
+   */
+  private doneProcessing(itemId: number): void {
+    if (this.queue.keysFor(itemId).some((k) => k.startsWith('process-'))) return;
+    clearItemQueued(this.o.db, itemId);
   }
 
   /**

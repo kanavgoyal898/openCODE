@@ -430,6 +430,51 @@ describe('repos.add + polling', () => {
     await settle();
   });
 
+  it("a stopped job still exiting never clears the marker of newer activity's job", async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const inner = runner.getMockImplementation()!;
+    let reached!: () => void;
+    const inClaude = new Promise<void>((r) => (reached = r));
+    let exit!: () => void;
+    const exiting = new Promise<void>((r) => (exit = r));
+    let unblock!: () => void;
+    const newer = new Promise<void>((r) => (unblock = r));
+    let first = true;
+    runner.mockImplementation(async (o) => {
+      if (first) {
+        // The old job: in Claude when stopped, and the CLI takes a while to die.
+        first = false;
+        reached();
+        await exiting;
+        throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+      }
+      await newer; // the newer job waits until the test is done looking
+      return inner(o);
+    });
+    etag++;
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: new Date().toISOString(), title: 'Edited' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 1 });
+    const item = listItems(h.db).find((i) => i.queuedAt)!;
+    await inClaude;
+    expect(await call('jobs.cancel', { itemId: item.id })).toEqual({ stopped: 1 });
+    // New activity while the stopped job is still exiting: queued again, behind it.
+    etag++;
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: new Date(Date.now() + 1000).toISOString(), title: 'Again' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 1 });
+    exit();
+    try {
+      // The old job has ended once the newer one reaches Claude.
+      await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
+      expect(getItem(h.db, item.id).queuedAt).not.toBeNull(); // still marked for the newer job
+    } finally {
+      unblock();
+      runner.mockImplementation(inner);
+      await settle();
+    }
+  });
+
   it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
