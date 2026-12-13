@@ -395,6 +395,7 @@ flowchart TB
 | `t`           | triage (cheap model)                                                                                         |
 | `p` `P`       | plan; plan with the deep model                                                                               |
 | `r`           | refine the plan with your instructions                                                                       |
+| `+` `-`       | add your instructions to the next Claude run on this item; clear them                                        |
 | `e` `a` `d`   | edit, review and post, or discard the draft                                                                  |
 | `I`           | file a proposed issue in the repo (asks first, showing the exact text; `e` edits it, `x` discards it)        |
 | `b`           | reproduce the bug before fixing it (asks first; `F` in the dialog runs Claude again even if nothing changed) |

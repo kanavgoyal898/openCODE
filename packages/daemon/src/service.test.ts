@@ -782,6 +782,29 @@ describe('handlers', () => {
     });
   });
 
+  it("passes the user's one-off instructions to triage and plan, and never merges two different requests", async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    await call('analyze.triage', { itemId: item!.id, instructions: 'Is it a regression?' });
+    expect(runner.mock.calls.at(-1)![0].prompt).toContain('<contributor_instructions>\nIs it a regression?');
+    // Asked at the same time: two jobs, two results, not one shared answer.
+    const [a, b] = (await Promise.all([
+      call('analyze.plan', { itemId: item!.id, instructions: 'No new dependencies' }),
+      call('analyze.plan', { itemId: item!.id, instructions: 'Keep it small' }),
+    ])) as { analysis: { id: number; output: { instructions?: string } } }[];
+    expect(a!.analysis.id).not.toBe(b!.analysis.id);
+    expect([a!.analysis.output.instructions, b!.analysis.output.instructions]).toEqual([
+      'No new dependencies',
+      'Keep it small',
+    ]);
+    await expect(
+      call('analyze.plan', { itemId: item!.id, instructions: 'x'.repeat(4001) }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/longer than 4000 characters/),
+    });
+  });
+
   it("reviews Claude's suggested notes: accept (edited), dismiss, list by status, memory.get", async () => {
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
     await settle();

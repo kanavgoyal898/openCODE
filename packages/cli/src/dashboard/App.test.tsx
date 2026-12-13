@@ -14,7 +14,7 @@ import {
   timelineEvents,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
-import { ProfileOutputSchema, schema } from '@opencode/core';
+import { PlanOutputSchema, ProfileOutputSchema, schema } from '@opencode/core';
 
 const { items } = schema;
 import { confirmContent, Dashboard, window } from './App.js';
@@ -393,6 +393,137 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('i');
     await ui.waitFor('reproduction: sh repro.sh');
     await ui.press('n');
+    ui.app.unmount();
+  });
+
+  it('+ stages instructions for the next run: shown, confirmed in the dialog, sent once, then cleared', async () => {
+    await addRepo();
+    const ui = mount({ edit: async () => 'Keep the change small.\nNo new dependencies.\n' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    await ui.press('+');
+    let s = await ui.waitFor('Your instructions for the next run');
+    expect(s).toContain('Keep the change small.');
+    // The dialog shows exactly what Claude will get, and y sends that.
+    await ui.press('i');
+    s = await ui.waitFor('Your instructions for this run');
+    expect(s).toContain('  Keep the change small.');
+    expect(s).toContain('  No new dependencies.');
+    await ui.press('y');
+    await ui.waitFor('Implemented on opencode/issue-1');
+    const implement = daemon.runner.mock.calls.find(([o]) => o.prompt.includes('<approved_plan>'));
+    expect(implement![0].prompt).toContain(
+      '<contributor_instructions>\nKeep the change small.\nNo new dependencies.\n</contributor_instructions>',
+    );
+    // One-off: gone once the run succeeded.
+    await ui.waitFor(/^(?![\s\S]*Your instructions for the next run)[\s\S]*Implemented on/);
+    ui.app.unmount();
+  });
+
+  it('- clears staged instructions, and a failed run keeps them for the retry', async () => {
+    await addRepo();
+    const ui = mount({ edit: async () => 'Is it a regression?' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    // - clears without a run.
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    await ui.press('-');
+    await ui.waitFor('Cleared your instructions for octo/repo#1.');
+    expect(ui.screen()).not.toContain('Your instructions for the next run');
+    // A failed run keeps them; the retry uses them, then they go.
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    daemon.runner.mockRejectedValueOnce(new Error('claude is down'));
+    await ui.press('t');
+    await ui.waitFor('Internal error'); // a plain Error from the fake runner
+    expect(ui.screen()).toContain('Is it a regression?');
+    await ui.press('t');
+    await ui.waitFor('octo/repo#1: ');
+    expect(daemon.runner.mock.calls.at(-1)![0].prompt).toContain('Is it a regression?');
+    await ui.waitFor(/^(?![\s\S]*Your instructions for the next run)/);
+    ui.app.unmount();
+  });
+
+  it('sends staged instructions to one run only: a second key while it runs is refused', async () => {
+    await addRepo();
+    const ui = mount({ edit: async () => 'Is it a regression?' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('Triaging octo/repo#1 with your instructions');
+    await ui.press('p'); // refused ("Still working on the last action", under the busy line)
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    await ui.waitFor('octo/repo#1: ');
+    await new Promise((r) => setTimeout(r, 300));
+    const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
+    expect(asked).toHaveLength(1);
+    expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
+  it('cleans staged instructions as the daemon does: invisible characters alone are nothing', async () => {
+    await addRepo();
+    let text = '\u200B\u2066\r\n';
+    const ui = mount({ edit: async () => text });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('+');
+    await ui.waitFor('No changes.');
+    expect(ui.screen()).not.toContain('Your instructions for the next run');
+    text = 'Line one\r\n\u200BLine two';
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    expect(ui.screen()).toContain('Line one');
+    expect(ui.screen()).toContain('Line two');
+    expect(ui.screen()).not.toContain('u{200b}'); // stripped, not shown as an escape
+    ui.app.unmount();
+  });
+
+  it('says when a cached reproduction asked for again was replaced by a newer one', async () => {
+    await addRepo();
+    const ui = mount({ rows: 60, edit: async () => 'Try it on Windows paths' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('b  reproduce the bug first');
+    await ui.press('+', 'b');
+    await ui.waitFor('  Try it on Windows paths');
+    await ui.press('y');
+    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    await ui.waitFor('reproduced: the command fails with the reported'); // the detail has it
+    await ui.press('b');
+    await ui.waitFor('F  run Claude again');
+    await ui.press('F'); // a newer, plain reproduction
+    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    // The same instructions again: the cache answers, and says a newer one is current.
+    await ui.press('+', 'b');
+    const dialog = await ui.waitFor('  Try it on Windows paths');
+    // Not promised free: only the same instructions asked before are.
+    expect(dialog).not.toContain('y shows that result for free');
+    expect(dialog).toContain('Your instructions are part of what is cached');
+    await ui.press('y');
+    await ui.waitFor('That was an earlier reproduction: a newer one is current.');
+    // Not used up: the current reproduction still hasn't had them.
+    expect(ui.screen()).toContain('Your instructions stay staged');
+    await ui.waitFor('Your instructions for the next run');
     ui.app.unmount();
   });
 

@@ -87,6 +87,7 @@ describe('@opencode/core/rpc purity', () => {
       'drafts.ts',
       'index.ts',
       'protocol.ts',
+      'text.ts',
     ]);
   });
 });

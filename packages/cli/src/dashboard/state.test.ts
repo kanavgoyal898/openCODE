@@ -112,4 +112,16 @@ describe('busy line', () => {
     s = reducer(s, { type: 'busy', text: null });
     expect(busyLine(s, 73_000)).toBeNull();
   });
+
+  it('stages instructions per item, and a finished run clears only the text it used', () => {
+    let s = reducer(initialState, { type: 'stage', itemId: 1, text: 'Keep it small' });
+    s = reducer(s, { type: 'stage', itemId: 2, text: 'Is it a regression?' });
+    expect(s.staged).toEqual({ 1: 'Keep it small', 2: 'Is it a regression?' });
+    // The user staged new text while the run was going: it stays.
+    const newer = reducer(s, { type: 'stage', itemId: 1, text: 'No new deps' });
+    expect(reducer(newer, { type: 'stage', itemId: 1, text: null, ifText: 'Keep it small' })).toBe(newer);
+    s = reducer(s, { type: 'stage', itemId: 1, text: null, ifText: 'Keep it small' });
+    expect(s.staged).toEqual({ 2: 'Is it a regression?' });
+    expect(reducer(s, { type: 'stage', itemId: 2, text: null }).staged).toEqual({});
+  });
 });

@@ -545,6 +545,56 @@ describe('detail pane', () => {
     });
   });
 
+  it('names the results made with your instructions, made safe, and shows a steered review apart', () => {
+    const d: Detail = {
+      ...base,
+      analyses: [
+        { ...plan, output: { instructions: 'No new deps' } },
+        { ...triage, output: { ...triage.output, instructions: 'Is it\x1b[2J a regression?' } },
+        {
+          id: 9,
+          stage: 'review',
+          model: 'sonnet',
+          costUsd: 0.05,
+          output: {
+            verdict: 'needs-changes',
+            summary: 's',
+            findings: [{ severity: 'must-fix', path: 'a.ts', line: 3, issue: 'Adds a dependency' }],
+          },
+          outputMd: null,
+          createdAt: '2026-12-05T11:30:00Z',
+        },
+      ],
+      impl: {
+        branch: 'opencode/issue-12',
+        worktree: '/w',
+        commitSha: 'abcdef1234',
+        summary: 'Done',
+        instructions: 'Keep it small',
+        askedReview: {
+          analysisId: 9,
+          instructions: 'Check the dependency list',
+          verdict: 'needs-changes',
+          mustFix: 1,
+          diffHash: 'h',
+        },
+      },
+    };
+    const text = detailLines(d, NOW)
+      .map((l) => l.text)
+      .join('\n');
+    expect(text).toContain('Made with your instructions: Keep it small');
+    expect(text).toContain('Made with your instructions: No new deps');
+    expect(text).toContain('Made with your instructions: Is it\\u{1b}[2J a regression?');
+    expect(text).not.toContain('\x1b');
+    expect(text).toContain('Your review (Check the dependency list): needs changes, 1 must-fix');
+    expect(text).toContain('must-fix  a.ts:3  Adds a dependency');
+    // An ordinary result says nothing about instructions.
+    expect(detailLines({ ...base, analyses: [plan, triage] }, NOW).map((l) => l.text)).not.toContainEqual(
+      expect.stringContaining('your instructions'),
+    );
+  });
+
   it('wraps long lines on word boundaries, keeping indentation', () => {
     expect(wrap('aaa bbb ccc', 7)).toEqual(['aaa bbb', 'ccc']);
     expect(wrap('  aaa bbb ccc', 9)).toEqual(['  aaa bbb', '  ccc']);
