@@ -34,6 +34,7 @@ import type { Db } from '../db/client.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import {
   findCachedAnalysis,
+  findCurrentCachedAnalysis,
   latestAnalysisOf,
   saveAnalysis,
   getAnalysis,
@@ -421,7 +422,7 @@ export async function triageItem(
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, 'triage');
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
-  const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
+  const hit = findCurrentCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit
     ? fromCache<TriageOutput>(hit)
     : await runStage(deps, p, {
@@ -470,7 +471,9 @@ export async function planItem(
   // A new reproduction gives a new plan that uses it.
   const extra = `v${PLAN_PROMPT_VERSION}\nreproduction:${p.reproduction?.id ?? 'none'}`;
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra, instructions });
-  const hit = findCachedAnalysis(deps.db, p.item.id, 'plan', inputHash);
+  // Only the current plan: implement and refine follow the latest one, so an older plan that
+  // matches is planned again rather than shown while another one is carried out.
+  const hit = findCurrentCachedAnalysis(deps.db, p.item.id, 'plan', inputHash, ['plan', 'refine']);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
     return { ...fromCache<PlanOutput>(hit), drafts: [] };

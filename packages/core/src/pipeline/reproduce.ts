@@ -16,7 +16,12 @@ import {
 } from '../claude/reproduce-prompt.js';
 import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, implementRunEnv, runClaude } from '../claude/runner.js';
-import { findCachedAnalysis, latestAnalysisOf, saveAnalysis, type Analysis } from '../store/analyses.js';
+import {
+  findCurrentCachedAnalysis,
+  latestAnalysisOf,
+  saveAnalysis,
+  type Analysis,
+} from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { getItem, type Item } from '../store/items.js';
 import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
@@ -123,7 +128,8 @@ export async function reproduceItem(
     }),
   );
   if (!opts.force) {
-    const hit = findCachedAnalysis(db, item.id, 'reproduce', inputHash);
+    // Only the latest: plans and implement use the latest reproduction.
+    const hit = findCurrentCachedAnalysis(db, item.id, 'reproduce', inputHash);
     const parsed = hit && ReproduceRecordSchema.safeParse(hit.output);
     if (hit && parsed?.success) return { analysis: hit, record: parsed.data, cached: true, costUsd: 0 };
   }

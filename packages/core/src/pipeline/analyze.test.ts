@@ -251,13 +251,15 @@ describe('instructions for one run', () => {
     expect(call.mode ?? 'analysis').toBe('analysis');
     expect(asked.analysis.output).toMatchObject({ instructions: 'Is it a regression?' });
 
-    // The same instructions are served from the cache; none at all give the plain triage back.
+    // The same instructions are served from the cache.
     expect(await triageItem(deps, item.id, { instructions: 'Is it a regression?' })).toMatchObject({
       cached: true,
     });
-    expect((await triageItem(deps, item.id)).analysis.id).toBe(plain.analysis.id);
-    expect((await triageItem(deps, item.id, { instructions: ' \n' })).analysis.id).toBe(plain.analysis.id);
     expect(callsFor(TriageOutputSchema)).toHaveLength(2);
+    // Blank instructions are none: the same request as the plain triage (its key, its prompt).
+    const blank = await triageItem(deps, item.id, { instructions: ' \n' });
+    expect(blank.analysis.inputHash).toBe(plain.analysis.inputHash);
+    expect(callsFor(TriageOutputSchema)[2]![0].prompt).not.toContain('contributor_instructions');
   });
 
   it("gives a plan the contributor's instructions and records them with it", async () => {
@@ -272,6 +274,28 @@ describe('instructions for one run', () => {
     // A plan without instructions is a different request.
     expect((await planItem(deps, item.id)).cached).toBe(false);
     expect(callsFor(PlanOutputSchema)[1]![0].prompt).not.toContain('contributor_instructions');
+  });
+
+  it('serves a cached plan only while it is the current one: an older one is planned again', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    await planItem(deps, item.id); // plain
+    const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(steered.analysis.id);
+    // The plain plan is older than the current one: what the user sees must be what implement follows.
+    const plain = await planItem(deps, item.id);
+    expect(plain.cached).toBe(false);
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(plain.analysis.id);
+    expect(callsFor(PlanOutputSchema)).toHaveLength(3);
+    // Now it is current, so asking again is free.
+    expect((await planItem(deps, item.id)).cached).toBe(true);
+  });
+
+  it('serves a cached triage only while it is the latest one', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    await triageItem(deps, item.id);
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    expect((await triageItem(deps, item.id)).cached).toBe(false);
+    expect((await triageItem(deps, item.id)).cached).toBe(true);
   });
 });
 

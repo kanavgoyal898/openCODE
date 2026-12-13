@@ -118,6 +118,20 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
     })
     .nullable()
     .default(null),
+  /**
+   * The latest review the user asked for with instructions of their own (ADR 0017). Kept apart
+   * from `review`, which the PR draft and the status rely on: a steered review ("only look at the
+   * docs") must not stand in for the plain one. Absent when there is none.
+   */
+  askedReview: z
+    .object({
+      analysisId: z.number().int().positive(),
+      instructions: z.string(),
+      verdict: z.enum(['ready', 'needs-changes']),
+      mustFix: z.number().int().nonnegative(),
+      diffHash: z.string(),
+    })
+    .optional(),
   /** Why the self-review or its fix didn't happen or didn't finish; null otherwise. */
   reviewNote: z.string().nullable().default(null),
   /** The approved plan this implementation carried out (reviews compare against it). */
@@ -753,25 +767,42 @@ export async function reviewImplementation(
     instructions,
   });
   const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix').length;
-  const record: ImplementRecord = {
-    ...cur.record,
-    review: {
-      analysisId: r.analysis.id,
-      verdict: r.output.verdict,
-      mustFix,
-      fixedInRound: null,
-      diffHash: sha256(diff),
-      stale: false,
-    },
-    reviewNote: null,
-  };
+  const record: ImplementRecord = instructions
+    ? {
+        ...cur.record,
+        askedReview: {
+          analysisId: r.analysis.id,
+          instructions,
+          verdict: r.output.verdict,
+          mustFix,
+          diffHash: sha256(diff),
+        },
+      }
+    : {
+        ...cur.record,
+        review: {
+          analysisId: r.analysis.id,
+          verdict: r.output.verdict,
+          mustFix,
+          fixedInRound: null,
+          diffHash: sha256(diff),
+          stale: false,
+        },
+        reviewNote: null,
+      };
   replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
   await refreshPrDraft(deps, item, cur.analysis.id, record);
   recordEvent(deps.db, {
     type: 'implement.reviewed',
     repoId: repo.id,
     itemId: item.id,
-    detail: { analysisId: r.analysis.id, verdict: r.output.verdict, mustFix, cached: r.cached },
+    detail: {
+      analysisId: r.analysis.id,
+      verdict: r.output.verdict,
+      mustFix,
+      cached: r.cached,
+      ...(instructions ? { instructed: true } : {}),
+    },
   });
   return r;
 }

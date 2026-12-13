@@ -1366,6 +1366,15 @@ describe('self-review', () => {
       /<contributor_instructions>\nFocus on error handling\n<\/contributor_instructions>$/,
     );
     expect(asked.analysis.output).toMatchObject({ instructions: 'Focus on error handling' });
+    // A steered review is kept apart: the self-review the PR draft and status rely on stays.
+    const cur = currentImplementation(deps, item.id)!;
+    expect(cur.record.review!.analysisId).toBe(r.output.review!.analysisId);
+    expect(cur.record.askedReview).toMatchObject({
+      analysisId: asked.analysis.id,
+      instructions: 'Focus on error handling',
+      verdict: 'ready',
+      mustFix: 0,
+    });
     // The same request again is free; the plain one is the review made while implementing.
     expect(
       (await reviewImplementation(deps, item.id, { instructions: 'Focus on error handling' })).cached,

@@ -356,13 +356,16 @@ describe('reproduceItem', () => {
     );
     expect(call.prompt).not.toContain('SECRET-ISSUE-BODY'); // still no third-party text
     expect(r.record.instructions).toBe('Write the test with node:test');
-    // Other instructions, or none, are another request; the same ones are served from the cache.
-    expect((await reproduceItem(deps, item.id)).cached).toBe(false);
+    // Other instructions, or none, are another request.
+    const plain = await reproduceItem(deps, item.id);
+    expect(plain.cached).toBe(false);
     expect(runner.mock.calls[1]![0].prompt).not.toContain('contributor_instructions');
-    expect(
-      (await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' })).cached,
-    ).toBe(true);
-    expect(runner).toHaveBeenCalledTimes(2);
+    expect((await reproduceItem(deps, item.id)).cached).toBe(true);
+    // The steered one is no longer the latest, which is what plans and implement use: run again.
+    const again = await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' });
+    expect(again.cached).toBe(false);
+    expect(latestReproduction(deps, item.id)?.analysis.id).toBe(again.analysis.id);
+    expect(runner).toHaveBeenCalledTimes(3);
   });
 
   it('reuses a reproduction of the same plan against the same code', async () => {
