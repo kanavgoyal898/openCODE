@@ -14,7 +14,8 @@ export interface JobSpec<T> {
    * have their own small limit, so they never wait behind long Claude runs.
    */
   lane?: Lane;
-  run: () => Promise<T>;
+  /** `signal` aborts when the job is cancelled (`cancel`); the job should stop soon after. */
+  run: (signal: AbortSignal) => Promise<T>;
 }
 
 export type Lane = 'claude' | 'io';
@@ -27,6 +28,7 @@ interface Entry {
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   seq: number;
+  stop: AbortController;
 }
 
 export interface QueueStats {
@@ -68,7 +70,14 @@ export class JobQueue {
       resolve = res;
       reject = rej;
     });
-    this.pending.push({ spec: spec as JobSpec<unknown>, promise, resolve, reject, seq: this.seq++ });
+    this.pending.push({
+      spec: spec as JobSpec<unknown>,
+      promise,
+      resolve,
+      reject,
+      seq: this.seq++,
+      stop: new AbortController(),
+    });
     this.pump();
     return promise as Promise<T>;
   }
@@ -95,6 +104,35 @@ export class JobQueue {
     }
     if (n) this.onChange(this.stats);
     return n;
+  }
+
+  /**
+   * Stop the jobs with these keys: a pending one is dropped (rejected with `reason`), a running one
+   * has its signal aborted and settles when it stops. Returns how many were stopped.
+   */
+  cancel(keys: readonly string[], reason: string): number {
+    let n = 0;
+    for (const key of keys) {
+      const running = this.running.get(key);
+      if (running) {
+        if (!running.stop.signal.aborted) {
+          running.stop.abort(new Error(reason));
+          n++;
+        }
+        continue;
+      }
+      const i = this.pending.findIndex((e) => e.spec.key === key);
+      if (i < 0) continue;
+      this.pending.splice(i, 1)[0]!.reject(new Error(reason));
+      n++;
+    }
+    if (n) this.onChange(this.stats);
+    return n;
+  }
+
+  /** Keys of the pending and running jobs, for finding an item's jobs (`jobs.cancel`). */
+  get keys(): string[] {
+    return [...this.running.keys(), ...this.pending.map((e) => e.spec.key)];
   }
 
   /** Resolves once no job of `group` is running. */
@@ -159,7 +197,7 @@ export class JobQueue {
     this.busyGroups.add(e.spec.group);
     void (async () => {
       try {
-        e.resolve(await e.spec.run());
+        e.resolve(await e.spec.run(e.stop.signal));
       } catch (err) {
         e.reject(err);
       } finally {

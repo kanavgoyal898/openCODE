@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ClaudeRunError,
+  itemEvents,
+  STOPPED_MESSAGE,
   addSuggestedNotes,
   createDraft,
   getDraft,
@@ -780,6 +782,37 @@ describe('handlers', () => {
       repos: 1,
       queue: { running: 0, pending: 0 },
     });
+  });
+
+  it('jobs.cancel stops a running plan: the run is killed, its cost counted, and the stop recorded', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    runner.mockClear();
+    runner.mockImplementationOnce(
+      (o) =>
+        new Promise((_, rej) => {
+          started();
+          // As the real runner does once stopped mid-reply: counted at its cap.
+          o.signal?.addEventListener('abort', () =>
+            rej(new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0.3, null)),
+          );
+        }),
+    );
+    const plan = call('analyze.plan', { itemId: item!.id });
+    await running;
+    expect(await call('jobs.cancel', { itemId: item!.id })).toEqual({ stopped: 1 });
+    await expect(plan).rejects.toThrow(/Stopped by you/);
+    expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
+    // The job's first run (its profile build) was stopped: counted at its cap, and nothing after it started.
+    expect(((await call('cost.summary')) as { today: number }).today).toBeCloseTo(0.3);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(getItem(h.db, item!.id).status).not.toBe('analyzed');
+    // Nothing left to stop: says so, and records nothing.
+    expect(await call('jobs.cancel', { itemId: item!.id })).toEqual({ stopped: 0 });
+    expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
   });
 
   it("passes the user's one-off instructions to triage and plan, and never merges two different requests", async () => {

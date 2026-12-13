@@ -116,6 +116,31 @@ describe('JobQueue', () => {
     expect(order).toEqual(['bg2', 'user', 'bg1']);
   });
 
+  it('cancel() aborts the signal of a running job and drops a pending one', async () => {
+    const q = new JobQueue(1);
+    let seen: AbortSignal | undefined;
+    const running = q.enqueue({
+      key: 'run:1',
+      group: '1',
+      priority: 'user',
+      run: (signal) => {
+        seen = signal;
+        // A job that only ends when stopped, as a Claude run does.
+        return new Promise((_, rej) => signal.addEventListener('abort', () => rej(new Error('stopped'))));
+      },
+    });
+    const pending = q.enqueue({ key: 'wait:1', group: '1', priority: 'user', run: async () => 'never' });
+    await tick();
+    expect(seen?.aborted).toBe(false);
+    expect(q.cancel(['wait:1'], 'Stopped by you')).toBe(1);
+    await expect(pending).rejects.toThrow('Stopped by you');
+    expect(q.cancel(['run:1', 'nope'], 'Stopped by you')).toBe(1);
+    expect(seen?.aborted).toBe(true);
+    await expect(running).rejects.toThrow('stopped');
+    expect(q.stats).toMatchObject({ running: 0, pending: 0 });
+    expect(q.cancel(['run:1'], 'again')).toBe(0); // nothing left to stop
+  });
+
   it('propagates failures and keeps going', async () => {
     const q = new JobQueue(1);
     await expect(

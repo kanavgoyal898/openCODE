@@ -241,6 +241,25 @@ describe('runClaude', () => {
     }
   });
 
+  it('stops when the signal aborts: killed mid-reply counts at its cap, never started counts 0', async () => {
+    // Stopped by the user while Claude was answering: may have spent, so it counts at the cap.
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(), 200);
+    const t0 = Date.now();
+    const err = await runClaude({
+      ...base,
+      env: withMode('stream-then-hang'),
+      maxBudgetUsd: 0.3,
+      signal: ctl.signal,
+    }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0.3 });
+    expect(err.message).toMatch(/stopped/i);
+    expect(Date.now() - t0).toBeLessThan(5000); // killed, not left to the 15-minute timeout
+    // Already stopped: no process is started, nothing is spent.
+    const before = await runClaude({ ...base, signal: AbortSignal.abort() }).catch((e) => e);
+    expect(before).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0 });
+  });
+
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
     await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({
       subtype: 'no_output',
