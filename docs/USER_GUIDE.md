@@ -556,7 +556,7 @@ For guidance that applies once, press `+` on an item in the dashboard. Write the
 - They apply once. A run that succeeds clears them; a run that fails keeps them, so you can try again. `-` clears them yourself.
 - They can't change what Claude may do: the tools, the cost cap and the confirmations stay the same. openCODE never takes them from GitHub.
 - A result made with them says so in the detail pane ("Made with your instructions"). A review you steered shows as "Your review", apart from the regular self-review.
-- Asking the same thing again is answered from the cache, for free. If a newer result has replaced that one since, the message says so.
+- Asking the same thing again is answered from the cache, for free. If a newer result has replaced that one since, the message says so, and your instructions stay staged: the current result never had them. Change them (`+`) to run again.
 - Background analysis (`analysis.auto`) never uses them, and it keeps your latest triage and plan while the item is unchanged.
 - At most 4000 characters. For guidance every run should get, add a note instead.
 

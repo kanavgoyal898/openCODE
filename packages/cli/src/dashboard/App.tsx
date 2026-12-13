@@ -784,12 +784,19 @@ export function Dashboard(props: DashboardProps) {
   const asked = (instructions: string | undefined) => (instructions ? { instructions } : {});
   const withYours = (instructions: string | undefined) => (instructions ? ' with your instructions' : '');
   /** A run used them: one-off, so they go (unless the user staged new ones meanwhile). */
-  const usedStaged = (itemId: number, instructions: string | undefined) => {
-    if (instructions) dispatch({ type: 'stage', itemId, text: null, ifText: instructions });
+  /**
+   * An earlier answer that a newer result replaced doesn't use them up: the current result never
+   * had them, so they stay for another try.
+   */
+  const usedStaged = (itemId: number, instructions: string | undefined, r: { supersededBy?: number }) => {
+    if (instructions && !r.supersededBy)
+      dispatch({ type: 'stage', itemId, text: null, ifText: instructions });
   };
   /** An earlier answer to the same request came from the cache, but a newer one is current. */
-  const supersededToast = (r: { supersededBy?: number }, what: string) =>
-    r.supersededBy ? ` That was an earlier ${what}: a newer one is current.` : '';
+  const supersededToast = (r: { supersededBy?: number }, what: string, instructions: string | undefined) =>
+    r.supersededBy
+      ? ` That was an earlier ${what}: a newer one is current.${instructions ? ' Your instructions stay staged: change them (+) to run again.' : ''}`
+      : '';
   /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
   const itemRef = (i: WireItem) => {
     const r = repos.find((x) => x.id === i.repoId);
@@ -887,7 +894,7 @@ export function Dashboard(props: DashboardProps) {
             checksHash: c.checksHash,
             ...asked(c.instructions),
           });
-          usedStaged(c.itemId, c.instructions);
+          usedStaged(c.itemId, c.instructions, {});
           return (
             (r.output.commitSha
               ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
@@ -908,10 +915,10 @@ export function Dashboard(props: DashboardProps) {
             checksHash: c.checksHash,
             ...asked(c.instructions),
           });
-          usedStaged(c.itemId, c.instructions);
+          usedStaged(c.itemId, c.instructions, r);
           const verdict = reproductionVerdictText(r.record);
           return verdict
-            ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction')} See the detail pane.${suggestedToast(r)}`
+            ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction', c.instructions)} See the detail pane.${suggestedToast(r)}`
             : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
         });
       case 'runChecks':
@@ -1376,8 +1383,8 @@ export function Dashboard(props: DashboardProps) {
           costUsd: number;
           supersededBy?: number;
         }>('analyze.triage', { itemId: i.id, ...asked(instructions) });
-        usedStaged(i.id, instructions);
-        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage')}`;
+        usedStaged(i.id, instructions, r);
+        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage', instructions)}`;
       });
     }
     if (input === 'p' || input === 'P') {
@@ -1399,8 +1406,8 @@ export function Dashboard(props: DashboardProps) {
             tier,
             ...asked(instructions),
           });
-          usedStaged(i.id, instructions);
-          return `Plan ready (${cost(r)}).${supersededToast(r, 'plan')}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
+          usedStaged(i.id, instructions, r);
+          return `Plan ready (${cost(r)}).${supersededToast(r, 'plan', instructions)}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
       );
     }
@@ -1590,7 +1597,7 @@ export function Dashboard(props: DashboardProps) {
           cached: boolean;
           costUsd: number;
         }>('implement.review', { itemId: d.item.id, ...asked(instructions) });
-        usedStaged(d.item.id, instructions);
+        usedStaged(d.item.id, instructions, {});
         const must = r.output.findings.filter((f) => f.severity === 'must-fix').length;
         const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
         return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;

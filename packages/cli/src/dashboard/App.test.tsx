@@ -521,6 +521,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(dialog).toContain('Your instructions are part of what is cached');
     await ui.press('y');
     await ui.waitFor('That was an earlier reproduction: a newer one is current.');
+    // Not used up: the current reproduction still hasn't had them.
+    expect(ui.screen()).toContain('Your instructions stay staged');
+    await ui.waitFor('Your instructions for the next run');
     ui.app.unmount();
   });
 
