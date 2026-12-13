@@ -792,6 +792,20 @@ describe('processItem', () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
+  it('never re-runs an unchanged item over a refinement or a steered run', async () => {
+    const item = addIssue({ number: 1 });
+    await processItem(deps, item.id);
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    const refined = await refineItem(deps, item.id, 'smaller');
+    runner.mockClear();
+    // The item hasn't changed: the earlier plain triage and plan answer, nothing is spent, and
+    // the refinement stays the plan implement follows.
+    const again = await processItem(deps, item.id);
+    expect(again).toMatchObject({ action: 'planned', plan: { cached: true }, triage: { cached: true } });
+    expect(runner).not.toHaveBeenCalled();
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
+  });
+
   it('does not auto re-plan over a plan the user edited', async () => {
     const item = addIssue({ number: 1 });
     const first = await processItem(deps, item.id);

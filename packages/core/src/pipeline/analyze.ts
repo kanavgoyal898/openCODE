@@ -411,18 +411,39 @@ export interface RunInstructions {
   instructions?: string;
 }
 
+/**
+ * How a run may use the cache. A user's request is answered only by the current result (what
+ * later steps follow); automatic processing (`anyCached`) by any matching one, so an unchanged
+ * item is never re-run over the user's refinement or steered run, and nothing is spent.
+ */
+interface CacheUse {
+  anyCached?: boolean;
+}
+
+const cachedFor = (
+  deps: AnalysisDeps,
+  itemId: number,
+  stage: AnalysisStage,
+  inputHash: string,
+  current: AnalysisStage[],
+  opts: CacheUse,
+) =>
+  opts.anyCached
+    ? findCachedAnalysis(deps.db, itemId, stage, inputHash)
+    : findCurrentCachedAnalysis(deps.db, itemId, stage, inputHash, current);
+
 /** Quick, cheap triage (Haiku by default). Cached by input hash. */
 export async function triageItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: RunInstructions = {},
+  opts: RunInstructions & CacheUse = {},
 ): Promise<AnalysisResult<TriageOutput>> {
   // Checked before any work, so text that can't be used costs nothing.
   const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, 'triage');
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
-  const hit = findCurrentCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
+  const hit = cachedFor(deps, p.item.id, 'triage', inputHash, ['triage'], opts);
   const res = hit
     ? fromCache<TriageOutput>(hit)
     : await runStage(deps, p, {
@@ -463,7 +484,7 @@ const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId
 export async function planItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep' } & RunInstructions = {},
+  opts: { tier?: 'plan' | 'deep' } & RunInstructions & CacheUse = {},
 ): Promise<PlanResult> {
   const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
@@ -473,7 +494,7 @@ export async function planItem(
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra, instructions });
   // Only the current plan: implement and refine follow the latest one, so an older plan that
   // matches is planned again rather than shown while another one is carried out.
-  const hit = findCurrentCachedAnalysis(deps.db, p.item.id, 'plan', inputHash, ['plan', 'refine']);
+  const hit = cachedFor(deps, p.item.id, 'plan', inputHash, ['plan', 'refine'], opts);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
     return { ...fromCache<PlanOutput>(hit), drafts: [] };
@@ -641,7 +662,8 @@ export async function processItem(
   const repo = getRepo(deps.db, getItem(deps.db, itemId).repoId);
   const filtered = prefilterItem(deps, itemId);
   if (!filtered.pass) return { action: 'filtered', reason: filtered.reason };
-  const triage = await triageItem(deps, itemId);
+  // Any matching result answers: automatic work never replaces what the user asked for.
+  const triage = await triageItem(deps, itemId, { anyCached: true });
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
   // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
@@ -652,7 +674,7 @@ export async function processItem(
       planHeld: 'your edited plan is kept; re-plan or refine to update it',
     };
   }
-  return { action: 'planned', triage, plan: await planItem(deps, itemId) };
+  return { action: 'planned', triage, plan: await planItem(deps, itemId, { anyCached: true }) };
 }
 
 function toNormalized(i: Item): NormalizedItem {

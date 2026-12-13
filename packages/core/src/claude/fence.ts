@@ -52,9 +52,26 @@ export const MARKED_NOTE =
   'Invisible or text-direction characters in the change are shown as \\u{...} escapes; flag any that do not belong.';
 
 /**
+ * Blocks a prompt tells Claude to trust: what the contributor wrote or approved. No fenced text
+ * may hold a lookalike of these, so issue text, a diff or command output can't pose as one
+ * (a fake `<contributor_instructions>` inside an issue body, ADR 0017).
+ */
+const RESERVED_TAGS = [
+  'contributor_instructions',
+  'implementation_instructions',
+  'contributor_request',
+  'contributor_plan',
+  'approved_plan',
+] as const;
+
+/** A tag name as a pattern; its letters may be separated by the joiners we keep (ZWJ/ZWNJ). */
+const tagPattern = (tag: string) => [...tag].map(escapeRe).join('[\\u200C\\u200D]*');
+
+/**
  * Wrap untrusted text in a tag, neutralising anything inside that looks like an opening or
- * closing tag of the same name (`</item>`, `< /item>`, `<\/item>`, `<ITEM>` …) so the content
- * can't "escape" its block and pose as instructions or as another block.
+ * closing tag of the same name (`</item>`, `< /item>`, `<\/item>`, `<ITEM>` …), or of a block the
+ * prompt trusts (`RESERVED_TAGS`), so the content can't "escape" its block and pose as
+ * instructions or as another block.
  */
 export function fence(
   tag: string,
@@ -62,7 +79,7 @@ export function fence(
   attrs: Record<string, string | number | boolean | null | undefined> = {},
 ): string {
   // Letters of the tag may be separated by the joiners we keep (ZWJ/ZWNJ): `</it\u200Dem>` counts.
-  const name = [...tag].map(escapeRe).join('[\\u200C\\u200D]*');
+  const name = `(?:${[tag, ...RESERVED_TAGS].map(tagPattern).join('|')})`;
   const safe = stripInvisible(text).replace(
     new RegExp(`<[\\s/\\\\\\u200C\\u200D]*${name}`, 'giu'),
     (m) => `‹${m.slice(1)}`,
