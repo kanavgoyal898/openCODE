@@ -1,9 +1,9 @@
 // The contributor's one-off instructions for a single run (ADR 0017): cleaned where they enter
 // core, and fenced in the prompt with the limits they can't change.
+import { MAX_INSTRUCTIONS_CHARS } from '../rpc/protocol.js';
 import { fence, stripInvisible } from './fence.js';
 
-/** Longest instructions accepted for one run, in characters. */
-export const MAX_INSTRUCTIONS_CHARS = 4000;
+export { MAX_INSTRUCTIONS_CHARS };
 
 /** The instructions can't be used as given (too long); the message says what to do. */
 export class InstructionsError extends Error {

@@ -111,6 +111,8 @@ import {
   type RepoDetails,
   defaultSandboxCheck,
   type SandboxAvailability,
+  MAX_INSTRUCTIONS_CHARS,
+  sha256,
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
@@ -161,6 +163,17 @@ const RepoRef = z.object({ id: Id }).strict();
 const ItemRef = z.object({ itemId: Id }).strict();
 /** `checksHash` of the check commands the user was shown (see `repos.checks`). */
 const ChecksHash = z.string().regex(/^[0-9a-f]{64}$/);
+/**
+ * The user's one-off instructions for a run (ADR 0017). Bounded here only against abuse: core
+ * checks the real limit on the cleaned text and says how long it was.
+ */
+const Instructions = z
+  .string()
+  .max(MAX_INSTRUCTIONS_CHARS * 4)
+  .optional();
+/** Part of a job key: requests with different instructions never share a job or its result. */
+const asked = (instructions: string | undefined) =>
+  instructions ? `:${sha256(instructions).slice(0, 16)}` : '';
 
 const GhRepoSchema = z.object({
   name: z.string(),
@@ -876,18 +889,22 @@ export class DaemonService {
 
       // ------------------------------------------------------------ analysis (queued, user priority)
       'analyze.process': h(ItemRef, ({ itemId }) => this.processJob(itemId, 'user')),
-      'analyze.triage': h(ItemRef, ({ itemId }) =>
-        this.analysisJob('triage', itemId, 'user', async () => {
-          const r = await triageItem(this.analysisDeps, itemId);
-          this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
-          return r;
-        }),
+      'analyze.triage': h(
+        z.object({ itemId: Id, instructions: Instructions }).strict(),
+        ({ itemId, instructions }) =>
+          this.analysisJob(`triage${asked(instructions)}`, itemId, 'user', async () => {
+            const r = await triageItem(this.analysisDeps, itemId, { instructions });
+            this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+            return r;
+          }),
       ),
       'analyze.plan': h(
-        z.object({ itemId: Id, tier: z.enum(['plan', 'deep']).default('plan') }).strict(),
-        ({ itemId, tier }) =>
-          this.analysisJob(`plan-${tier}`, itemId, 'user', async () => {
-            const r = await planItem(this.analysisDeps, itemId, { tier });
+        z
+          .object({ itemId: Id, tier: z.enum(['plan', 'deep']).default('plan'), instructions: Instructions })
+          .strict(),
+        ({ itemId, tier, instructions }) =>
+          this.analysisJob(`plan-${tier}${asked(instructions)}`, itemId, 'user', async () => {
+            const r = await planItem(this.analysisDeps, itemId, { tier, instructions });
             this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             return r;
           }),
@@ -911,13 +928,19 @@ export class DaemonService {
             tier: z.enum(['plan', 'deep']).default('plan'),
             restart: z.boolean().default(false),
             checksHash: ChecksHash,
+            instructions: Instructions,
           })
           .strict(),
-        ({ itemId, tier, restart, checksHash }) =>
-          this.analysisJob('implement', itemId, 'user', async () => {
+        ({ itemId, tier, restart, checksHash, instructions }) =>
+          this.analysisJob(`implement${asked(instructions)}`, itemId, 'user', async () => {
             const { repoId } = getItem(db, itemId);
             try {
-              return await implementItem(this.analysisDeps, itemId, { tier, restart, checksHash });
+              return await implementItem(this.analysisDeps, itemId, {
+                tier,
+                restart,
+                checksHash,
+                instructions,
+              });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId });
             }
@@ -931,18 +954,29 @@ export class DaemonService {
             tier: z.enum(['plan', 'deep']).default('plan'),
             force: z.boolean().default(false),
             checksHash: ChecksHash,
+            instructions: Instructions,
           })
           .strict(),
-        ({ itemId, tier, force, checksHash }) =>
-          // Tier and force are part of the key: a request never gets another request's result.
-          this.analysisJob(`reproduce-${tier}${force ? '-force' : ''}`, itemId, 'user', async () => {
-            const { repoId } = getItem(db, itemId);
-            try {
-              return await reproduceItem(this.analysisDeps, itemId, { tier, force, checksHash });
-            } finally {
-              this.emitter.notify('item.changed', { itemId, repoId });
-            }
-          }),
+        ({ itemId, tier, force, checksHash, instructions }) =>
+          // Tier, force and instructions are part of the key: a request never gets another's result.
+          this.analysisJob(
+            `reproduce-${tier}${force ? '-force' : ''}${asked(instructions)}`,
+            itemId,
+            'user',
+            async () => {
+              const { repoId } = getItem(db, itemId);
+              try {
+                return await reproduceItem(this.analysisDeps, itemId, {
+                  tier,
+                  force,
+                  checksHash,
+                  instructions,
+                });
+              } finally {
+                this.emitter.notify('item.changed', { itemId, repoId });
+              }
+            },
+          ),
       ),
       'implement.get': h(ItemRef, ({ itemId }) => {
         getItem(db, itemId); // NotFoundError for unknown items
@@ -953,15 +987,20 @@ export class DaemonService {
       })),
       // A read-only review of the committed change (cached on the diff: asking again is free).
       'implement.review': h(
-        z.object({ itemId: Id, force: z.boolean().default(false) }).strict(),
-        ({ itemId, force }) =>
-          this.analysisJob('implement-review', itemId, 'user', async () => {
-            try {
-              return await reviewImplementation(this.analysisDeps, itemId, { force });
-            } finally {
-              this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
-            }
-          }),
+        z.object({ itemId: Id, force: z.boolean().default(false), instructions: Instructions }).strict(),
+        ({ itemId, force, instructions }) =>
+          this.analysisJob(
+            `implement-review${force ? '-force' : ''}${asked(instructions)}`,
+            itemId,
+            'user',
+            async () => {
+              try {
+                return await reviewImplementation(this.analysisDeps, itemId, { force, instructions });
+              } finally {
+                this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
+              }
+            },
+          ),
       ),
       // Re-run the repo's checks on the current implementation: no Claude call, no cost.
       // Exactly what `implement.run`, `implement.check` or (purpose 'reproduce') `reproduce.run` will

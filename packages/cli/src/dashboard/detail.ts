@@ -158,6 +158,8 @@ export interface DetailView {
   allComments?: boolean;
   /** Issues and PRs linked to this one; absent when not requested. */
   links?: LinksView;
+  /** The user's instructions staged for the next run on this item (`+`, ADR 0017). */
+  staged?: string;
 }
 
 const RELATION: Record<WireLinkedItem['relation'], string> = {
@@ -186,6 +188,11 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   const section = (title: string, meta = '') => {
     blank();
     L.push({ text: meta ? `${title}  ·  ${meta}` : title, tone: 'heading', own: true });
+  };
+  /** A result the user steered with `+` says so, with the instructions (ADR 0017). */
+  const yours = (output: unknown) => {
+    const v = (output as { instructions?: unknown } | null)?.instructions;
+    if (typeof v === 'string' && v) L.push({ text: `Made with your instructions: ${line1(v)}`, tone: 'dim' });
   };
 
   L.push({ text: line1(item.title), tone: 'title' });
@@ -217,6 +224,11 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   if (d.spentUsd !== undefined && d.spentUsd >= saved) {
     if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
   } else if (saved > 0) L.push({ text: `Saved analyses cost ${usd(saved)}`, tone: 'dim' });
+
+  if (view.staged) {
+    section('Your instructions for the next run', '+ edit  ·  - clear');
+    for (const raw of clean(view.staged).split('\n')) L.push({ text: raw, tone: 'accent' });
+  }
 
   // What to do next, and everything waiting for the user, come first: the rest is reference.
   const next = nextSteps(d);
@@ -278,6 +290,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
           ? "tests failed (Claude's report)"
           : 'no checks run';
     section('Implementation', line1(d.impl.branch));
+    yours(d.impl);
     L.push({
       text: `${d.impl.commitSha ? `commit ${d.impl.commitSha.slice(0, 7)}` : 'nothing committed'}  ·  ${tests}`,
       tone:
@@ -344,6 +357,19 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         });
       }
     }
+    const asked = d.impl.askedReview;
+    if (asked) {
+      L.push({
+        text: `Your review (${line1(asked.instructions)}): ${asked.verdict === 'ready' ? 'ready' : `needs changes, ${asked.mustFix} must-fix`}`,
+        tone: asked.verdict === 'ready' ? 'success' : 'warn',
+      });
+      for (const f of reviewFindings(d, asked.analysisId)) {
+        L.push({
+          text: `  ${line1(f.severity)}  ${line1(f.path)}${f.line ? `:${f.line}` : ''}  ${line1(f.issue)}`,
+          tone: f.severity === 'must-fix' ? 'danger' : f.severity === 'should-fix' ? 'warn' : 'dim',
+        });
+      }
+    }
     if (d.impl.reviewNote) L.push({ text: line1(d.impl.reviewNote), tone: 'warn' });
     L.push({ text: `Worktree: ${line1(d.impl.worktree)}`, tone: 'dim' });
   }
@@ -357,6 +383,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         '  ·  ',
       ),
     );
+    yours(r);
     L.push(
       r.verdict === 'confirmed'
         ? { text: 'reproduced: the command fails with the reported error', tone: 'success' }
@@ -399,6 +426,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         .filter(Boolean)
         .join('  ·  '),
     );
+    yours(plan.output);
     L.push(...markdownLines(shown.md));
   }
 
@@ -407,6 +435,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
   if (triage && parsed?.success) {
     const t = parsed.data;
     section('Triage', [triage.model, usd(triage.costUsd)].join('  ·  '));
+    yours(triage.output);
     L.push({
       text: [t.relevant === false ? 'not relevant' : 'relevant', t.category, t.difficulty]
         .filter(Boolean)

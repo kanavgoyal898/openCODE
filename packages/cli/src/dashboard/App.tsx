@@ -2,6 +2,7 @@ import {
   checksHash,
   failedCheckKinds,
   draftBodyHash,
+  MAX_INSTRUCTIONS_CHARS,
   draftText,
   normalizeDraftText,
   RpcError,
@@ -691,6 +692,7 @@ export function Dashboard(props: DashboardProps) {
             detailLines(detail, Math.max(clock, Date.now()), {
               ...(threadView ? { thread: threadView } : {}),
               ...(linksView ? { links: linksView } : {}),
+              ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               allComments,
             }),
             detailCols,
@@ -777,6 +779,16 @@ export function Dashboard(props: DashboardProps) {
     const n = r.suggestions?.length ?? 0;
     return n ? ` ${n} suggested note${n === 1 ? '' : 's'} (m).` : '';
   };
+  /** `+`: the user's instructions for a run, only when there are any (older daemons refuse the param). */
+  const asked = (instructions: string | undefined) => (instructions ? { instructions } : {});
+  const withYours = (instructions: string | undefined) => (instructions ? ' with your instructions' : '');
+  /** A run used them: one-off, so they go (unless the user staged new ones meanwhile). */
+  const usedStaged = (itemId: number, instructions: string | undefined) => {
+    if (instructions) dispatch({ type: 'stage', itemId, text: null, ifText: instructions });
+  };
+  /** An earlier answer to the same request came from the cache, but a newer one is current. */
+  const supersededToast = (r: { supersededBy?: number }, what: string) =>
+    r.supersededBy ? ` That was an earlier ${what}: a newer one is current.` : '';
   /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
   const itemRef = (i: WireItem) => {
     const r = repos.find((x) => x.id === i.repoId);
@@ -868,7 +880,13 @@ export function Dashboard(props: DashboardProps) {
             output: { branch: string; commitSha: string | null; summary: string };
             costUsd: number;
             suggestions?: unknown[];
-          }>('implement.run', { itemId: c.itemId, restart: c.restart, checksHash: c.checksHash });
+          }>('implement.run', {
+            itemId: c.itemId,
+            restart: c.restart,
+            checksHash: c.checksHash,
+            ...asked(c.instructions),
+          });
+          usedStaged(c.itemId, c.instructions);
           return (
             (r.output.commitSha
               ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
@@ -886,7 +904,9 @@ export function Dashboard(props: DashboardProps) {
             itemId: c.itemId,
             force: variant === 'force',
             checksHash: c.checksHash,
+            ...asked(c.instructions),
           });
+          usedStaged(c.itemId, c.instructions);
           const verdict = reproductionVerdictText(r.record);
           return verdict
             ? `${verdict} (${cost(r)}). See the detail pane.${suggestedToast(r)}`
@@ -1196,6 +1216,34 @@ export function Dashboard(props: DashboardProps) {
     });
   };
 
+  /** `+`: write the instructions for the next Claude run on the item in $EDITOR (ADR 0017). */
+  const stageInstructions = async () => {
+    const i = needItem();
+    if (!i) return;
+    const before = ui.staged[i.id] ?? '';
+    let text = before;
+    try {
+      await suspendTerminal(async () => {
+        text = await props.edit(before, `instructions-${i.number}.md`);
+      });
+    } catch (err) {
+      return toast(describeError(err), 'error');
+    }
+    const trimmed = normalizeDraftText(text).trim();
+    if (trimmed.length > MAX_INSTRUCTIONS_CHARS)
+      return toast(
+        `The instructions are longer than ${MAX_INSTRUCTIONS_CHARS} characters (${trimmed.length}); nothing staged. Keep lasting guidance in a note (m).`,
+        'error',
+      );
+    if (trimmed === before) return toast('No changes.');
+    dispatch({ type: 'stage', itemId: i.id, text: trimmed || null });
+    toast(
+      trimmed
+        ? `Staged for the next run on ${itemRef(i)} (t p b i w). They apply once, then clear.`
+        : `Cleared your instructions for ${itemRef(i)}.`,
+    );
+  };
+
   const onNormalKey = (input: string, key: Key) => {
     const max = ui.pane === 'repos' ? tree.length : rows.length;
     if (input === 'q' || (key.ctrl && input === 'c')) return exit();
@@ -1317,33 +1365,39 @@ export function Dashboard(props: DashboardProps) {
     if (input === 't') {
       const i = needItem();
       if (!i) return;
-      return void act(`Triaging ${itemRef(i)}`, async (c) => {
-        const r = await c.call<{ output: TriageSummary; cached: boolean; costUsd: number }>(
-          'analyze.triage',
-          {
-            itemId: i.id,
-          },
-        );
-        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).`;
+      const instructions = ui.staged[i.id];
+      return void act(`Triaging ${itemRef(i)}${withYours(instructions)}`, async (c) => {
+        const r = await c.call<{
+          output: TriageSummary;
+          cached: boolean;
+          costUsd: number;
+          supersededBy?: number;
+        }>('analyze.triage', { itemId: i.id, ...asked(instructions) });
+        usedStaged(i.id, instructions);
+        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage')}`;
       });
     }
     if (input === 'p' || input === 'P') {
       const i = needItem();
       if (!i) return;
       const tier = input === 'P' ? 'deep' : 'plan';
+      const instructions = ui.staged[i.id];
       return void act(
-        `Planning ${itemRef(i)}${tier === 'deep' ? ' with the deep model' : ''} (this can take a few minutes)`,
+        `Planning ${itemRef(i)}${tier === 'deep' ? ' with the deep model' : ''}${withYours(instructions)} (this can take a few minutes)`,
         async (c) => {
           const r = await c.call<{
             cached: boolean;
             costUsd: number;
             drafts: unknown[];
             suggestions?: unknown[];
+            supersededBy?: number;
           }>('analyze.plan', {
             itemId: i.id,
             tier,
+            ...asked(instructions),
           });
-          return `Plan ready (${cost(r)}).${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
+          usedStaged(i.id, instructions);
+          return `Plan ready (${cost(r)}).${supersededToast(r, 'plan')}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
       );
     }
@@ -1352,6 +1406,14 @@ export function Dashboard(props: DashboardProps) {
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'refine', value: '' } });
     }
     if (input === 'e') return void editDraft();
+    if (input === '+') return void stageInstructions();
+    if (input === '-') {
+      const i = needItem();
+      if (!i) return;
+      if (!ui.staged[i.id]) return toast('No instructions to clear (+ adds them).');
+      dispatch({ type: 'stage', itemId: i.id, text: null });
+      return toast(`Cleared your instructions for ${itemRef(i)}.`);
+    }
     if (input === 'a') {
       const d = needDetail();
       if (!d) return;
@@ -1444,6 +1506,7 @@ export function Dashboard(props: DashboardProps) {
               checksHash: checksHash(checks),
               fixRounds,
               sandboxed: config.sandbox.enabled,
+              ...asked(ui.staged[d.item.id]),
             },
           },
         });
@@ -1476,6 +1539,7 @@ export function Dashboard(props: DashboardProps) {
               setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
               checksHash: checksHash(setup),
               sandboxed: config.sandbox.enabled,
+              ...asked(ui.staged[d.item.id]),
             },
           },
         });
@@ -1516,12 +1580,14 @@ export function Dashboard(props: DashboardProps) {
       const d = needDetail();
       if (!d) return;
       if (!d.impl?.commitSha) return toast('Nothing to review yet (i).');
-      return void act('Reviewing the changes', async (c) => {
+      const instructions = ui.staged[d.item.id];
+      return void act(`Reviewing the changes${withYours(instructions)}`, async (c) => {
         const r = await c.call<{
           output: { verdict: string; findings: { severity: string }[] };
           cached: boolean;
           costUsd: number;
-        }>('implement.review', { itemId: d.item.id });
+        }>('implement.review', { itemId: d.item.id, ...asked(instructions) });
+        usedStaged(d.item.id, instructions);
         const must = r.output.findings.filter((f) => f.severity === 'must-fix').length;
         const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
         return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
@@ -2138,6 +2204,18 @@ const repoLabelText = (t: { repo: WireRepo; depth: 0 | 1 }) =>
 const GROUP_LABEL: Record<GroupKey, string> = { backlog: 'Backlog', closed: 'Done & ignored' };
 
 /** Title, body and keys of a confirmation dialog. */
+/** The user's staged instructions, exactly as the run gets them (control characters visible). */
+function instructionLines(instructions: string | undefined): string[] {
+  if (!instructions) return [];
+  return [
+    '',
+    'Your instructions for this run (they cannot change the tools, the cost cap or what is posted):',
+    ...clean(instructions)
+      .split('\n')
+      .map((l) => `  ${l}`),
+  ];
+}
+
 export function confirmContent(c: Confirm): { title: string; lines: string[]; keys: string } {
   switch (c.type) {
     case 'post':
@@ -2197,6 +2275,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
                 'No test or lint command is known, so no checks run afterwards (opencode repo set --test-cmd).',
               ]),
           ...(c.restart ? ['', 'The existing implementation on this branch is replaced.'] : []),
+          ...instructionLines(c.instructions),
         ],
         keys: 'y  implement      n  cancel',
       };
@@ -2216,6 +2295,7 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
                 'If the plan and code are unchanged since the last reproduction, y shows that result for free; F runs Claude again anyway.',
               ]
             : []),
+          ...instructionLines(c.instructions),
         ],
         keys: c.again
           ? 'y  reproduce      F  run Claude again      n  cancel'

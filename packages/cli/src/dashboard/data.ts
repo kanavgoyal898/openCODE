@@ -103,6 +103,15 @@ export interface Implementation {
     stale?: boolean;
   } | null;
   reviewNote?: string | null;
+  /** The user's one-off instructions the implementation ran with (ADR 0017). */
+  instructions?: string;
+  /** The latest review the user ran with instructions (`w` after `+`), kept apart from `review`. */
+  askedReview?: {
+    analysisId: number;
+    instructions: string;
+    verdict: 'ready' | 'needs-changes';
+    mustFix: number;
+  };
 }
 
 export interface Detail {

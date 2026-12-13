@@ -297,6 +297,7 @@ Press **?** at any time for this list.
 | `t`           | Triage with the cheap model                                                                                                                      |
 | `p` `P`       | Plan; plan with the deep model                                                                                                                   |
 | `r`           | Refine the plan with your instructions                                                                                                           |
+| `+` `-`       | Add your instructions to the next Claude run on this item (`t` `p` `b` `i` `w`); clear them                                                      |
 | `e`           | Edit the draft in `$EDITOR`                                                                                                                      |
 | `a`           | Review and post the draft (shows the exact text, posts on **y**)                                                                                 |
 | `d`           | Discard the draft                                                                                                                                |
@@ -547,6 +548,17 @@ opencode notes owner/name
 ```
 
 Notes go into every prompt for that repo or item. Adding or editing one changes the cache fingerprint, so the next analysis takes it into account (and is a new run).
+
+### Steer one run with your instructions
+
+For guidance that applies once, press `+` on an item in the dashboard. Write the instructions in `$EDITOR`, for example "Is this a regression from 2.3?" or "Keep the change in one file". They show in the detail pane, and the next Claude run on that item gets them: triage (`t`), plan (`p` `P`), reproduce (`b`), implement (`i`) or review (`w`). The `b` and `i` dialogs show them before you confirm.
+
+- They apply once. A run that succeeds clears them; a run that fails keeps them, so you can try again. `-` clears them yourself.
+- They can't change what Claude may do: the tools, the cost cap and the confirmations stay the same. openCODE never takes them from GitHub.
+- A result made with them says so in the detail pane ("Made with your instructions"). A review you steered shows as "Your review", apart from the regular self-review.
+- Asking the same thing again is answered from the cache, for free. If a newer result has replaced that one since, the message says so.
+- Background analysis (`analysis.auto`) never uses them, and it keeps your latest triage and plan while the item is unchanged.
+- At most 4000 characters. For guidance every run should get, add a note instead.
 
 ### Review Claude's suggested notes
 

@@ -53,6 +53,8 @@ export type Confirm =
       fixRounds: number;
       /** `sandbox.enabled`: the dialog says what the run can reach. */
       sandboxed: boolean;
+      /** The user's instructions for this run, as staged when the dialog opened (ADR 0017). */
+      instructions?: string;
     }
   | {
       type: 'runChecks';
@@ -74,6 +76,8 @@ export type Confirm =
       /** Pins it: the daemon refuses if it changed before the run. */
       checksHash: string;
       sandboxed: boolean;
+      /** The user's instructions for this run, as staged when the dialog opened (ADR 0017). */
+      instructions?: string;
     }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string }
@@ -142,6 +146,8 @@ export interface UiState {
   busy: string | null;
   /** When `busy` started (ms), for the elapsed time beside it. */
   busySince: number | null;
+  /** `+`: the user's instructions for the next Claude run on an item, by item id (ADR 0017). */
+  staged: Record<number, string>;
 }
 
 export const initialState: UiState = {
@@ -158,6 +164,7 @@ export const initialState: UiState = {
   toast: null,
   busy: null,
   busySince: null,
+  staged: {},
 };
 
 export type Action =
@@ -182,6 +189,11 @@ export type Action =
   | { type: 'toast'; text: string; tone?: Tone }
   | { type: 'clearToast' }
   | { type: 'busy'; text: string | null; at?: number }
+  /**
+   * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
+   * still that text (a run used them; the user may have staged new ones meanwhile).
+   */
+  | { type: 'stage'; itemId: number; text: string | null; ifText?: string }
   /** The data changed underneath: keep the cursor inside the lists. */
   | { type: 'clamp'; repos: number; rows: number };
 
@@ -252,6 +264,11 @@ export function reducer(s: UiState, a: Action): UiState {
       return s.toast ? { ...s, toast: null } : s;
     case 'busy':
       return { ...s, busy: a.text, busySince: a.text === null ? null : (a.at ?? s.busySince) };
+    case 'stage': {
+      if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
+      const { [a.itemId]: _old, ...rest } = s.staged;
+      return { ...s, staged: a.text ? { ...rest, [a.itemId]: a.text } : rest };
+    }
     case 'clamp': {
       const repoIndex = clamp(s.repoIndex, a.repos);
       const rowIndex = clamp(s.rowIndex, a.rows);

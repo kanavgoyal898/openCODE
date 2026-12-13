@@ -7,10 +7,13 @@
  */
 
 /** Bump on any incompatible change to methods, params or results. Checked by `hello`. */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 /** Largest accepted message (one line). Protects both sides from unbounded buffering. */
 export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+
+/** The longest one-off instructions for a run, after cleaning (ADR 0017). Clients check it too. */
+export const MAX_INSTRUCTIONS_CHARS = 4000;
 
 export type RpcId = number | string;
 
