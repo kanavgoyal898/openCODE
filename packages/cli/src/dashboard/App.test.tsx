@@ -1126,6 +1126,21 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('keeps a filtered list inside its pane on a very short terminal', async () => {
+    await addRepo();
+    // 9 rows: the shortest the layout fits (a body of at least 6, with the header and footer).
+    const ui = mount({ rows: 9 });
+    await ui.waitFor('Nothing needs a look');
+    await ui.press('/', ...'is:open', KEY.enter);
+    // A pane with room for the tabs and one row: the filter line gives way, so nothing is drawn
+    // over the tabs and the list stays inside the pane.
+    const s = await ui.waitFor(/#\d {2}\S/);
+    expect(s).toMatch(/│ Issues \d+ {3}Pull requests \d+ +│/);
+    expect(s.trimEnd().split('\n').length).toBeLessThanOrEqual(9);
+    expect(s.match(/#\d {2}\S/g)).toHaveLength(1);
+    ui.app.unmount();
+  });
+
   it('stacks panes on a narrow terminal and shows help', async () => {
     await addRepo();
     const ui = mount({ columns: 80, rows: 30 });

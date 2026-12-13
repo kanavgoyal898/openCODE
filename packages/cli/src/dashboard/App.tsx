@@ -1917,14 +1917,16 @@ export function Dashboard(props: DashboardProps) {
       </Text>
     );
     // The filter gets a line of its own: on the tabs line it would wrap in a narrow pane and push
-    // the list down by a line the window below doesn't count.
-    const filterLine = ui.filter ? (
+    // the list down by a line the window below doesn't count. A pane with room for only the tabs
+    // and one row leaves it out, so the list always has at least one line.
+    const showFilter = Boolean(ui.filter) && innerHeight >= 3;
+    const filterLine = showFilter ? (
       <Text color="yellow" wrap="truncate-end">
         filter: {ui.filter}
       </Text>
     ) : null;
     /** Lines above the list: the tabs, and the filter when one is applied. */
-    const listTop = ui.filter ? 2 : 1;
+    const listTop = showFilter ? 2 : 1;
     const numWidth = Math.max(1, ...rows.map((r) => (r.type === 'item' ? String(r.item.number).length : 0)));
     // Rows are one or two lines (a long title wraps), so the window is counted in lines.
     const itemWindow = windowByHeight(
