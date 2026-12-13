@@ -43,4 +43,12 @@ describe('computeInputHash', () => {
     ];
     for (const v of variants) expect(computeInputHash(v)).not.toBe(h);
   });
+
+  it("keeps every existing key without instructions, and keys a run by the contributor's instructions", () => {
+    // Pinned: a key computed before instructions existed must still match, or every cache misses.
+    expect(computeInputHash({ ...base, instructions: undefined })).toBe(computeInputHash(base));
+    const a = computeInputHash({ ...base, instructions: 'keep it small' });
+    expect(a).not.toBe(computeInputHash(base));
+    expect(computeInputHash({ ...base, instructions: 'no new dependencies' })).not.toBe(a);
+  });
 });

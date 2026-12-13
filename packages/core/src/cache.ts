@@ -23,6 +23,8 @@ export interface CacheKeyInput {
   notes: string[];
   /** Free-form extra input, e.g. the user's refine message. */
   extra?: string;
+  /** The contributor's one-off instructions for this run (ADR 0017); absent keeps older keys. */
+  instructions?: string;
 }
 
 /** Recursively sort object keys so hashing is independent of property order. */

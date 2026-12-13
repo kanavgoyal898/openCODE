@@ -28,6 +28,7 @@ import {
   withVerification,
   type ImplementOutput,
 } from '../claude/implement-prompt.js';
+import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, implementRunEnv, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import { latestAnalysisOf, replaceAnalysisOutput, saveAnalysis, type Analysis } from '../store/analyses.js';
@@ -39,7 +40,7 @@ import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps } from './analyze.js';
+import { modelFor, type AnalysisDeps, type RunInstructions } from './analyze.js';
 import {
   assertChecksConfirmed,
   checkPassed,
@@ -117,10 +118,26 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
     })
     .nullable()
     .default(null),
+  /**
+   * The latest review the user asked for with instructions of their own (ADR 0017). Kept apart
+   * from `review`, which the PR draft and the status rely on: a steered review ("only look at the
+   * docs") must not stand in for the plain one. Absent when there is none.
+   */
+  askedReview: z
+    .object({
+      analysisId: z.number().int().positive(),
+      instructions: z.string(),
+      verdict: z.enum(['ready', 'needs-changes']),
+      mustFix: z.number().int().nonnegative(),
+      diffHash: z.string(),
+    })
+    .optional(),
   /** Why the self-review or its fix didn't happen or didn't finish; null otherwise. */
   reviewNote: z.string().nullable().default(null),
   /** The approved plan this implementation carried out (reviews compare against it). */
   planMd: z.string().nullable().default(null),
+  /** The contributor's one-off instructions the run was given (ADR 0017; absent when none). */
+  instructions: z.string().optional(),
   /** The confirmed reproduction it was given; its test runs as the `reproduction` check. */
   reproduction: z
     .object({
@@ -251,9 +268,10 @@ export async function implementItem(
     restart?: boolean;
     /** `checksHash` of the commands the user confirmed; the run is refused if they changed. */
     checksHash?: string;
-  } = {},
+  } & RunInstructions = {},
 ): Promise<ImplementResult> {
   const { db } = deps;
+  const instructions = normalizeInstructions(opts.instructions);
   const item = getItem(db, itemId);
   const repo = getRepo(db, item.repoId);
   const ref = `${repo.owner}/${repo.name}#${item.number}`;
@@ -354,6 +372,7 @@ export async function implementItem(
           notes,
           prTemplate: readPrTemplate(worktree),
           reproduction: repro ? { command: repro.record.command, diff: repro.diff } : null,
+          instructions,
         }),
         cwd: worktree,
         model,
@@ -598,6 +617,7 @@ export async function implementItem(
             diff: reviewedDiff,
             checks,
             capUsd: capLeft,
+            implementInstructions: instructions,
           });
         } catch (err) {
           reviewNote = `Self-review skipped: ${err instanceof Error ? err.message : String(err)}`;
@@ -659,6 +679,7 @@ export async function implementItem(
       memory,
       uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), written),
       writesUnchecked,
+      ...(instructions ? { instructions } : {}),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -721,8 +742,9 @@ export async function implementItem(
 export async function reviewImplementation(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean } & RunInstructions = {},
 ): Promise<SelfReviewResult> {
+  const instructions = normalizeInstructions(opts.instructions);
   const cur = currentImplementation(deps, itemId);
   if (!cur) throw new ImplementError('No implementation to review. Implement the item first.');
   if (!cur.record.commitSha) throw new ImplementError('The implementation made no changes to review.');
@@ -741,27 +763,46 @@ export async function reviewImplementation(
     diff,
     checks: cur.record.checks,
     force: opts.force,
+    implementInstructions: cur.record.instructions,
+    instructions,
   });
   const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix').length;
-  const record: ImplementRecord = {
-    ...cur.record,
-    review: {
-      analysisId: r.analysis.id,
-      verdict: r.output.verdict,
-      mustFix,
-      fixedInRound: null,
-      diffHash: sha256(diff),
-      stale: false,
-    },
-    reviewNote: null,
-  };
+  const record: ImplementRecord = instructions
+    ? {
+        ...cur.record,
+        askedReview: {
+          analysisId: r.analysis.id,
+          instructions,
+          verdict: r.output.verdict,
+          mustFix,
+          diffHash: sha256(diff),
+        },
+      }
+    : {
+        ...cur.record,
+        review: {
+          analysisId: r.analysis.id,
+          verdict: r.output.verdict,
+          mustFix,
+          fixedInRound: null,
+          diffHash: sha256(diff),
+          stale: false,
+        },
+        reviewNote: null,
+      };
   replaceAnalysisOutput(deps.db, cur.analysis.id, record, renderImplementMd(record, record));
   await refreshPrDraft(deps, item, cur.analysis.id, record);
   recordEvent(deps.db, {
     type: 'implement.reviewed',
     repoId: repo.id,
     itemId: item.id,
-    detail: { analysisId: r.analysis.id, verdict: r.output.verdict, mustFix, cached: r.cached },
+    detail: {
+      analysisId: r.analysis.id,
+      verdict: r.output.verdict,
+      mustFix,
+      cached: r.cached,
+      ...(instructions ? { instructed: true } : {}),
+    },
   });
   return r;
 }
@@ -844,9 +885,14 @@ export async function recheckImplementation(
       allPass && cur.record.reviewNote === REVIEW_FIX_BROKE_CHECKS ? null : cur.record.reviewNote;
     // A review of a different diff (the user committed since) is out of date.
     let review = cur.record.review;
-    if (review && !review.stale) {
-      const diff = await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha);
-      if (sha256(diff) !== review.diffHash) review = { ...review, stale: true };
+    let askedReview = cur.record.askedReview;
+    if ((review && !review.stale) || askedReview) {
+      const diffHash = sha256(
+        await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
+      );
+      if (review && !review.stale && diffHash !== review.diffHash) review = { ...review, stale: true };
+      // A steered review answered a question about that change only: it goes with it.
+      if (askedReview && diffHash !== askedReview.diffHash) askedReview = undefined;
     }
     // The user may have changed the worktree since: check the reproduction's test again too.
     const reproduction = cur.record.reproduction && {
@@ -863,6 +909,7 @@ export async function recheckImplementation(
       fixStopped,
       reviewNote,
       review,
+      askedReview, // undefined drops it: the stored output is JSON
       reproduction,
     };
     const analysis = replaceAnalysisOutput(

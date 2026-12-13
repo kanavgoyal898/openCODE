@@ -20,6 +20,7 @@ export * from './sandbox/run.js';
 export * from './claude/limits.js';
 export * from './claude/profile-prompt.js';
 export * from './claude/analysis-prompts.js';
+export * from './claude/instructions.js';
 export * from './cache.js';
 export * from './budget.js';
 export * from './github/thread.js';

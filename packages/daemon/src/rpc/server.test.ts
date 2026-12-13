@@ -3,7 +3,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
 import { join } from 'node:path';
-import { NotFoundError } from '@opencode/core';
+import { InstructionsError, NotFoundError } from '@opencode/core';
 import {
   ConnectionClosedError,
   DaemonUnavailableError,
@@ -193,6 +193,17 @@ describe('RpcServer + RpcClient', () => {
     await expect(pending).rejects.toBeInstanceOf(ConnectionClosedError);
     await closed;
     await expect(c.call('echo', 1)).rejects.toBeInstanceOf(ConnectionClosedError);
+  });
+});
+
+describe('mapError', () => {
+  it("shows instructions that can't be used as a failure the user can fix, with its message", () => {
+    const e = mapError(new InstructionsError('The instructions are longer than 4000 characters (4001).'));
+    expect(e).toMatchObject({
+      code: RpcErrorCode.Failed,
+      message: 'The instructions are longer than 4000 characters (4001).',
+      data: { type: 'InstructionsError' },
+    });
   });
 });
 

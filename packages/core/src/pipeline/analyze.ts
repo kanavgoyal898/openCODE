@@ -24,6 +24,7 @@ import {
   renderReproductionForPrompt,
   ReproduceRecordSchema,
 } from '../claude/reproduce-prompt.js';
+import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
 import { fetchThread, type ThreadComment } from '../github/thread.js';
@@ -91,6 +92,17 @@ export interface AnalysisResult<T> {
   /** True when served from the cache (no Claude call, $0). */
   cached: boolean;
   costUsd: number;
+  /**
+   * A cached result that is not the newest of its kind: the newer one's id. Clients show the
+   * newest as the item's triage or plan, and implement follows the newest plan (ADR 0017).
+   */
+  supersededBy?: number;
+}
+
+/** `supersededBy` for a cached `hit`: the newest of `stages`, when that is another analysis. */
+function supersededBy(deps: AnalysisDeps, hit: Analysis, stages: AnalysisStage[]) {
+  const newest = latestAnalysisOf(deps.db, hit.itemId, stages);
+  return newest && newest.id !== hit.id ? { supersededBy: newest.id } : {};
 }
 
 export class AnalysisError extends Error {
@@ -136,6 +148,10 @@ export interface PlanProvenance {
   worktree?: string;
   /** PRs: the head the run saw. A refinement after a new push is given the current change. */
   prHead?: string;
+  /** The contributor's one-off instructions the plan was made with (ADR 0017). */
+  instructions?: string;
+  /** What the run saw of the item (`planContext`): unchanged, automatic work keeps this version. */
+  contextHash?: string;
 }
 
 /**
@@ -402,20 +418,69 @@ function advanceStatus(deps: AnalysisDeps, item: Item, to: 'triaged' | 'analyzed
 
 // ------------------------------------------------------------------ public API
 
+/** The contributor's one-off instructions for a run (ADR 0017). */
+export interface RunInstructions {
+  instructions?: string;
+}
+
+/**
+ * Automatic processing only: when the item is unchanged since the latest result of the stage
+ * (the same `contextHash`), that result answers, whoever made it (plain, with instructions,
+ * refined). Without it, a plain request would miss the cache after a steered run, pay, and
+ * replace the user's result as the one later steps follow.
+ */
+interface KeepCurrent {
+  keepCurrent?: boolean;
+}
+
+/** What a triage saw of the item: its text, comments, profile and notes (not the model). */
+const triageContext = (p: Prepared) => computeInputHash({ ...p.keyBase, stage: 'context:triage', model: '' });
+
+/** What a plan or refinement saw: as triage, plus the prompt version and the reproduction. */
+const planContext = (p: Prepared) =>
+  computeInputHash({
+    ...p.keyBase,
+    stage: 'context:plan',
+    model: '',
+    extra: `v${PLAN_PROMPT_VERSION}\nreproduction:${p.reproduction?.id ?? 'none'}`,
+  });
+
+/** The latest of `stages` when it saw exactly `context` (older rows have no `contextHash`). */
+function latestWithContext(deps: AnalysisDeps, itemId: number, stages: AnalysisStage[], context: string) {
+  const latest = latestAnalysisOf(deps.db, itemId, stages);
+  return (latest?.output as { contextHash?: unknown } | null)?.contextHash === context ? latest : undefined;
+}
+
 /** Quick, cheap triage (Haiku by default). Cached by input hash. */
-export async function triageItem(deps: AnalysisDeps, itemId: number): Promise<AnalysisResult<TriageOutput>> {
+export async function triageItem(
+  deps: AnalysisDeps,
+  itemId: number,
+  opts: RunInstructions & KeepCurrent = {},
+): Promise<AnalysisResult<TriageOutput>> {
+  // Checked before any work, so text that can't be used costs nothing.
+  const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, 'triage');
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model });
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
+  const contextHash = triageContext(p);
+  if (opts.keepCurrent) {
+    const kept = latestWithContext(deps, p.item.id, ['triage'], contextHash);
+    const parsed = kept && TriageOutputSchema.safeParse(kept.output); // stored output (AGENTS.md §5)
+    if (kept && parsed?.success) {
+      advanceStatus(deps, p.item, 'triaged'); // as a cache hit does
+      return { analysis: kept, output: parsed.data, cached: true, costUsd: 0 };
+    }
+  }
   const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit
-    ? fromCache<TriageOutput>(hit)
+    ? { ...fromCache<TriageOutput>(hit), ...supersededBy(deps, hit, ['triage']) }
     : await runStage(deps, p, {
         stage: 'triage',
         model,
-        prompt: buildTriagePrompt(p.ctx),
+        prompt: buildTriagePrompt(p.ctx, instructions),
         schema: TriageOutputSchema,
         inputHash,
+        extraOutput: { contextHash, ...(instructions ? { instructions } : {}) },
       });
   advanceStatus(deps, p.item, 'triaged');
   return res;
@@ -447,17 +512,30 @@ const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId
 export async function planItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep' } = {},
+  opts: { tier?: 'plan' | 'deep' } & RunInstructions & KeepCurrent = {},
 ): Promise<PlanResult> {
+  const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, opts.tier ?? 'plan');
   // A new reproduction gives a new plan that uses it.
   const extra = `v${PLAN_PROMPT_VERSION}\nreproduction:${p.reproduction?.id ?? 'none'}`;
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra });
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra, instructions });
+  // Only the current plan: implement and refine follow the latest one, so an older plan that
+  // matches is planned again rather than shown while another one is carried out.
+  const contextHash = planContext(p);
+  if (opts.keepCurrent) {
+    const kept = latestWithContext(deps, p.item.id, ['plan', 'refine'], contextHash);
+    if (kept) {
+      advanceStatus(deps, p.item, 'analyzed');
+      return { ...fromCache<PlanOutput>(kept), drafts: [] };
+    }
+  }
   const hit = findCachedAnalysis(deps.db, p.item.id, 'plan', inputHash);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
-    return { ...fromCache<PlanOutput>(hit), drafts: [] };
+    // An earlier answer to this same request, but a later plan or refinement may be the one
+    // implement follows: say so rather than spend a run or replace the user's newer plan.
+    return { ...fromCache<PlanOutput>(hit), drafts: [], ...supersededBy(deps, hit, ['plan', 'refine']) };
   }
   const meta = {
     owner: p.repo.owner,
@@ -470,10 +548,13 @@ export async function planItem(
   const res = await runStage(deps, p, {
     stage: 'plan',
     model,
-    prompt: buildPlanPrompt({
-      ...(await withPrChange(p)),
-      reproductionMd: p.reproduction?.md ?? null,
-    }),
+    prompt: buildPlanPrompt(
+      {
+        ...(await withPrChange(p)),
+        reproductionMd: p.reproduction?.md ?? null,
+      },
+      instructions,
+    ),
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),
@@ -482,6 +563,8 @@ export async function planItem(
       memory: p.memory,
       worktree: p.label,
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
+      ...(instructions ? { instructions } : {}),
+      contextHash,
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -566,6 +649,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       worktree,
       // This version has now seen the current head, either from its plan or from this prompt.
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
+      // And the item as it is now (new comments are in its prompt).
+      contextHash: planContext(p),
     } satisfies PlanProvenance,
   });
   return {
@@ -618,7 +703,9 @@ export async function processItem(
   const repo = getRepo(deps.db, getItem(deps.db, itemId).repoId);
   const filtered = prefilterItem(deps, itemId);
   if (!filtered.pass) return { action: 'filtered', reason: filtered.reason };
-  const triage = await triageItem(deps, itemId);
+  // An item unchanged since its latest triage and plan keeps them, whoever made them (plain,
+  // with instructions, refined): automatic work spends nothing and replaces nothing.
+  const triage = await triageItem(deps, itemId, { keepCurrent: true });
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
   // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
@@ -629,7 +716,7 @@ export async function processItem(
       planHeld: 'your edited plan is kept; re-plan or refine to update it',
     };
   }
-  return { action: 'planned', triage, plan: await planItem(deps, itemId) };
+  return { action: 'planned', triage, plan: await planItem(deps, itemId, { keepCurrent: true }) };
 }
 
 function toNormalized(i: Item): NormalizedItem {

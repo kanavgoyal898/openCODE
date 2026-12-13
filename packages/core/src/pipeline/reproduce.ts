@@ -14,6 +14,7 @@ import {
   type ReproduceOutput,
   type ReproduceRecord,
 } from '../claude/reproduce-prompt.js';
+import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, implementRunEnv, runClaude } from '../claude/runner.js';
 import { findCachedAnalysis, latestAnalysisOf, saveAnalysis, type Analysis } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
@@ -22,7 +23,7 @@ import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps } from './analyze.js';
+import { modelFor, type AnalysisDeps, type RunInstructions } from './analyze.js';
 import {
   assertChecksConfirmed,
   CHECK_TIMEOUT_MS,
@@ -51,6 +52,19 @@ export interface ReproduceResult {
   costUsd: number;
   /** Notes Claude suggested in this run, waiting for the user (none from the cache). */
   suggestions?: Note[];
+  /** A cached reproduction that is not the latest readable one: that one's id (ADR 0017). */
+  supersededBy?: number;
+}
+
+/** The newest reproduction this version can read (one written by a newer openCODE is skipped). */
+function latestReadableReproduction(db: AnalysisDeps['db'], itemId: number): Analysis | undefined {
+  for (
+    let a = latestAnalysisOf(db, itemId, ['reproduce']);
+    a;
+    a = latestAnalysisOf(db, itemId, ['reproduce'], a.id)
+  )
+    if (ReproduceRecordSchema.safeParse(a.output).success) return a;
+  return undefined;
 }
 
 const worktreeLabel = (item: Pick<Item, 'kind' | 'number'>) => `repro-${item.kind}-${item.number}`;
@@ -78,9 +92,10 @@ export async function reproduceItem(
     force?: boolean;
     /** `checksHash` of the setup step the user confirmed; the run is refused if it changed. */
     checksHash?: string;
-  } = {},
+  } & RunInstructions = {},
 ): Promise<ReproduceResult> {
   const { db } = deps;
+  const instructions = normalizeInstructions(opts.instructions);
   const item = getItem(db, itemId);
   const repo = getRepo(db, item.repoId);
   const ref = `${repo.owner}/${repo.name}#${item.number}`;
@@ -117,12 +132,23 @@ export async function reproduceItem(
       testCommand,
       // Only when there is one, so reproductions of repos without setup keep their cache.
       ...(setup ? { setup: setup.command } : {}),
+      ...(instructions ? { instructions } : {}),
     }),
   );
   if (!opts.force) {
     const hit = findCachedAnalysis(db, item.id, 'reproduce', inputHash);
     const parsed = hit && ReproduceRecordSchema.safeParse(hit.output);
-    if (hit && parsed?.success) return { analysis: hit, record: parsed.data, cached: true, costUsd: 0 };
+    if (hit && parsed?.success) {
+      // Plans and implement use the latest readable reproduction: say when that is another one.
+      const current = latestReadableReproduction(db, item.id);
+      return {
+        analysis: hit,
+        record: parsed.data,
+        cached: true,
+        costUsd: 0,
+        ...(current && current.id !== hit.id ? { supersededBy: current.id } : {}),
+      };
+    }
   }
 
   // Before any spend: a machine that can't sandbox is refused, with the fix (ADR 0014).
@@ -165,6 +191,7 @@ export async function reproduceItem(
           profileMd: profile?.profileMd ?? null,
           notes,
           testCommand,
+          instructions,
         }),
         cwd: worktree,
         model,
@@ -242,6 +269,7 @@ export async function reproduceItem(
       diff,
       memory,
       ...(setupResult ? { setup: setupResult } : {}),
+      ...(instructions ? { instructions } : {}),
       uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), [
         ...(result.filesWritten ?? []),
         ...bashWrites,

@@ -235,6 +235,80 @@ describe('triageItem', () => {
   });
 });
 
+describe('instructions for one run', () => {
+  it("gives triage the contributor's instructions, records them, and caches on them", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const plain = await triageItem(deps, item.id);
+    expect(callsFor(TriageOutputSchema)[0]![0].prompt).not.toContain('contributor_instructions');
+
+    const asked = await triageItem(deps, item.id, { instructions: '  Is it a regression?\u200B ' });
+    expect(asked.cached).toBe(false);
+    const call = callsFor(TriageOutputSchema)[1]![0];
+    expect(call.prompt).toContain(
+      '<contributor_instructions>\nIs it a regression?\n</contributor_instructions>',
+    );
+    // Still a read-only analysis run.
+    expect(call.mode ?? 'analysis').toBe('analysis');
+    expect(asked.analysis.output).toMatchObject({ instructions: 'Is it a regression?' });
+
+    // The same instructions are served from the cache.
+    expect(await triageItem(deps, item.id, { instructions: 'Is it a regression?' })).toMatchObject({
+      cached: true,
+    });
+    expect(callsFor(TriageOutputSchema)).toHaveLength(2);
+    // Blank instructions are none: the plain triage answers, from the cache, and says the
+    // steered one is the newest.
+    expect(await triageItem(deps, item.id, { instructions: ' \n' })).toMatchObject({
+      cached: true,
+      analysis: { id: plain.analysis.id },
+      supersededBy: asked.analysis.id,
+    });
+    expect(plain.supersededBy).toBeUndefined();
+    expect(callsFor(TriageOutputSchema)).toHaveLength(2);
+  });
+
+  it("gives a plan the contributor's instructions and records them with it", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const res = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    const call = callsFor(PlanOutputSchema)[0]![0];
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nNo new dependencies\n<\/contributor_instructions>$/,
+    );
+    expect(call.mode ?? 'analysis').toBe('analysis');
+    expect(res.analysis.output).toMatchObject({ instructions: 'No new dependencies' });
+    // A plan without instructions is a different request.
+    expect((await planItem(deps, item.id)).cached).toBe(false);
+    expect(callsFor(PlanOutputSchema)[1]![0].prompt).not.toContain('contributor_instructions');
+  });
+
+  it('answers a repeated request from the cache, and says when a newer plan is the current one', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const plain = await planItem(deps, item.id);
+    expect(plain.supersededBy).toBeUndefined();
+    const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    // Asking for the plain plan again costs nothing and replaces nothing: the steered plan stays
+    // the one implement follows, and the answer says so.
+    const again = await planItem(deps, item.id);
+    expect(again).toMatchObject({ cached: true, supersededBy: steered.analysis.id });
+    expect(again.analysis.id).toBe(plain.analysis.id);
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(steered.analysis.id);
+    // Switching tiers back and forth is free too.
+    await planItem(deps, item.id, { tier: 'deep' });
+    expect(await planItem(deps, item.id)).toMatchObject({ cached: true });
+    expect(callsFor(PlanOutputSchema)).toHaveLength(3);
+  });
+
+  it('never re-plans over a refinement the user edited when they plan the unchanged item again', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    await planItem(deps, item.id);
+    const refined = await refineItem(deps, item.id, 'smaller');
+    updateAnalysisByUser(h.db, refined.analysis.id, '# My plan');
+    expect(await planItem(deps, item.id)).toMatchObject({ cached: true, supersededBy: refined.analysis.id });
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
+    expect(callsFor(PlanOutputSchema)).toHaveLength(2);
+  });
+});
+
 describe('planItem', () => {
   it('builds the repo profile first, plans with notes in context, creates drafts, then caches', async () => {
     const item = addIssue({ number: 1, title: 'Crash' });
@@ -726,6 +800,61 @@ describe('processItem', () => {
     const item = addIssue({ number: 1, user: { login: 'dependabot-preview', type: 'Bot' } });
     expect((await processItem(deps, item.id)).action).toBe('filtered');
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('never re-runs an unchanged item over a refinement or a steered run', async () => {
+    const item = addIssue({ number: 1 });
+    await processItem(deps, item.id);
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    const refined = await refineItem(deps, item.id, 'smaller');
+    runner.mockClear();
+    // The item hasn't changed: the earlier plain triage and plan answer, nothing is spent, and
+    // the refinement stays the plan implement follows.
+    const again = await processItem(deps, item.id);
+    expect(again).toMatchObject({ action: 'planned', plan: { cached: true }, triage: { cached: true } });
+    expect(runner).not.toHaveBeenCalled();
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
+  });
+
+  it('keeps a triage and plan the user steered, with no plain run before them, while the item is unchanged', async () => {
+    const item = addIssue({ number: 1 });
+    const triaged = await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    const refined = await refineItem(deps, item.id, 'smaller');
+    runner.mockClear();
+    const r = await processItem(deps, item.id);
+    // Nothing spent, and the steered, refined plan stays the one implement follows.
+    expect(runner).not.toHaveBeenCalled();
+    expect(r).toMatchObject({
+      action: 'planned',
+      triage: { cached: true, analysis: { id: triaged.analysis.id } },
+      plan: { cached: true, analysis: { id: refined.analysis.id } },
+    });
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
+    expect(steered.analysis.id).toBeLessThan(refined.analysis.id);
+  });
+
+  it('a kept triage still moves a new item on to triaged', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    updateItem(h.db, item.id, { status: 'new' }); // e.g. moved back, or imported
+    expect(await processItem(deps, item.id, { through: 'triage' })).toMatchObject({
+      action: 'triaged',
+      triage: { cached: true },
+    });
+    expect(getItem(h.db, item.id).status).toBe('triaged');
+  });
+
+  it('triages and plans again once the item changed since the steered run', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id, { instructions: 'Focus on docs' });
+    await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    ghComments = [comment(10, 'It is a real crash, here are logs')];
+    runner.mockClear();
+    const r = await processItem(deps, item.id);
+    expect(r).toMatchObject({ action: 'planned', triage: { cached: false }, plan: { cached: false } });
+    // Plain runs: one-off instructions are not carried into automatic work.
+    for (const [o] of runner.mock.calls) expect(o.prompt).not.toContain('contributor_instructions');
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

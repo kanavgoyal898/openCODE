@@ -347,6 +347,38 @@ describe('reproduceItem', () => {
     expect(exec).toHaveBeenCalledTimes(3); // nothing to run without a command
   });
 
+  it("gives the run the contributor's instructions, records them, and caches on them", async () => {
+    plan();
+    const r = await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' });
+    const call = runner.mock.calls[0]![0];
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nWrite the test with node:test\n<\/contributor_instructions>$/,
+    );
+    expect(call.prompt).not.toContain('SECRET-ISSUE-BODY'); // still no third-party text
+    expect(r.record.instructions).toBe('Write the test with node:test');
+    // Other instructions, or none, are another request.
+    const plain = await reproduceItem(deps, item.id);
+    expect(plain.cached).toBe(false);
+    expect(runner.mock.calls[1]![0].prompt).not.toContain('contributor_instructions');
+    expect((await reproduceItem(deps, item.id)).cached).toBe(true);
+    // Asking for the steered one again is free, and says the plain one is what plans now use.
+    const again = await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' });
+    expect(again).toMatchObject({ cached: true, supersededBy: plain.analysis.id });
+    expect(latestReproduction(deps, item.id)?.analysis.id).toBe(plain.analysis.id);
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reproduction this version cannot read neither supersedes a cached one nor stops the cache', async () => {
+    plan();
+    const first = await reproduceItem(deps, item.id);
+    // Written by a newer openCODE, say: unreadable here.
+    saveAnalysis(h.db, { itemId: item.id, stage: 'reproduce', inputHash: 'future', output: { v: 99 } });
+    const again = await reproduceItem(deps, item.id);
+    expect(again).toMatchObject({ cached: true, analysis: { id: first.analysis.id } });
+    expect(again.supersededBy).toBeUndefined();
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses a reproduction of the same plan against the same code', async () => {
     plan();
     await reproduceItem(deps, item.id);

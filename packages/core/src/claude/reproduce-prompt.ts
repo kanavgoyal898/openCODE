@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CheckResultSchema } from '../pipeline/checks.js';
 import { fence, MemoryUsedSchema, SuggestedNotesSchema } from './analysis-prompts.js';
+import { instructionsBlock } from './instructions.js';
 import { uncommittedSection } from './implement-prompt.js';
 import { codeSpan } from './profile-prompt.js';
 
@@ -53,6 +54,8 @@ export interface ReproduceContext {
   notes: string[];
   /** Test command from the repo profile or settings, if known: a hint for how tests run here. */
   testCommand?: string | null;
+  /** The contributor's one-off instructions for this run (ADR 0017): theirs, not third-party text. */
+  instructions?: string;
 }
 
 /**
@@ -70,7 +73,7 @@ export function buildReproducePrompt(c: ReproduceContext): string {
   parts.push(
     'Report whether you reproduced it, the single command that shows the failure (prefer running only your new test; it must work in this worktree as you leave it), the exact text in its output that shows this problem, the files you added, and what you observed.',
   );
-  return parts.join('\n\n');
+  return parts.join('\n\n') + instructionsBlock(c.instructions);
 }
 
 export const REPRODUCTION_VERDICTS = ['confirmed', 'unconfirmed', 'not-reproduced'] as const;
@@ -119,6 +122,8 @@ export const ReproduceRecordSchema = ReproduceOutputSchema.extend({
   baseSha: z.string(),
   /** The setup step openCODE ran before Claude started (absent when there was none). */
   setup: CheckResultSchema.optional(),
+  /** The contributor's one-off instructions the run was given (ADR 0017; absent when none). */
+  instructions: z.string().optional(),
   /** Files Claude wrote under paths the setup step kept out of the diff (older records have none). */
   uncommittedWrites: z.array(z.string()).default([]),
   /** The scan around Claude's turn gave no answer: files it changed through commands may be missing. */
