@@ -466,7 +466,10 @@ export async function triageItem(
   if (opts.keepCurrent) {
     const kept = latestWithContext(deps, p.item.id, ['triage'], contextHash);
     const parsed = kept && TriageOutputSchema.safeParse(kept.output); // stored output (AGENTS.md §5)
-    if (kept && parsed?.success) return { analysis: kept, output: parsed.data, cached: true, costUsd: 0 };
+    if (kept && parsed?.success) {
+      advanceStatus(deps, p.item, 'triaged'); // as a cache hit does
+      return { analysis: kept, output: parsed.data, cached: true, costUsd: 0 };
+    }
   }
   const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit

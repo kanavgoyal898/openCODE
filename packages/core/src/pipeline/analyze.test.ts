@@ -834,6 +834,17 @@ describe('processItem', () => {
     expect(steered.analysis.id).toBeLessThan(refined.analysis.id);
   });
 
+  it('a kept triage still moves a new item on to triaged', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    updateItem(h.db, item.id, { status: 'new' }); // e.g. moved back, or imported
+    expect(await processItem(deps, item.id, { through: 'triage' })).toMatchObject({
+      action: 'triaged',
+      triage: { cached: true },
+    });
+    expect(getItem(h.db, item.id).status).toBe('triaged');
+  });
+
   it('triages and plans again once the item changed since the steered run', async () => {
     const item = addIssue({ number: 1 });
     await triageItem(deps, item.id, { instructions: 'Focus on docs' });
