@@ -361,11 +361,22 @@ describe('reproduceItem', () => {
     expect(plain.cached).toBe(false);
     expect(runner.mock.calls[1]![0].prompt).not.toContain('contributor_instructions');
     expect((await reproduceItem(deps, item.id)).cached).toBe(true);
-    // The steered one is no longer the latest, which is what plans and implement use: run again.
+    // Asking for the steered one again is free, and says the plain one is what plans now use.
     const again = await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' });
-    expect(again.cached).toBe(false);
-    expect(latestReproduction(deps, item.id)?.analysis.id).toBe(again.analysis.id);
-    expect(runner).toHaveBeenCalledTimes(3);
+    expect(again).toMatchObject({ cached: true, supersededBy: plain.analysis.id });
+    expect(latestReproduction(deps, item.id)?.analysis.id).toBe(plain.analysis.id);
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reproduction this version cannot read neither supersedes a cached one nor stops the cache', async () => {
+    plan();
+    const first = await reproduceItem(deps, item.id);
+    // Written by a newer openCODE, say: unreadable here.
+    saveAnalysis(h.db, { itemId: item.id, stage: 'reproduce', inputHash: 'future', output: { v: 99 } });
+    const again = await reproduceItem(deps, item.id);
+    expect(again).toMatchObject({ cached: true, analysis: { id: first.analysis.id } });
+    expect(again.supersededBy).toBeUndefined();
+    expect(runner).toHaveBeenCalledTimes(1);
   });
 
   it('reuses a reproduction of the same plan against the same code', async () => {

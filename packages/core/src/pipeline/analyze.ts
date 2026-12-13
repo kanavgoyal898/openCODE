@@ -34,7 +34,6 @@ import type { Db } from '../db/client.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import {
   findCachedAnalysis,
-  findCurrentCachedAnalysis,
   latestAnalysisOf,
   saveAnalysis,
   getAnalysis,
@@ -411,39 +410,18 @@ export interface RunInstructions {
   instructions?: string;
 }
 
-/**
- * How a run may use the cache. A user's request is answered only by the current result (what
- * later steps follow); automatic processing (`anyCached`) by any matching one, so an unchanged
- * item is never re-run over the user's refinement or steered run, and nothing is spent.
- */
-interface CacheUse {
-  anyCached?: boolean;
-}
-
-const cachedFor = (
-  deps: AnalysisDeps,
-  itemId: number,
-  stage: AnalysisStage,
-  inputHash: string,
-  current: AnalysisStage[],
-  opts: CacheUse,
-) =>
-  opts.anyCached
-    ? findCachedAnalysis(deps.db, itemId, stage, inputHash)
-    : findCurrentCachedAnalysis(deps.db, itemId, stage, inputHash, current);
-
 /** Quick, cheap triage (Haiku by default). Cached by input hash. */
 export async function triageItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: RunInstructions & CacheUse = {},
+  opts: RunInstructions = {},
 ): Promise<AnalysisResult<TriageOutput>> {
   // Checked before any work, so text that can't be used costs nothing.
   const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, 'triage');
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
-  const hit = cachedFor(deps, p.item.id, 'triage', inputHash, ['triage'], opts);
+  const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit
     ? fromCache<TriageOutput>(hit)
     : await runStage(deps, p, {
@@ -460,6 +438,11 @@ export async function triageItem(
 
 export interface PlanResult extends AnalysisResult<PlanOutput> {
   drafts: Draft[];
+  /**
+   * A cached plan that is not the current one: the id of the newer plan or refinement that
+   * implement and refine follow (ADR 0017). Absent when this plan is current.
+   */
+  supersededBy?: number;
   /** Notes Claude suggested in this run, waiting for the user (none from the cache). */
   suggestions?: Note[];
 }
@@ -484,7 +467,7 @@ const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId
 export async function planItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep' } & RunInstructions & CacheUse = {},
+  opts: { tier?: 'plan' | 'deep' } & RunInstructions = {},
 ): Promise<PlanResult> {
   const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
@@ -494,10 +477,17 @@ export async function planItem(
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra, instructions });
   // Only the current plan: implement and refine follow the latest one, so an older plan that
   // matches is planned again rather than shown while another one is carried out.
-  const hit = cachedFor(deps, p.item.id, 'plan', inputHash, ['plan', 'refine'], opts);
+  const hit = findCachedAnalysis(deps.db, p.item.id, 'plan', inputHash);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
-    return { ...fromCache<PlanOutput>(hit), drafts: [] };
+    // An earlier answer to this same request, but a later plan or refinement may be the one
+    // implement follows: say so rather than spend a run or replace the user's newer plan.
+    const current = latestAnalysisOf(deps.db, p.item.id, ['plan', 'refine']);
+    return {
+      ...fromCache<PlanOutput>(hit),
+      drafts: [],
+      ...(current && current.id !== hit.id ? { supersededBy: current.id } : {}),
+    };
   }
   const meta = {
     owner: p.repo.owner,
@@ -662,8 +652,7 @@ export async function processItem(
   const repo = getRepo(deps.db, getItem(deps.db, itemId).repoId);
   const filtered = prefilterItem(deps, itemId);
   if (!filtered.pass) return { action: 'filtered', reason: filtered.reason };
-  // Any matching result answers: automatic work never replaces what the user asked for.
-  const triage = await triageItem(deps, itemId, { anyCached: true });
+  const triage = await triageItem(deps, itemId);
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
   // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
@@ -674,7 +663,7 @@ export async function processItem(
       planHeld: 'your edited plan is kept; re-plan or refine to update it',
     };
   }
-  return { action: 'planned', triage, plan: await planItem(deps, itemId, { anyCached: true }) };
+  return { action: 'planned', triage, plan: await planItem(deps, itemId) };
 }
 
 function toNormalized(i: Item): NormalizedItem {

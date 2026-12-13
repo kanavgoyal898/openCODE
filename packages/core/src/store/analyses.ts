@@ -27,22 +27,6 @@ export function findCachedAnalysis(
     .get();
 }
 
-/**
- * A cached result that is still the current one: the latest of `current` (the stages that compete
- * for "the" result, e.g. plan and refine). An older match is not served, so what a run returns is
- * always what later steps (implement, plans using a reproduction) read as the latest.
- */
-export function findCurrentCachedAnalysis(
-  db: Db,
-  itemId: number,
-  stage: AnalysisStage,
-  inputHash: string,
-  current: AnalysisStage[] = [stage],
-): Analysis | undefined {
-  const hit = findCachedAnalysis(db, itemId, stage, inputHash);
-  return hit && hit.id === latestAnalysisOf(db, itemId, current)?.id ? hit : undefined;
-}
-
 export function latestAnalysis(db: Db, itemId: number, stage: AnalysisStage): Analysis | undefined {
   return db
     .select()
