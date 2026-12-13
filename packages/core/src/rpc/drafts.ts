@@ -16,91 +16,95 @@ export function draftText(draft: { type: string; title?: string | null; body: st
   return draft.type === 'issue' ? `${draft.title ?? ''}\n\n${draft.body}` : draft.body;
 }
 
-/** Invisible characters, as the prompt sanitizer (`claude/fence.ts`) defines them. */
-const INVISIBLE = /^(?:\p{Cf}|\u034F|[\u{E0100}-\u{E01EF}])$/u;
-const HAN = /^\p{Script=Han}$/u;
+/**
+ * Invisible characters: Unicode's default-ignorable code points (format characters, variation
+ * selectors, tags, Hangul fillers, unassigned ignorables, ...), the Braille blank, and the
+ * interlinear annotation marks (format characters with no use in normal text).
+ */
+const IGNORABLE = /^[\p{Default_Ignorable_Code_Point}\u2800\uFFF9-\uFFFB]$/u;
+const isIgnorable = (code: number) => IGNORABLE.test(String.fromCodePoint(code));
 
 /** C0/C1 controls (terminal escapes) other than tab and newlines, and DEL. */
 const isControl = (code: number) =>
   code !== 0x09 && code !== 0x0a && code !== 0x0d && (code < 0x20 || (code >= 0x7f && code <= 0x9f));
 
-/** Variation selectors: VS1-16, the Mongolian free ones, and the supplement (ideographic). */
-const isSelector = (code: number | undefined) =>
-  code !== undefined &&
-  ((code >= 0xfe00 && code <= 0xfe0f) ||
-    (code >= 0x180b && code <= 0x180d) ||
-    code === 0x180f ||
-    (code >= 0xe0100 && code <= 0xe01ef));
-
+const HAN = /^\p{Script=Han}$/u;
+const MONGOLIAN = /^\p{Script=Mongolian}$/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+const KEYCAP = 0x20e3;
 const BLACK_FLAG = 0x1f3f4;
 const CANCEL_TAG = 0xe007f;
 const isTag = (code: number | undefined) => code !== undefined && code >= 0xe0020 && code <= CANCEL_TAG;
 /** What a subdivision flag spells in tag characters: lowercase letters and digits. */
 const isFlagTag = (code: number) =>
   (code >= 0xe0030 && code <= 0xe0039) || (code >= 0xe0061 && code <= 0xe007a);
+/** ASCII, or nothing (the text's edge): where a joiner or selector has no normal use. */
+const asciiOrEdge = (code: number | undefined) => code === undefined || code < 0x80;
+/** A character an emoji variation selector can follow: a visible, non-ASCII one, or a keycap base. */
+const emojiBase = (prev: number | undefined, next: number | undefined) =>
+  prev !== undefined &&
+  !isControl(prev) &&
+  !isIgnorable(prev) &&
+  (prev >= 0x80 || (KEYCAP_BASE.test(String.fromCharCode(prev)) && next === KEYCAP));
 
 /**
- * Invisible characters normal text uses, so a draft holding them can be posted (they are still
- * shown as escapes for approval): ZWNJ/ZWJ (emoji, Persian), direction marks (right-to-left
- * text), the soft hyphen, and the Arabic, Syriac and Kaithi number and end-of-ayah signs.
+ * Whether one character (not a tag) is deceptive where it stands: a control, or an invisible
+ * character that normal text doesn't use there. Normal use: direction marks (right-to-left text)
+ * and the soft hyphen anywhere; ZWNJ/ZWJ between non-ASCII characters (Persian, emoji); an emoji
+ * selector (U+FE0E/FE0F) after an emoji base; a Mongolian selector after a Mongolian letter; an
+ * ideographic selector after a CJK ideograph. Anywhere else they hide text (smuggling).
  */
-const NORMAL_USE = new Set([
-  0x200c, 0x200d, 0x200e, 0x200f, 0x061c, 0x00ad, 0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x06dd,
-  0x070f, 0x08e2, 0x110bd, 0x110cd,
-]);
-
-/**
- * What can make the text differ from what a reader sees: controls, every invisible character,
- * and a run of variation selectors (one after a base is normal, as in a red heart; more are a
- * hidden payload). Shown as visible escapes wherever a draft is shown for approval.
- */
-function isShown(code: number, prev: number | undefined): boolean {
-  return (
-    isControl(code) || INVISIBLE.test(String.fromCodePoint(code)) || (isSelector(code) && isSelector(prev))
-  );
+function deceptiveAt(code: number, prev: number | undefined, next: number | undefined): boolean {
+  if (isControl(code)) return true;
+  if (!isIgnorable(code)) return false;
+  if (code === 0x00ad || code === 0x200e || code === 0x200f || code === 0x061c) return false;
+  if (code === 0x200c || code === 0x200d) return asciiOrEdge(prev) || asciiOrEdge(next);
+  if (code === 0xfe0e || code === 0xfe0f) return !emojiBase(prev, next);
+  if (code >= 0x180b && code <= 0x180f && code !== 0x180e)
+    return !(prev !== undefined && MONGOLIAN.test(String.fromCodePoint(prev)));
+  if (code >= 0xe0100 && code <= 0xe01ef)
+    return !(prev !== undefined && HAN.test(String.fromCodePoint(prev)));
+  return true;
 }
 
 /**
- * Whether posting refuses the text. The rule is to show everything (`showDeceptiveChars`) and
- * refuse only what normal text never uses:
- * - a lone carriage return (one not part of `\r\n`): a terminal writes what follows over the
- *   line. Displays show it as a line break, as GitHub renders it, but nothing depends on that;
- * - controls, and every invisible character not in `NORMAL_USE`;
- * - tag characters outside a subdivision flag (U+1F3F4, 2-6 lowercase letters or digits, U+E007F),
- *   and variation selectors in a run or without a base (an ideographic one only after an
- *   ideograph): otherwise they spell hidden text (ASCII and emoji smuggling).
- *
- * One pass, so a long run costs linear time. (`showDeceptiveChars` leaves `\r` alone: command
- * output uses it for progress lines.)
+ * Which characters of the text are deceptive, in one pass (a long run costs linear time). Tag
+ * characters are judged as a run: normal only as a subdivision flag (U+1F3F4, 2-6 lowercase
+ * letters or digits, U+E007F); any other run spells hidden text and all of it is deceptive.
  */
-export function hasDeceptiveChars(text: string): boolean {
-  if (/\r(?!\n)/.test(text)) return true;
-  const codes = Array.from(text, (ch) => ch.codePointAt(0)!);
+function deceptiveFlags(codes: readonly number[]): boolean[] {
+  const out = new Array<boolean>(codes.length).fill(false);
   for (let i = 0; i < codes.length; i++) {
     const code = codes[i]!;
-    const prev = codes[i - 1];
     if (isTag(code)) {
       let end = i;
       while (isTag(codes[end + 1])) end++;
-      const letters = codes.slice(i, end); // the run without its last character
+      const letters = codes.slice(i, end);
       const flag =
-        prev === BLACK_FLAG &&
+        codes[i - 1] === BLACK_FLAG &&
         codes[end] === CANCEL_TAG &&
         letters.length >= 2 &&
         letters.length <= 6 &&
         letters.every(isFlagTag);
-      if (!flag) return true;
+      if (!flag) out.fill(true, i, end + 1);
       i = end;
       continue;
     }
-    if (isSelector(code)) {
-      if (prev === undefined || isSelector(prev) || isControl(prev)) return true;
-      if (code >= 0xe0100 && !HAN.test(String.fromCodePoint(prev))) return true;
-      continue;
-    }
-    if (isControl(code) || (INVISIBLE.test(String.fromCodePoint(code)) && !NORMAL_USE.has(code))) return true;
+    out[i] = deceptiveAt(code, codes[i - 1], codes[i + 1]);
   }
-  return false;
+  return out;
+}
+
+/**
+ * Whether posting refuses the text: one rule decides both this and what `showDeceptiveChars`
+ * shows, so the approver always sees what blocks a post, and normal text is never touched.
+ * Also refused: a lone carriage return (one not part of `\r\n`), which a terminal would use to
+ * write over the line; displays show it as a line break, as GitHub renders it.
+ * (`showDeceptiveChars` leaves `\r` alone: command output uses it for progress lines.)
+ */
+export function hasDeceptiveChars(text: string): boolean {
+  if (/\r(?!\n)/.test(text)) return true;
+  return deceptiveFlags(Array.from(text, (ch) => ch.codePointAt(0)!)).includes(true);
 }
 
 /**
@@ -115,12 +119,7 @@ export function normalizeDraftText(text: string): string {
 
 /** The text with deceptive characters shown as visible `\u{…}` escapes (for display only). */
 export function showDeceptiveChars(text: string): string {
-  let out = '';
-  let prev: number | undefined;
-  for (const ch of text) {
-    const code = ch.codePointAt(0)!;
-    out += isShown(code, prev) ? `\\u{${code.toString(16)}}` : ch;
-    prev = code;
-  }
-  return out;
+  const chars = Array.from(text);
+  const flags = deceptiveFlags(chars.map((ch) => ch.codePointAt(0)!));
+  return chars.map((ch, i) => (flags[i] ? `\\u{${ch.codePointAt(0)!.toString(16)}}` : ch)).join('');
 }
