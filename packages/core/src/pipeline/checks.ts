@@ -1,4 +1,4 @@
-import { STOPPED_MESSAGE } from '../claude/runner.js';
+import { ClaudeRunError, STOPPED_MESSAGE } from '../claude/runner.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -689,6 +689,8 @@ export async function runSetup(
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
     if (fail && problems.length) throw fail(problems.join(' '), true);
+    // Refused by the user's stop: a stop, not a setup that failed.
+    if (stoppedCheck(r)) throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
       return {

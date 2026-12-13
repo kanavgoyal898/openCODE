@@ -202,16 +202,19 @@ export function restoreCommand(script: string, op: 'snapshot' | 'restore', manif
 export const isRestoreScript = (command: string) => command.includes(RESTORE_SCRIPT_NAME);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/**
- * Exactly what `restoreCommand` builds: this Node, the script in a folder `writeRestoreScript`
- * made under the system temp folder (not one a repository's command could name), and an op.
- */
-const OWN_RESTORE = new RegExp(
-  `^${escapeRe(q(process.execPath))} '${escapeRe(join(tmpdir(), 'opencode-setup-'))}[^/']+/${escapeRe(RESTORE_SCRIPT_NAME)}' (snapshot|restore) '[^']*'$`,
-);
 
-/** Whether a command is one of openCODE's own runs of the script, not one that only names it. */
-export const isOwnRestoreCommand = (command: string) => OWN_RESTORE.test(command);
+/**
+ * Whether a command is exactly what `restoreCommand` builds: this Node, the script in a folder
+ * `writeRestoreScript` made under the system temp folder (not one a repository's command could
+ * name), and an op. Quoted as `restoreCommand` quotes; the temp folder is read now, as it is there.
+ */
+export function isOwnRestoreCommand(command: string): boolean {
+  const folder = q(join(tmpdir(), 'opencode-setup-')).slice(0, -1); // open quote, no close
+  const manifest = `'(?:[^']|'\\\\'')*'`; // one quoted word, as q writes it
+  return new RegExp(
+    `^${escapeRe(q(process.execPath))} ${escapeRe(folder)}[A-Za-z0-9]+/${escapeRe(RESTORE_SCRIPT_NAME)}' (snapshot|restore) ${manifest}$`,
+  ).test(command);
+}
 
 /** The script's result from its output, or null when it didn't report (it failed). */
 export function restoreResult(output: string): Record<string, unknown> | null {

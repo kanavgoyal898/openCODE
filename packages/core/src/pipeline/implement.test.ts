@@ -29,7 +29,7 @@ import { ghIssue } from '../github/fixtures.js';
 import { normalizeIssue } from '../github/types.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { clearAnalysisCache, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
-import { spendSince } from '../store/events.js';
+import { itemEvents, spendSince } from '../store/events.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
 import { saveGeneratedProfile } from '../store/profiles.js';
 import { getItem, updateItem, upsertItem, type Item } from '../store/items.js';
@@ -316,6 +316,45 @@ describe('implementItem', () => {
       }),
     ).rejects.toMatchObject({ subtype: 'cancelled' });
     expect(currentImplementation(deps, item.id)!.record.checks).toEqual(before);
+  });
+
+  it('a re-check stopped at its setup step is a stop, not a setup failure', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: 'ok' }));
+    await implementItem(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'implement')),
+    });
+    deps.exec = vi.fn<CommandExecutor>(async () => {
+      throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+    });
+    await expect(
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      }),
+    ).rejects.toMatchObject({ subtype: 'cancelled' });
+  });
+
+  it('a fix round the stop refused is no failed round, and no review follows', async () => {
+    plan();
+    deps.config = { ...deps.config, implement: { fixRounds: 2, selfReview: true } };
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 1, timedOut: false, output: 'fails' }));
+    const plain = runner.getMockImplementation()!;
+    let calls = 0;
+    runner.mockImplementation(async (o) => {
+      // The implementation runs; the stop comes before the fix round starts.
+      if (calls++ === 0) return plain(o);
+      throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+    });
+    const r = await implementItem(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'implement')),
+    });
+    expect(r.output.fixRounds ?? []).toEqual([]);
+    expect(r.output.fixStopped).toBe('Stopped by you before fix round 1.');
+    expect(r.output.reviewNote).toBe(`Self-review skipped: ${STOPPED_MESSAGE}`);
+    expect(itemEvents(h.db, item.id, 'claude.run_failed')).toHaveLength(0);
+    expect(calls).toBe(2); // the review was not tried
   });
 
   it('re-checks stop before the checks when the --setup-cmd fails', async () => {

@@ -468,6 +468,7 @@ export async function implementItem(
     let reviewCost = 0; // the self-review has its own record, but shares the implementation's cap
     // Fix rounds: resume the same session, within what is left of the one cap.
     const maxRounds = deps.config.implement.fixRounds;
+    let stoppedByUser = false;
     const fixRounds: ImplementRecord['fixRounds'] = [];
     let fixStopped: string | null = null;
     /**
@@ -520,6 +521,14 @@ export async function implementItem(
           timeoutMs: 45 * 60 * 1000,
         });
       } catch (err) {
+        const userStop = err instanceof ClaudeRunError && err.subtype === 'cancelled';
+        if (userStop) stoppedByUser = true;
+        // Refused before it started (the job was already stopped): no round, nothing spent.
+        if (userStop && err.costUsd === 0 && err.sessionId === null) {
+          roundBudget.release();
+          fixStopped = `Stopped by you before fix round ${round}.`;
+          return false;
+        }
         // A failed fix round never loses the implementation it was fixing, nor its spend.
         const spent = err instanceof ClaudeRunError ? err.costUsd : 0;
         // Undoing the round leaves files under excluded paths (git clean keeps ignored ones).
@@ -540,7 +549,9 @@ export async function implementItem(
         for (const f of await changedSince(beforeRound)) written.add(f);
         costUsd += spent;
         fixRounds.push({ round, reason, costUsd: spent, checks: {}, failed: true });
-        fixStopped = `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
+        fixStopped = userStop
+          ? `Fix round ${round} stopped: ${STOPPED_MESSAGE}`
+          : `Fix round ${round} failed: ${err instanceof Error ? err.message : String(err)}`;
         await restore(); // drop its half-finished edits
         return false;
       }
@@ -593,8 +604,8 @@ export async function implementItem(
       fixRounds.push({ round, reason, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
       return true;
     };
-    // Stopped by the user (the guard refused the checks): no fix round or review follows.
-    const stopped = () => checks.some(stoppedCheck);
+    // Stopped by the user (the guard refused the checks, or a fix round): no round or review follows.
+    const stopped = () => stoppedByUser || checks.some(stoppedCheck);
     while (commitSha && !stopped() && checks.some((c) => !checkPassed(c))) {
       if (fixRounds.length >= maxRounds) {
         if (maxRounds)
