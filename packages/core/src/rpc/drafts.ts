@@ -38,14 +38,15 @@ function isDeceptive(ch: string): boolean {
  * so posting refuses them: controls, bidi overrides and isolates, zero-width space, word joiner
  * and invisible operators, BOM, interlinear annotation marks, the deprecated language tag. The
  * other invisible characters are only shown: direction marks (right-to-left text), ZWJ/ZWNJ
- * (emoji, Persian), the soft hyphen, Arabic number signs, tag characters (subdivision flags) and
- * variation selectors (CJK names) all occur in normal text.
+ * (emoji, Persian), the soft hyphen and Arabic number signs all occur in normal text. Tag
+ * characters and ideographic variation selectors are checked in context (`misplaced`).
  */
 function isRefused(code: number): boolean {
   return (
     isControl(code) ||
     (code >= 0x202a && code <= 0x202e) ||
     (code >= 0x2066 && code <= 0x2069) ||
+    (code >= 0x206a && code <= 0x206f) || // deprecated format characters
     code === 0x200b ||
     (code >= 0x2060 && code <= 0x2064) ||
     code === 0xfeff ||
@@ -62,8 +63,35 @@ function isRefused(code: number): boolean {
  */
 export function hasDeceptiveChars(text: string): boolean {
   if (/\r(?!\n)/.test(text)) return true;
-  for (const ch of text) if (isRefused(ch.codePointAt(0)!)) return true;
-  return false;
+  const chars = [...text];
+  return chars.some((ch, i) => isRefused(ch.codePointAt(0)!) || misplaced(chars, i));
+}
+
+const TAG_FIRST = 0xe0020;
+const CANCEL_TAG = 0xe007f;
+const isTag = (code: number | undefined) => code !== undefined && code >= TAG_FIRST && code <= CANCEL_TAG;
+const BLACK_FLAG = 0x1f3f4;
+const HAN = /^\p{Script=Han}$/u;
+
+/**
+ * Tag characters and ideographic variation selectors spell hidden text (ASCII smuggling) unless
+ * used where normal text uses them: tag characters only in a flag sequence (U+1F3F4, tags,
+ * U+E007F), and a variation selector of the supplement only right after a CJK ideograph.
+ */
+function misplaced(chars: readonly string[], i: number): boolean {
+  const code = chars[i]!.codePointAt(0)!;
+  if (code >= 0xe0100 && code <= 0xe01ef) return !(i > 0 && HAN.test(chars[i - 1]!));
+  if (!isTag(code)) return false;
+  let start = i;
+  while (isTag(chars[start - 1]?.codePointAt(0))) start--;
+  let end = i;
+  while (isTag(chars[end + 1]?.codePointAt(0))) end++;
+  const run = chars.slice(start, end + 1).map((c) => c.codePointAt(0)!);
+  const isFlag =
+    chars[start - 1]?.codePointAt(0) === BLACK_FLAG &&
+    run.at(-1) === CANCEL_TAG &&
+    run.indexOf(CANCEL_TAG) === run.length - 1;
+  return !isFlag;
 }
 
 /**
@@ -72,7 +100,8 @@ export function hasDeceptiveChars(text: string): boolean {
  * `\r` (stored before drafts were normalized) is a change even when the editor kept it.
  */
 export function normalizeDraftText(text: string): string {
-  return text.replace(/\r(?!\n)/g, '\n');
+  // A leading BOM comes from editors that save UTF-8 with one (Notepad, some VS Code settings).
+  return text.replace(/^\uFEFF/, '').replace(/\r(?!\n)/g, '\n');
 }
 
 /** The text with deceptive characters shown as visible `\u{…}` escapes (for display only). */

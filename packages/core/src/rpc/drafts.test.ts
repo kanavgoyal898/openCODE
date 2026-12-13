@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { draftBodyHash, draftText, hasDeceptiveChars, showDeceptiveChars } from './drafts.js';
+import {
+  draftBodyHash,
+  draftText,
+  hasDeceptiveChars,
+  normalizeDraftText,
+  showDeceptiveChars,
+} from './drafts.js';
 
 describe('draft text helpers', () => {
   it('hashes the exact text', () => {
@@ -33,24 +39,28 @@ describe('draft text helpers', () => {
     // Shown, so the approver sees exactly where they are, but posted: normal text uses them.
     // Direction marks (RTL text), joiners (emoji, Persian), soft hyphen, Arabic number signs,
     // tag characters (subdivision flags), ideographic variation selectors (CJK names), U+034F.
-    const postable = [
-      '\u200E',
-      '\u200F',
-      '\u061C',
-      '\u200D',
-      '\u200C',
-      '\u00AD',
-      '\u0600',
-      '\u{E0067}',
-      '\u{E0100}',
-      '\u034F',
-    ];
+    const postable = ['\u200E', '\u200F', '\u061C', '\u200D', '\u200C', '\u00AD', '\u0600', '\u034F'];
     for (const ch of postable) {
       expect(hasDeceptiveChars(`a${ch}b`)).toBe(false);
       expect(showDeceptiveChars(`a${ch}b`)).toBe(shown(ch));
     }
+    // Deprecated format characters have no normal use either.
+    expect(hasDeceptiveChars('ex\u206Aample.com')).toBe(true);
+    // Tag characters only in a flag sequence (U+1F3F4 ... U+E007F), and ideographic variation
+    // selectors only after an ideograph: anywhere else they are a hidden payload.
+    const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+    expect(hasDeceptiveChars(`Hello from ${scotland}!`)).toBe(false);
+    expect(hasDeceptiveChars('ok\u{E0069}\u{E0067}\u{E006E}')).toBe(true); // tag text after a letter
+    expect(hasDeceptiveChars('\u{1F3F4}\u{E0067}\u{E0062}')).toBe(true); // no cancel tag
+    expect(hasDeceptiveChars('\u845B\u{E0100}')).toBe(false); // a CJK name variant
+    expect(hasDeceptiveChars('a\u{E0100}\u{E0101}')).toBe(true);
     // So a joiner hidden in a link is visible for approval.
     expect(showDeceptiveChars('https://ex\u200Dample.com')).toBe('https://ex\\u{200d}ample.com');
+  });
+
+  it('drops a leading BOM when a draft is stored (editors that save UTF-8 with BOM add one)', () => {
+    expect(normalizeDraftText('\uFEFFHello')).toBe('Hello');
+    expect(normalizeDraftText('Hel\uFEFFlo')).toBe('Hel\uFEFFlo'); // inside the text it stays, and is refused
   });
 
   it('flags a lone carriage return, but not a Windows line ending', () => {
