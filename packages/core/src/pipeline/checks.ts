@@ -689,8 +689,9 @@ export async function runSetup(
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
     if (fail && problems.length) throw fail(problems.join(' '), true);
-    // Refused by the user's stop: a stop, not a setup that failed.
-    if (stoppedCheck(r)) throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+    // Refused by the user's stop before Claude (`fail` given): a stop, not a setup that failed. A
+    // later install never throws (that would drop a run that has spent): its result says stopped.
+    if (fail && stoppedCheck(r)) throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
       return {

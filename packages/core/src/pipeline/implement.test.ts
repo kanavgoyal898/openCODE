@@ -470,6 +470,29 @@ describe('implementItem', () => {
     expect(order.filter((c) => c === 'npm test')).toHaveLength(3);
   });
 
+  it("a stop during the reinstall after Claude's change keeps the committed change", async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    edit = (cwd) => {
+      writeFileSync(join(cwd, 'src.js'), 'if (config) run(config)\n');
+      writeFileSync(join(cwd, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    };
+    let installs = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      // The install before Claude runs; the stop refuses the one after its change.
+      if (command === 'npm ci' && ++installs === 2)
+        throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+      if (command === 'npm test') throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+      return { exitCode: 0, timedOut: false, output: '' };
+    });
+    const r = await implementItem(deps, item.id, {
+      checksHash: checksHash(implementationChecks(deps, item.id, 'implement')),
+    });
+    expect(r.output.commitSha).toBeTruthy();
+    expect(currentImplementation(deps, item.id)?.record.commitSha).toBe(r.output.commitSha);
+    expect(r.output.fixRounds ?? []).toEqual([]);
+  });
+
   it('tries a failed reinstall again in the next fix round', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
