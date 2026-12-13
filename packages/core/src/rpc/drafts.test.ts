@@ -65,6 +65,9 @@ describe('draft text helpers', () => {
       'co\u00ADoperate', // a soft hyphen inside an ASCII word (it hides in a link too)
       flag('ignore') + flag('all') + flag('previo'), // "flags" spelling text
       '\u4F60\u{E01A3}\u597D\u{E0141}', // ideographic selectors as bytes
+      'https://example.\u200Ecom/x', // a direction mark next to link punctuation
+      'rm -rf /\u00ADtmp', // a soft hyphen inside a command
+      'caf\u00E9\uFE0F', // an emoji selector after a letter that is not an emoji
     ];
     for (const t of refused) {
       expect(hasDeceptiveChars(t), JSON.stringify(t)).toBe(true);
@@ -90,6 +93,10 @@ describe('draft text helpers', () => {
       expect(showDeceptiveChars(t), JSON.stringify(t)).toBe(t);
     }
     expect(showDeceptiveChars('https://ex\u200Dample.com')).toBe('https://ex\\u{200d}ample.com');
+    // A huge tag run neither throws (it overflowed the call stack once) nor takes long.
+    const huge = `\u{1F3F4}${'\u{E0061}'.repeat(150_000)}\u{E007F}`;
+    expect(hasDeceptiveChars(huge)).toBe(true);
+    expect(showDeceptiveChars(huge).length).toBeGreaterThan(huge.length);
     // A long tag run is checked in linear time (it once took seconds and stalled the daemon).
     const t0 = performance.now();
     expect(hasDeceptiveChars(`\u{1F3F4}${'\u{E0061}'.repeat(30_000)}\u{E007F}`)).toBe(true);

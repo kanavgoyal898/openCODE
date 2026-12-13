@@ -42,27 +42,27 @@ const isTag = (code: number | undefined) => code !== undefined && code >= 0xe002
 const FLAG_TAGS = new Set(['gbeng', 'gbsct', 'gbwls']);
 /** ASCII, or nothing (the text's edge): where a joiner or selector has no normal use. */
 const asciiOrEdge = (code: number | undefined) => code === undefined || code < 0x80;
-const ASCII_ALNUM = /^[0-9A-Za-z]$/;
-const isAsciiAlnum = (code: number | undefined) =>
-  code !== undefined && code < 0x80 && ASCII_ALNUM.test(String.fromCharCode(code));
+/** A visible ASCII character (not a space): part of a link, a command, a word. */
+const isAsciiVisible = (code: number | undefined) => code !== undefined && code > 0x20 && code < 0x7f;
+const EMOJI = /^\p{Emoji}$/u;
 /** Next to another invisible character: a run, which carries bits (zero-width steganography). */
 const inRun = (prev: number | undefined, next: number | undefined) =>
   (prev !== undefined && isIgnorable(prev)) || (next !== undefined && isIgnorable(next));
-/** A character an emoji variation selector can follow: a visible, non-ASCII one, or a keycap base. */
+/** A character an emoji variation selector can follow: an emoji, or a keycap base before U+20E3. */
 const emojiBase = (prev: number | undefined, next: number | undefined) =>
   prev !== undefined &&
-  !isControl(prev) &&
-  !isIgnorable(prev) &&
-  (prev >= 0x80 || (KEYCAP_BASE.test(String.fromCharCode(prev)) && next === KEYCAP));
+  (prev >= 0x80
+    ? EMOJI.test(String.fromCodePoint(prev))
+    : KEYCAP_BASE.test(String.fromCharCode(prev)) && next === KEYCAP);
 
 /**
  * Whether one character (not a tag) is deceptive where it stands: a control, or an invisible
  * character that normal text doesn't use there. Normal use, never in a run of invisible
  * characters (a run carries bits):
- * - direction marks (right-to-left text) and the soft hyphen, except inside an ASCII word,
- *   where they hide in a link or command;
+ * - direction marks (right-to-left text) and the soft hyphen, except between two visible ASCII
+ *   characters, where they hide in a link, a command or a word;
  * - ZWNJ/ZWJ between non-ASCII characters (Persian, emoji; ZWJ may follow an emoji's U+FE0F);
- * - an emoji selector (U+FE0E/FE0F) after an emoji base (it may precede a ZWJ);
+ * - an emoji selector (U+FE0E/FE0F) after an emoji or a keycap base (it may precede a ZWJ);
  * - a Mongolian selector after a visible Mongolian letter, an ideographic one after a CJK
  *   ideograph.
  * Anywhere else they hide text (smuggling).
@@ -71,7 +71,7 @@ function deceptiveAt(code: number, prev: number | undefined, next: number | unde
   if (isControl(code)) return true;
   if (!isIgnorable(code)) return false;
   if (code === 0x00ad || code === 0x200e || code === 0x200f || code === 0x061c)
-    return inRun(prev, next) || (isAsciiAlnum(prev) && isAsciiAlnum(next));
+    return inRun(prev, next) || (isAsciiVisible(prev) && isAsciiVisible(next));
   if (code === 0x200c || code === 0x200d) {
     if (asciiOrEdge(prev) || asciiOrEdge(next)) return true;
     // An emoji with presentation selector, then ZWJ (heart on fire, rainbow flag) is normal.
@@ -102,8 +102,13 @@ function deceptiveFlags(codes: readonly number[]): boolean[] {
     if (isTag(code)) {
       let end = i;
       while (isTag(codes[end + 1])) end++;
-      const spelled = String.fromCharCode(...codes.slice(i, end).map((c) => c - 0xe0000));
-      const flag = codes[i - 1] === BLACK_FLAG && codes[end] === CANCEL_TAG && FLAG_TAGS.has(spelled);
+      // Every recommended flag spells 5 tags; checking the length first also keeps a huge run
+      // from being spread as call arguments (which overflowed the stack).
+      const flag =
+        codes[i - 1] === BLACK_FLAG &&
+        codes[end] === CANCEL_TAG &&
+        end - i === 5 &&
+        FLAG_TAGS.has(String.fromCharCode(...codes.slice(i, end).map((c) => c - 0xe0000)));
       if (!flag) out.fill(true, i, end + 1);
       i = end;
       continue;
