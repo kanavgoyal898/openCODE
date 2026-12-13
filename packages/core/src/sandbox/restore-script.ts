@@ -202,9 +202,12 @@ export function restoreCommand(script: string, op: 'snapshot' | 'restore', manif
 export const isRestoreScript = (command: string) => command.includes(RESTORE_SCRIPT_NAME);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Exactly what `restoreCommand` builds: this Node, the script in an openCODE temp folder, an op. */
+/**
+ * Exactly what `restoreCommand` builds: this Node, the script in a folder `writeRestoreScript`
+ * made under the system temp folder (not one a repository's command could name), and an op.
+ */
 const OWN_RESTORE = new RegExp(
-  `^${escapeRe(q(process.execPath))} '[^']*/opencode-setup-[^/']+/${escapeRe(RESTORE_SCRIPT_NAME)}' (snapshot|restore) '[^']*'$`,
+  `^${escapeRe(q(process.execPath))} '${escapeRe(join(tmpdir(), 'opencode-setup-'))}[^/']+/${escapeRe(RESTORE_SCRIPT_NAME)}' (snapshot|restore) '[^']*'$`,
 );
 
 /** Whether a command is one of openCODE's own runs of the script, not one that only names it. */

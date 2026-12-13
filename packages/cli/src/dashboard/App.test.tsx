@@ -677,7 +677,14 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     });
     const calls = daemon.runner.mock.calls.length;
     const run = c.call<{
-      output: { commitSha: string | null; checks: unknown[]; reviewNote: string | null; worktree: string };
+      output: {
+        commitSha: string | null;
+        checks: unknown[];
+        reviewNote: string | null;
+        worktree: string;
+        fixRounds?: unknown[];
+        fixStopped?: string | null;
+      };
     }>('implement.run', { itemId: item.id, checksHash: checksHash(commands) });
     await running;
     expect(await c.call('jobs.cancel', { itemId: item.id })).toEqual({ stopped: 1 });
@@ -688,6 +695,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       expect.objectContaining({ exitCode: null, outputTail: expect.stringMatching(/Stopped by you/) }),
     ]);
     expect(r.output.reviewNote).toMatch(/Self-review skipped: Stopped by you/);
+    expect(r.output.fixRounds ?? []).toEqual([]); // no fix round was tried
+    expect(r.output.fixStopped ?? null).toBeNull();
     expect(daemon.runner.mock.calls.length).toBe(calls + 1); // no fix round or self-review ran
     expect(existsSync(join(r.output.worktree, 'checks-ran.txt'))).toBe(false);
   });

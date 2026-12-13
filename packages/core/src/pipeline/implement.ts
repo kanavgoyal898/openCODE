@@ -593,7 +593,9 @@ export async function implementItem(
       fixRounds.push({ round, reason, costUsd: fix.costUsd, checks: summarizeChecks(checks), failed: false });
       return true;
     };
-    while (commitSha && checks.some((c) => !checkPassed(c))) {
+    // Stopped by the user (the guard refused the checks): no fix round or review follows.
+    const stopped = () => checks.some(stoppedCheck);
+    while (commitSha && !stopped() && checks.some((c) => !checkPassed(c))) {
       if (fixRounds.length >= maxRounds) {
         if (maxRounds)
           fixStopped = `Checks still fail after ${maxRounds} fix round${maxRounds === 1 ? '' : 's'}.`;
@@ -605,7 +607,9 @@ export async function implementItem(
 
     // Self-review: a read-only run reviews the diff; must-fix findings get one round of their own
     // (on top of implement.fixRounds, which is for failing checks).
-    if (commitSha && deps.config.implement.selfReview && !setupBroke) {
+    if (commitSha && deps.config.implement.selfReview && !setupBroke && stopped()) {
+      reviewNote = `Self-review skipped: ${STOPPED_MESSAGE}`;
+    } else if (commitSha && deps.config.implement.selfReview && !setupBroke) {
       const capLeft = deps.config.budget.implementRunUsd - costUsd;
       let r: SelfReviewResult | null = null;
       let reviewedDiff = '';
