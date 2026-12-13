@@ -19,36 +19,50 @@ export function draftText(draft: { type: string; title?: string | null; body: st
 /** Invisible characters, as the prompt sanitizer (`claude/fence.ts`) defines them. */
 const INVISIBLE = /^(?:\p{Cf}|\u034F|[\u{E0100}-\u{E01EF}])$/u;
 
-/**
- * Direction marks: right-to-left text (Arabic, Hebrew, Persian) needs them next to URLs and
- * numbers. They are shown as escapes for approval, but a draft holding them can be posted.
- */
-const DIRECTION_MARKS = new Set([0x200e, 0x200f, 0x061c]);
+/** C0/C1 controls (terminal escapes) other than tab and newlines, and DEL. */
+const isControl = (code: number) =>
+  code !== 0x09 && code !== 0x0a && code !== 0x0d && (code < 0x20 || (code >= 0x7f && code <= 0x9f));
 
 /**
- * Characters that can make displayed text differ from the actual text: C0/C1 controls (terminal
- * escapes) other than tab and newlines, DEL, and every invisible character (bidi overrides,
- * isolates and marks, zero-width space, word joiner, BOM, soft hyphen, tag characters used for
- * ASCII smuggling, ...). Draft bodies come from Claude reading untrusted issues, so these are
- * shown as escapes for approval and, apart from direction marks, never posted. ZWJ and ZWNJ
- * (U+200D, U+200C) are allowed: emoji sequences and scripts such as Persian need them, and the
- * prompt sanitizer keeps them too.
+ * Characters that can make displayed text differ from the actual text: controls and every
+ * invisible character. Draft bodies come from Claude reading untrusted issues, so all of these
+ * are shown as visible escapes wherever a draft is shown for approval: the approver sees exactly
+ * where each one is, joiners and direction marks included.
  */
 function isDeceptive(ch: string): boolean {
-  const code = ch.codePointAt(0)!;
-  if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x200c || code === 0x200d) return false;
-  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || INVISIBLE.test(ch);
+  return isControl(ch.codePointAt(0)!) || INVISIBLE.test(ch);
 }
 
 /**
- * Whether the text holds anything `isDeceptive` names (but a direction mark), or a lone carriage return (one not part of
+ * The ones that have no use in normal text and can hide a link or reorder what a reader sees,
+ * so posting refuses them: controls, bidi overrides and isolates, zero-width space, word joiner
+ * and invisible operators, BOM, interlinear annotation marks, the deprecated language tag. The
+ * other invisible characters are only shown: direction marks (right-to-left text), ZWJ/ZWNJ
+ * (emoji, Persian), the soft hyphen, Arabic number signs, tag characters (subdivision flags) and
+ * variation selectors (CJK names) all occur in normal text.
+ */
+function isRefused(code: number): boolean {
+  return (
+    isControl(code) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0x200b ||
+    (code >= 0x2060 && code <= 0x2064) ||
+    code === 0xfeff ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    code === 0xe0001
+  );
+}
+
+/**
+ * Whether the text holds anything `isRefused` names, or a lone carriage return (one not part of
  * `\r\n`): a terminal writes what follows it over the start of the line. Displays show a lone
  * `\r` as a line break, as GitHub renders it, but posting refuses it so nothing depends on that.
  * (`showDeceptiveChars` leaves `\r` alone: command output uses it for progress lines.)
  */
 export function hasDeceptiveChars(text: string): boolean {
   if (/\r(?!\n)/.test(text)) return true;
-  for (const ch of text) if (isDeceptive(ch) && !DIRECTION_MARKS.has(ch.codePointAt(0)!)) return true;
+  for (const ch of text) if (isRefused(ch.codePointAt(0)!)) return true;
   return false;
 }
 
