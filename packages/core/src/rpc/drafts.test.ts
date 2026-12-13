@@ -63,6 +63,8 @@ describe('draft text helpers', () => {
       'caf\u00E9\u200C\u200D\u200D\u200C\u00E9t\u00E9', // a run of joiners (bits)
       '\u1820\u180B\u180C\u180D', // a run of Mongolian selectors
       'co\u00ADoperate', // a soft hyphen inside an ASCII word (it hides in a link too)
+      flag('ignore') + flag('all') + flag('previo'), // "flags" spelling text
+      '\u4F60\u{E01A3}\u597D\u{E0141}', // ideographic selectors as bytes
     ];
     for (const t of refused) {
       expect(hasDeceptiveChars(t), JSON.stringify(t)).toBe(true);
@@ -77,7 +79,7 @@ describe('draft text helpers', () => {
       '\u0600\u0661\u0662', // an Arabic number sign
       '\u2764\uFE0F', // a red heart (one VS16)
       '1\uFE0F\u20E3', // a keycap
-      `Hello from ${flag('gbsct')}!`, // the Scotland flag
+      `Hello from ${flag('gbsct')}, ${flag('gbeng')} and ${flag('gbwls')}!`, // the three subdivision flags
       '\u845B\u{E0100}', // a CJK name variant
       '\u1820\u180B', // a Mongolian letter and its selector
       '\u2764\uFE0F\u200D\u{1F525}', // heart on fire: FE0F then ZWJ

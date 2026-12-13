@@ -35,9 +35,11 @@ const KEYCAP = 0x20e3;
 const BLACK_FLAG = 0x1f3f4;
 const CANCEL_TAG = 0xe007f;
 const isTag = (code: number | undefined) => code !== undefined && code >= 0xe0020 && code <= CANCEL_TAG;
-/** What a subdivision flag spells in tag characters: lowercase letters and digits. */
-const isFlagTag = (code: number) =>
-  (code >= 0xe0030 && code <= 0xe0039) || (code >= 0xe0061 && code <= 0xe007a);
+/**
+ * The subdivision flags Unicode recommends (England, Scotland, Wales), as the tag text they spell.
+ * Any other tag run, even one shaped like a flag, can spell hidden text.
+ */
+const FLAG_TAGS = new Set(['gbeng', 'gbsct', 'gbwls']);
 /** ASCII, or nothing (the text's edge): where a joiner or selector has no normal use. */
 const asciiOrEdge = (code: number | undefined) => code === undefined || code < 0x80;
 const ASCII_ALNUM = /^[0-9A-Za-z]$/;
@@ -80,15 +82,18 @@ function deceptiveAt(code: number, prev: number | undefined, next: number | unde
     return !emojiBase(prev, next) || (next !== 0x200d && inRun(undefined, next));
   if (code >= 0x180b && code <= 0x180f && code !== 0x180e)
     return !(prev !== undefined && !isIgnorable(prev) && MONGOLIAN.test(String.fromCodePoint(prev)));
+  // Only the first 16 ideographic selectors (the commonly registered variants): the full range
+  // would carry about a byte per ideograph.
   if (code >= 0xe0100 && code <= 0xe01ef)
-    return !(prev !== undefined && HAN.test(String.fromCodePoint(prev)));
+    return code > 0xe010f || !(prev !== undefined && HAN.test(String.fromCodePoint(prev)));
   return true;
 }
 
 /**
  * Which characters of the text are deceptive, in one pass (a long run costs linear time). Tag
- * characters are judged as a run: normal only as a subdivision flag (U+1F3F4, 2-6 lowercase
- * letters or digits, U+E007F); any other run spells hidden text and all of it is deceptive.
+ * characters are judged as a run: normal only as one of the three recommended subdivision flags
+ * (U+1F3F4, gbeng/gbsct/gbwls, U+E007F); any other run spells hidden text and all of it is
+ * deceptive.
  */
 function deceptiveFlags(codes: readonly number[]): boolean[] {
   const out = new Array<boolean>(codes.length).fill(false);
@@ -97,13 +102,8 @@ function deceptiveFlags(codes: readonly number[]): boolean[] {
     if (isTag(code)) {
       let end = i;
       while (isTag(codes[end + 1])) end++;
-      const letters = codes.slice(i, end);
-      const flag =
-        codes[i - 1] === BLACK_FLAG &&
-        codes[end] === CANCEL_TAG &&
-        letters.length >= 2 &&
-        letters.length <= 6 &&
-        letters.every(isFlagTag);
+      const spelled = String.fromCharCode(...codes.slice(i, end).map((c) => c - 0xe0000));
+      const flag = codes[i - 1] === BLACK_FLAG && codes[end] === CANCEL_TAG && FLAG_TAGS.has(spelled);
       if (!flag) out.fill(true, i, end + 1);
       i = end;
       continue;
