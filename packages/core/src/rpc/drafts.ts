@@ -40,8 +40,6 @@ const isTag = (code: number | undefined) => code !== undefined && code >= 0xe002
  * Any other tag run, even one shaped like a flag, can spell hidden text.
  */
 const FLAG_TAGS = new Set(['gbeng', 'gbsct', 'gbwls']);
-/** ASCII, or nothing (the text's edge): where a joiner or selector has no normal use. */
-const asciiOrEdge = (code: number | undefined) => code === undefined || code < 0x80;
 /** A visible ASCII character (not a space): part of a link, a command, a word. */
 const isAsciiVisible = (code: number | undefined) => code !== undefined && code > 0x20 && code < 0x7f;
 const EMOJI = /^\p{Emoji}$/u;
@@ -55,28 +53,47 @@ const emojiBase = (prev: number | undefined, next: number | undefined) =>
     ? EMOJI.test(String.fromCodePoint(prev))
     : KEYCAP_BASE.test(String.fromCharCode(prev)) && next === KEYCAP);
 
+/** Right-to-left scripts: a text with none of them has no use for a direction mark. */
+const RTL =
+  /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}]/u;
+/** Scripts that use ZWNJ/ZWJ between their letters: Arabic (Persian), Syriac, Mongolian, N'Ko, Indic. */
+const JOINING =
+  /^[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Nko}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}]$/u;
+const LETTER = /^\p{L}$/u;
+const isLetter = (code: number | undefined) => code !== undefined && LETTER.test(String.fromCodePoint(code));
+const isEmoji = (code: number | undefined) =>
+  code !== undefined && code >= 0x80 && EMOJI.test(String.fromCodePoint(code));
+
 /**
- * Whether one character (not a tag) is deceptive where it stands: a control, or an invisible
- * character that normal text doesn't use there. Normal use, never in a run of invisible
- * characters (a run carries bits):
- * - direction marks (right-to-left text) and the soft hyphen, except between two visible ASCII
- *   characters, where they hide in a link, a command or a word;
- * - ZWNJ/ZWJ between non-ASCII characters (Persian, emoji; ZWJ may follow an emoji's U+FE0F);
+ * Whether one character (not a tag) is deceptive where it stands, in a text that has
+ * right-to-left letters or not: a control, or an invisible character that normal text doesn't
+ * use there. Normal use, never in a run of invisible characters (a run carries bits):
+ * - direction marks only in a text with right-to-left letters, and not between two visible
+ *   ASCII characters, where they hide in a link, a command or a word;
+ * - the soft hyphen only between two letters, at least one of them non-ASCII;
+ * - ZWNJ/ZWJ after a letter of a script that uses them (Arabic and Persian, Syriac, Mongolian,
+ *   N'Ko, Indic), not before an ASCII letter or digit; ZWJ in an emoji sequence;
  * - an emoji selector (U+FE0E/FE0F) after an emoji or a keycap base (it may precede a ZWJ);
  * - a Mongolian selector after a visible Mongolian letter, an ideographic one after a CJK
  *   ideograph.
  * Anywhere else they hide text (smuggling).
  */
-function deceptiveAt(code: number, prev: number | undefined, next: number | undefined): boolean {
+function deceptiveAt(
+  code: number,
+  prev: number | undefined,
+  next: number | undefined,
+  rightToLeft: boolean,
+): boolean {
   if (isControl(code)) return true;
   if (!isIgnorable(code)) return false;
-  if (code === 0x00ad || code === 0x200e || code === 0x200f || code === 0x061c)
-    return inRun(prev, next) || (isAsciiVisible(prev) && isAsciiVisible(next));
+  if (code === 0x200e || code === 0x200f || code === 0x061c)
+    return !rightToLeft || inRun(prev, next) || (isAsciiVisible(prev) && isAsciiVisible(next));
+  if (code === 0x00ad) return !(isLetter(prev) && isLetter(next) && (prev! >= 0x80 || next! >= 0x80));
   if (code === 0x200c || code === 0x200d) {
-    if (asciiOrEdge(prev) || asciiOrEdge(next)) return true;
-    // An emoji with presentation selector, then ZWJ (heart on fire, rainbow flag) is normal.
-    const afterEmojiSelector = code === 0x200d && prev === 0xfe0f;
-    return afterEmojiSelector ? isIgnorable(next!) : inRun(prev, next);
+    // An emoji sequence (with or without the emoji's U+FE0F before the ZWJ): emoji on both sides.
+    if (code === 0x200d && (isEmoji(prev) || prev === 0xfe0f)) return !isEmoji(next);
+    const joining = prev !== undefined && JOINING.test(String.fromCodePoint(prev));
+    return !joining || inRun(prev, next) || isAsciiVisible(next) || next === undefined;
   }
   if (code === 0xfe0e || code === 0xfe0f)
     return !emojiBase(prev, next) || (next !== 0x200d && inRun(undefined, next));
@@ -97,6 +114,7 @@ function deceptiveAt(code: number, prev: number | undefined, next: number | unde
  */
 function deceptiveFlags(codes: readonly number[]): boolean[] {
   const out = new Array<boolean>(codes.length).fill(false);
+  const rightToLeft = codes.some((c) => RTL.test(String.fromCodePoint(c)));
   for (let i = 0; i < codes.length; i++) {
     const code = codes[i]!;
     if (isTag(code)) {
@@ -113,7 +131,7 @@ function deceptiveFlags(codes: readonly number[]): boolean[] {
       i = end;
       continue;
     }
-    out[i] = deceptiveAt(code, codes[i - 1], codes[i + 1]);
+    out[i] = deceptiveAt(code, codes[i - 1], codes[i + 1], rightToLeft);
   }
   return out;
 }

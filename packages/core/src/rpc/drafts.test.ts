@@ -68,6 +68,9 @@ describe('draft text helpers', () => {
       'https://example.\u200Ecom/x', // a direction mark next to link punctuation
       'rm -rf /\u00ADtmp', // a soft hyphen inside a command
       'caf\u00E9\uFE0F', // an emoji selector after a letter that is not an emoji
+      'Thanks\u00AD for the report', // a soft hyphen next to a space
+      'Thanks for\u200E \u200Fthe report', // direction marks in text with no right-to-left letters
+      '\u4F60\u200D\u597D\u200C\u4E16', // joiners between Chinese characters
     ];
     for (const t of refused) {
       expect(hasDeceptiveChars(t), JSON.stringify(t)).toBe(true);
@@ -87,6 +90,8 @@ describe('draft text helpers', () => {
       '\u1820\u180B', // a Mongolian letter and its selector
       '\u2764\uFE0F\u200D\u{1F525}', // heart on fire: FE0F then ZWJ
       '\u{1F3F3}\uFE0F\u200D\u{1F308}', // rainbow flag
+      '\u0D05\u0D35\u0D28\u0D4D\u200D \u0D2A\u0D4B\u0D2F\u0D3F', // Malayalam: ZWJ after a virama, then a space
+      '\u0915\u094D\u200D\u0937', // Devanagari: half form with ZWJ
     ];
     for (const t of normal) {
       expect(hasDeceptiveChars(t), JSON.stringify(t)).toBe(false);
