@@ -170,6 +170,15 @@ describe('JobQueue', () => {
     void q.enqueue({ key: 'poll:3', group: 'poll:3', lane: 'io', priority: 'user', run: async () => 1 });
     void q.enqueue({ key: 'profile:3', group: 'repo:3', priority: 'user', run: async () => 1 });
     expect(q.keysFor(3)).toEqual(['plan:3']);
+    expect(q.hasPending(3, 'plan')).toBe(false); // running, not pending
+    void q.enqueue({
+      key: 'process-plan:3',
+      group: 'repo:1',
+      priority: 'user',
+      itemId: 3,
+      run: async () => 1,
+    });
+    expect(q.hasPending(3, 'process-')).toBe(true);
     g.release();
   });
 

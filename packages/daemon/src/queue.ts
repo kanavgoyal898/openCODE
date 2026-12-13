@@ -142,6 +142,11 @@ export class JobQueue {
       .map((e) => e.spec.key);
   }
 
+  /** Whether a job for the item whose key starts with `prefix` is waiting to run. */
+  hasPending(itemId: number, prefix: string): boolean {
+    return this.pending.some((e) => e.spec.itemId === itemId && e.spec.key.startsWith(prefix));
+  }
+
   /** Resolves once no job of `group` is running. */
   async groupIdle(group: string): Promise<void> {
     while (this.busyGroups.has(group)) {

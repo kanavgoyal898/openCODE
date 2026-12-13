@@ -580,10 +580,11 @@ export class DaemonService {
 
   /**
    * Processing of the item ended: clear its marker, unless newer activity queued another job for
-   * it (possible after a stop: a stopped job still exiting isn't joined), whose marker it is.
+   * it (after a stop: a stopped job still exiting isn't joined), whose marker it is. That job waits
+   * behind this one (same repo group), so it is pending.
    */
   private doneProcessing(itemId: number): void {
-    if (this.queue.keysFor(itemId).some((k) => k.startsWith('process-'))) return;
+    if (this.queue.hasPending(itemId, 'process-')) return;
     clearItemQueued(this.o.db, itemId);
   }
 
