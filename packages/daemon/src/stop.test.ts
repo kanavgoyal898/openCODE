@@ -20,6 +20,10 @@ describe('stopGuard', () => {
       '/tmp/m.json',
     );
     await expect(guarded(restore, opts)).resolves.toBe(ok);
+    // A command that only names the script is still refused.
+    await expect(guarded('node x.js # opencode-setup-restore.cjs && npm test', opts)).rejects.toMatchObject({
+      subtype: 'cancelled',
+    });
     expect(exec.mock.calls.map(([c]) => c)).toEqual(['npm test', restore]);
   });
 });

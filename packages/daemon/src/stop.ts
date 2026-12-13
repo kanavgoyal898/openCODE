@@ -1,4 +1,4 @@
-import { ClaudeRunError, isRestoreScript, STOPPED_MESSAGE, type CommandExecutor } from '@opencode/core';
+import { ClaudeRunError, isOwnRestoreCommand, STOPPED_MESSAGE, type CommandExecutor } from '@opencode/core';
 
 /**
  * An executor that refuses to start a command once `signal` aborted (the job was stopped). A
@@ -7,7 +7,7 @@ import { ClaudeRunError, isRestoreScript, STOPPED_MESSAGE, type CommandExecutor 
  */
 export function stopGuard(exec: CommandExecutor, signal: AbortSignal): CommandExecutor {
   return (command, opts) =>
-    signal.aborted && !isRestoreScript(command)
+    signal.aborted && !isOwnRestoreCommand(command)
       ? Promise.reject(new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null))
       : exec(command, opts);
 }

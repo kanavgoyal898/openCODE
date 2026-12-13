@@ -201,6 +201,15 @@ export function restoreCommand(script: string, op: 'snapshot' | 'restore', manif
 /** Whether a command is one of the script's runs (for test executors that route it). */
 export const isRestoreScript = (command: string) => command.includes(RESTORE_SCRIPT_NAME);
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Exactly what `restoreCommand` builds: this Node, the script in an openCODE temp folder, an op. */
+const OWN_RESTORE = new RegExp(
+  `^${escapeRe(q(process.execPath))} '[^']*/opencode-setup-[^/']+/${escapeRe(RESTORE_SCRIPT_NAME)}' (snapshot|restore) '[^']*'$`,
+);
+
+/** Whether a command is one of openCODE's own runs of the script, not one that only names it. */
+export const isOwnRestoreCommand = (command: string) => OWN_RESTORE.test(command);
+
 /** The script's result from its output, or null when it didn't report (it failed). */
 export function restoreResult(output: string): Record<string, unknown> | null {
   const at = output.lastIndexOf(RESULT_MARK);
