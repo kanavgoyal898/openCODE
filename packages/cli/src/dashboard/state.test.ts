@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialState, reducer, type UiState } from './state.js';
+import { busyLine, initialState, reducer, type UiState } from './state.js';
 
 const run = (s: UiState, ...actions: Parameters<typeof reducer>[1][]) => actions.reduce(reducer, s);
 
@@ -101,5 +101,15 @@ describe('dashboard state', () => {
     const s = run(initialState, { type: 'move', delta: 2, max: 5 }, { type: 'selectRepo', index: 3, max: 4 });
     expect(s).toMatchObject({ repoIndex: 3, rowIndex: 2 });
     expect(run(s, { type: 'selectRepo', index: 3, max: 4 })).toBe(s);
+  });
+});
+
+describe('busy line', () => {
+  it('names the action and how long it has run, and the start is kept until it ends', () => {
+    let s = reducer(initialState, { type: 'busy', text: 'Planning octo/repo#1', at: 1_000 });
+    expect(busyLine(s, 1_000)).toBe('⋯ Planning octo/repo#1 · 0s…');
+    expect(busyLine(s, 73_000)).toBe('⋯ Planning octo/repo#1 · 1m 12s…');
+    s = reducer(s, { type: 'busy', text: null });
+    expect(busyLine(s, 73_000)).toBeNull();
   });
 });

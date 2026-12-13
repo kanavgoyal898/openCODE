@@ -10,8 +10,10 @@ const REPOS_MAX = 40;
 /** The bounds when the user resizes the repos pane: it stays usable, and so do the items and detail. */
 const REPOS_RESIZE_MIN = 20;
 const OTHERS_MIN = 70;
-/** The items pane's share of the room beside the repos; the detail, which wraps, gets the rest. */
+/** On two panes, the items pane's share of the width; the detail, which wraps, gets the rest. */
 const ITEMS_SHARE = 0.45;
+/** On three panes, the items pane's share of the room beside the repos: titles are short, plans are long. */
+const ITEMS_SHARE_THREE = 0.4;
 
 export interface PaneLayout {
   /** The panes on screen, left to right. */
@@ -33,7 +35,7 @@ export function paneLayout(columns: number, focus: Pane, repoLabel: number, repo
       reposWidth === undefined
         ? Math.min(REPOS_MAX, Math.max(REPOS_MIN, repoLabel + 4))
         : Math.min(columns - OTHERS_MIN, Math.max(REPOS_RESIZE_MIN, reposWidth));
-    const items = Math.floor((columns - repos) * ITEMS_SHARE);
+    const items = Math.floor((columns - repos) * ITEMS_SHARE_THREE);
     return { show: ['repos', 'items', 'detail'], repos, items, detail: columns - repos - items };
   }
   if (columns >= TWO_PANES) {

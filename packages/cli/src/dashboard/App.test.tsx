@@ -307,7 +307,9 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       await ui.waitFor('▸ Backlog (2)');
       await ui.press(KEY.down, KEY.enter, KEY.down);
       const s = await ui.waitFor('Linked  ·  2');
-      expect(s).toMatch(/PR {4}other\/app#9 {2}merged {2}Fix the docs \\u\{1b\}\[2J {2}·[\s│]*mentions this/);
+      expect(s).toMatch(
+        /PR {4}other\/app#9 {2}merged {2}Fix the docs \\u\{1b\}\[2J {2}·[\s│]*mentions[\s│]*this/,
+      );
       expect(s).not.toContain('\x1b[2J'); // shown, not interpreted
       expect(s).toMatch(/Issue #1 {2}open {4}Crash on start {2}· {2}mentioned here/); // from the local store
       ui.app.unmount();
@@ -761,7 +763,11 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ); // refreshed
     expect(ui.screen()).not.toContain('MY EDITED PLAN');
 
-    await ui.press('r', ...'smaller', KEY.enter);
+    await ui.press('r');
+    // The label is a question: no colon after its question mark.
+    const ask = await ui.waitFor('How should the plan change?');
+    expect(ask).not.toContain('change?:');
+    await ui.press(...'smaller', KEY.enter);
     await ui.waitFor('Plan refined');
     await ui.waitFor('Spent $0.10 on this item'); // the detail shows the refinement
     await ui.press('Z');
@@ -801,6 +807,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(s).not.toContain('Searching…');
     expect(s).not.toContain('Docs typo');
     expect(s).not.toContain('Backlog');
+    // The filter has a line of its own under the tabs, and the list starts right under it.
+    expect(s).toMatch(
+      /│ Issues 2 {3}Pull requests 1 +│[^\n]*\n[^\n]*│ filter: label:bug +│[^\n]*\n[^\n]*#1 {2}Crash on/,
+    );
     await ui.press(KEY.esc);
     await ui.waitFor('▾ Backlog (1)'); // #1 left the backlog when it was planned
     ui.app.unmount();
@@ -872,7 +882,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
       .run();
     const ui = mount();
     // The end of the title is on the line under it, not cut with "…".
-    await ui.waitFor(/#1 {2}Crash on start when the config {2,}\S+ │[^\n]*\n[^\n]*│ {10}file is empty {2,}│/);
+    await ui.waitFor(/#1 {2}Crash on start when the {2,}\S+ │[^\n]*\n[^\n]*│ {10}config file is empty {2,}│/);
     // The next row down is the Backlog group, right under the two lines of the title.
     await ui.press(KEY.down, KEY.enter);
     await ui.waitFor(/file is empty {2,}│[^\n]*\n[^\n]*▾ Backlog/);
@@ -1113,6 +1123,21 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(ui.screen()).toContain('Post this comment publicly'); // still asking
     await ui.press('y');
     await vi.waitFor(() => expect(posted).toHaveLength(1));
+    ui.app.unmount();
+  });
+
+  it('keeps a filtered list inside its pane on a very short terminal', async () => {
+    await addRepo();
+    // 9 rows: the shortest the layout fits (a body of at least 6, with the header and footer).
+    const ui = mount({ rows: 9 });
+    await ui.waitFor('Nothing needs a look');
+    await ui.press('/', ...'is:open', KEY.enter);
+    // A pane with room for the tabs and one row: the filter line gives way, so nothing is drawn
+    // over the tabs and the list stays inside the pane.
+    const s = await ui.waitFor(/#\d {2}\S/);
+    expect(s).toMatch(/│ Issues \d+ {3}Pull requests \d+ +│/);
+    expect(s.trimEnd().split('\n').length).toBeLessThanOrEqual(9);
+    expect(s.match(/#\d {2}\S/g)).toHaveLength(1);
     ui.app.unmount();
   });
 

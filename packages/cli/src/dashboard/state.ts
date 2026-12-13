@@ -2,6 +2,7 @@
  * The dashboard's UI state (what is selected, which pane has focus, which dialog is open) and a
  * pure reducer for it. Data from the daemon lives elsewhere; actions carry the sizes they clamp to.
  */
+import { elapsed } from '../format.js';
 import type { GroupKey, ItemKind } from './model.js';
 
 export type Pane = 'repos' | 'items' | 'detail';
@@ -139,6 +140,8 @@ export interface UiState {
   toast: { text: string; tone: Tone } | null;
   /** Something is running (an analysis, a post); shown in the status line. */
   busy: string | null;
+  /** When `busy` started (ms), for the elapsed time beside it. */
+  busySince: number | null;
 }
 
 export const initialState: UiState = {
@@ -154,6 +157,7 @@ export const initialState: UiState = {
   mode: { type: 'normal' },
   toast: null,
   busy: null,
+  busySince: null,
 };
 
 export type Action =
@@ -177,7 +181,7 @@ export type Action =
   | { type: 'promptInput'; value: string }
   | { type: 'toast'; text: string; tone?: Tone }
   | { type: 'clearToast' }
-  | { type: 'busy'; text: string | null }
+  | { type: 'busy'; text: string | null; at?: number }
   /** The data changed underneath: keep the cursor inside the lists. */
   | { type: 'clamp'; repos: number; rows: number };
 
@@ -247,11 +251,17 @@ export function reducer(s: UiState, a: Action): UiState {
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;
     case 'busy':
-      return { ...s, busy: a.text };
+      return { ...s, busy: a.text, busySince: a.text === null ? null : (a.at ?? s.busySince) };
     case 'clamp': {
       const repoIndex = clamp(s.repoIndex, a.repos);
       const rowIndex = clamp(s.rowIndex, a.rows);
       return repoIndex === s.repoIndex && rowIndex === s.rowIndex ? s : { ...s, repoIndex, rowIndex };
     }
   }
+}
+
+/** The status line while something runs: what, and for how long. Null when nothing runs. */
+export function busyLine(s: Pick<UiState, 'busy' | 'busySince'>, now: number): string | null {
+  if (s.busy === null) return null;
+  return s.busySince === null ? `⋯ ${s.busy}…` : `⋯ ${s.busy} · ${elapsed(now - s.busySince)}…`;
 }

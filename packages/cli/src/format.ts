@@ -175,6 +175,14 @@ function inline(text: string, c: Styles): string {
     .replace(/\uE000([^\uE001]*)\uE001/g, (_, u: string) => c.dim(`(${u})`));
 }
 
+/** How long something has run: "12s", "1m 12s", "1h 3m". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
 /** "3m ago", "2h ago", "5d ago". */
 export function ago(date: Date | string | null | undefined, now = Date.now()): string {
   const s = date ? seconds(date, now) : null;
