@@ -816,6 +816,22 @@ describe('processItem', () => {
     expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
   });
 
+  it('keeps a triage and plan the user steered, with no plain run before them', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    runner.mockClear();
+    const r = await processItem(deps, item.id);
+    // Nothing spent, and the steered plan stays the one implement follows.
+    expect(runner).not.toHaveBeenCalled();
+    expect(r).toMatchObject({
+      action: 'triaged',
+      triage: { cached: true },
+      planHeld: expect.stringMatching(/instructions/),
+    });
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(steered.analysis.id);
+  });
+
   it('does not auto re-plan over a plan the user edited', async () => {
     const item = addIssue({ number: 1 });
     const first = await processItem(deps, item.id);

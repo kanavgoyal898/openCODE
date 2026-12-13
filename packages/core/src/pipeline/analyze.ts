@@ -653,18 +653,43 @@ export async function processItem(
   const repo = getRepo(deps.db, getItem(deps.db, itemId).repoId);
   const filtered = prefilterItem(deps, itemId);
   if (!filtered.pass) return { action: 'filtered', reason: filtered.reason };
-  const triage = await triageItem(deps, itemId);
+  // A triage the user steered (ADR 0017) is their answer, like an edited plan: automatic work
+  // uses it rather than spend a run whose plain result would then stand as the item's triage.
+  const triage = steeredTriage(deps, itemId) ?? (await triageItem(deps, itemId));
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
   // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
-  if (latestAnalysisOf(deps.db, itemId, ['refine', 'plan'])?.userEdited) {
+  const current = latestAnalysisOf(deps.db, itemId, ['refine', 'plan']);
+  if (current?.userEdited) {
     return {
       action: 'triaged',
       triage,
       planHeld: 'your edited plan is kept; re-plan or refine to update it',
     };
   }
+  // Nor over one made with the contributor's instructions: implement would follow the plain one.
+  if (current && instructionsOf(current)) {
+    return {
+      action: 'triaged',
+      triage,
+      planHeld: 'your plan made with instructions is kept; re-plan or refine to update it',
+    };
+  }
   return { action: 'planned', triage, plan: await planItem(deps, itemId) };
+}
+
+/** The instructions an analysis was made with (ADR 0017), if any. */
+function instructionsOf(a: Analysis): string | undefined {
+  const v = (a.output as { instructions?: unknown } | null)?.instructions;
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+/** The item's latest triage, as a cached result, when the user made it with instructions. */
+function steeredTriage(deps: AnalysisDeps, itemId: number): AnalysisResult<TriageOutput> | null {
+  const latest = latestAnalysisOf(deps.db, itemId, ['triage']);
+  if (!latest || !instructionsOf(latest)) return null;
+  const parsed = TriageOutputSchema.safeParse(latest.output); // stored Claude output (AGENTS.md §5)
+  return parsed.success ? { analysis: latest, output: parsed.data, cached: true, costUsd: 0 } : null;
 }
 
 function toNormalized(i: Item): NormalizedItem {

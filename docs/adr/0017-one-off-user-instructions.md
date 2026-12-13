@@ -32,6 +32,7 @@ Implementation and reproduction runs can edit files and run commands. Their prom
 
 - The automatic self-review after an implementation gets that implementation's instructions as context, in an `<implementation_instructions>` block. A change that departs from the plan on purpose is then not reported as a must-fix finding. Instructions given to an on-demand review (`w`) are that review's own.
 - Fix rounds resume the implementation's session, so they already have its instructions.
+- Automatic processing (`processItem`) treats a triage or plan the user made with instructions like an edited plan. A steered triage answers for the item, and a steered plan is held, so background work never pays for a plain run that would then stand as the item's triage or the plan implement follows.
 - The instructions apply to one run. The client clears them after a successful run, and keeps them after a failure so that a retry uses them. Lasting guidance stays in notes.
 
 ## Consequences
