@@ -53,7 +53,8 @@ export const MARKED_NOTE =
   "A ‹ just before a tag name stands for a < that openCODE changed so the text cannot pose as one of this prompt's blocks; it is not in the change.";
 
 /**
- * Blocks a prompt tells Claude to trust: what the contributor wrote or approved. No fenced text
+ * Blocks a prompt tells Claude to trust: what the contributor wrote or approved (their notes and
+ * the repo profile they can edit too). No fenced text
  * may hold a lookalike of these, so issue text, a diff or command output can't pose as one
  * (a fake `<contributor_instructions>` inside an issue body, ADR 0017).
  */
@@ -63,6 +64,8 @@ const RESERVED_TAGS = [
   'contributor_request',
   'contributor_plan',
   'approved_plan',
+  'maintainer_notes',
+  'repo_profile',
 ] as const;
 
 /** A tag name as a pattern; its letters may be separated by the joiners we keep (ZWJ/ZWNJ). */

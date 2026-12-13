@@ -816,20 +816,34 @@ describe('processItem', () => {
     expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
   });
 
-  it('keeps a triage and plan the user steered, with no plain run before them', async () => {
+  it('keeps a triage and plan the user steered, with no plain run before them, while the item is unchanged', async () => {
     const item = addIssue({ number: 1 });
-    await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
+    const triaged = await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
     const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    const refined = await refineItem(deps, item.id, 'smaller');
     runner.mockClear();
     const r = await processItem(deps, item.id);
-    // Nothing spent, and the steered plan stays the one implement follows.
+    // Nothing spent, and the steered, refined plan stays the one implement follows.
     expect(runner).not.toHaveBeenCalled();
     expect(r).toMatchObject({
-      action: 'triaged',
-      triage: { cached: true },
-      planHeld: expect.stringMatching(/instructions/),
+      action: 'planned',
+      triage: { cached: true, analysis: { id: triaged.analysis.id } },
+      plan: { cached: true, analysis: { id: refined.analysis.id } },
     });
-    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(steered.analysis.id);
+    expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
+    expect(steered.analysis.id).toBeLessThan(refined.analysis.id);
+  });
+
+  it('triages and plans again once the item changed since the steered run', async () => {
+    const item = addIssue({ number: 1 });
+    await triageItem(deps, item.id, { instructions: 'Focus on docs' });
+    await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    ghComments = [comment(10, 'It is a real crash, here are logs')];
+    runner.mockClear();
+    const r = await processItem(deps, item.id);
+    expect(r).toMatchObject({ action: 'planned', triage: { cached: false }, plan: { cached: false } });
+    // Plain runs: one-off instructions are not carried into automatic work.
+    for (const [o] of runner.mock.calls) expect(o.prompt).not.toContain('contributor_instructions');
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {
