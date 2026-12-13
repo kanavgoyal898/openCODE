@@ -290,7 +290,8 @@ export function buildProgram(io: Io, opts: CliOptions): { program: Command; done
    * hide or overwrite other output.
    */
   const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
-  const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+  // Escapes first: JS `\s` also matches U+FEFF, which must be shown, not collapsed into a space.
+  const line1 = (text: string) => clean(text).replace(/\s+/g, ' ').trim();
 
   /** `opencode memory`: the profile, then suggestions to review, then the notes in use. */
   const memoryReport = (

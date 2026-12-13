@@ -40,6 +40,12 @@ const isFlagTag = (code: number) =>
   (code >= 0xe0030 && code <= 0xe0039) || (code >= 0xe0061 && code <= 0xe007a);
 /** ASCII, or nothing (the text's edge): where a joiner or selector has no normal use. */
 const asciiOrEdge = (code: number | undefined) => code === undefined || code < 0x80;
+const ASCII_ALNUM = /^[0-9A-Za-z]$/;
+const isAsciiAlnum = (code: number | undefined) =>
+  code !== undefined && code < 0x80 && ASCII_ALNUM.test(String.fromCharCode(code));
+/** Next to another invisible character: a run, which carries bits (zero-width steganography). */
+const inRun = (prev: number | undefined, next: number | undefined) =>
+  (prev !== undefined && isIgnorable(prev)) || (next !== undefined && isIgnorable(next));
 /** A character an emoji variation selector can follow: a visible, non-ASCII one, or a keycap base. */
 const emojiBase = (prev: number | undefined, next: number | undefined) =>
   prev !== undefined &&
@@ -49,19 +55,31 @@ const emojiBase = (prev: number | undefined, next: number | undefined) =>
 
 /**
  * Whether one character (not a tag) is deceptive where it stands: a control, or an invisible
- * character that normal text doesn't use there. Normal use: direction marks (right-to-left text)
- * and the soft hyphen anywhere; ZWNJ/ZWJ between non-ASCII characters (Persian, emoji); an emoji
- * selector (U+FE0E/FE0F) after an emoji base; a Mongolian selector after a Mongolian letter; an
- * ideographic selector after a CJK ideograph. Anywhere else they hide text (smuggling).
+ * character that normal text doesn't use there. Normal use, never in a run of invisible
+ * characters (a run carries bits):
+ * - direction marks (right-to-left text) and the soft hyphen, except inside an ASCII word,
+ *   where they hide in a link or command;
+ * - ZWNJ/ZWJ between non-ASCII characters (Persian, emoji; ZWJ may follow an emoji's U+FE0F);
+ * - an emoji selector (U+FE0E/FE0F) after an emoji base (it may precede a ZWJ);
+ * - a Mongolian selector after a visible Mongolian letter, an ideographic one after a CJK
+ *   ideograph.
+ * Anywhere else they hide text (smuggling).
  */
 function deceptiveAt(code: number, prev: number | undefined, next: number | undefined): boolean {
   if (isControl(code)) return true;
   if (!isIgnorable(code)) return false;
-  if (code === 0x00ad || code === 0x200e || code === 0x200f || code === 0x061c) return false;
-  if (code === 0x200c || code === 0x200d) return asciiOrEdge(prev) || asciiOrEdge(next);
-  if (code === 0xfe0e || code === 0xfe0f) return !emojiBase(prev, next);
+  if (code === 0x00ad || code === 0x200e || code === 0x200f || code === 0x061c)
+    return inRun(prev, next) || (isAsciiAlnum(prev) && isAsciiAlnum(next));
+  if (code === 0x200c || code === 0x200d) {
+    if (asciiOrEdge(prev) || asciiOrEdge(next)) return true;
+    // An emoji with presentation selector, then ZWJ (heart on fire, rainbow flag) is normal.
+    const afterEmojiSelector = code === 0x200d && prev === 0xfe0f;
+    return afterEmojiSelector ? isIgnorable(next!) : inRun(prev, next);
+  }
+  if (code === 0xfe0e || code === 0xfe0f)
+    return !emojiBase(prev, next) || (next !== 0x200d && inRun(undefined, next));
   if (code >= 0x180b && code <= 0x180f && code !== 0x180e)
-    return !(prev !== undefined && MONGOLIAN.test(String.fromCodePoint(prev)));
+    return !(prev !== undefined && !isIgnorable(prev) && MONGOLIAN.test(String.fromCodePoint(prev)));
   if (code >= 0xe0100 && code <= 0xe01ef)
     return !(prev !== undefined && HAN.test(String.fromCodePoint(prev)));
   return true;
