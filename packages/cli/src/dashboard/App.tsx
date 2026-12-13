@@ -2295,7 +2295,9 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
           ...(c.again
             ? [
                 '',
-                'If the plan and code are unchanged since the last reproduction, y shows that result for free; F runs Claude again anyway.',
+                c.instructions
+                  ? 'Your instructions are part of what is cached: y is free only if you asked with exactly these before, on the same plan and code; otherwise Claude runs again. F always runs it.'
+                  : 'If the plan and code are unchanged since the last reproduction, y shows that result for free; F runs Claude again anyway.',
               ]
             : []),
           ...instructionLines(c.instructions),

@@ -14,7 +14,7 @@ import {
   timelineEvents,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
-import { ProfileOutputSchema, schema } from '@opencode/core';
+import { PlanOutputSchema, ProfileOutputSchema, schema } from '@opencode/core';
 
 const { items } = schema;
 import { confirmContent, Dashboard, window } from './App.js';
@@ -449,6 +449,34 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('sends staged instructions to one run only: a second key while it runs is refused', async () => {
+    await addRepo();
+    const ui = mount({ edit: async () => 'Is it a regression?' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('Triaging octo/repo#1 with your instructions');
+    await ui.press('p'); // refused ("Still working on the last action", under the busy line)
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    await ui.waitFor('octo/repo#1: ');
+    await new Promise((r) => setTimeout(r, 300));
+    const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
+    expect(asked).toHaveLength(1);
+    expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
   it('cleans staged instructions as the daemon does: invisible characters alone are nothing', async () => {
     await addRepo();
     let text = '\u200B\u2066\r\n';
@@ -487,7 +515,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
     // The same instructions again: the cache answers, and says a newer one is current.
     await ui.press('+', 'b');
-    await ui.waitFor('  Try it on Windows paths');
+    const dialog = await ui.waitFor('  Try it on Windows paths');
+    // Not promised free: only the same instructions asked before are.
+    expect(dialog).not.toContain('y shows that result for free');
+    expect(dialog).toContain('Your instructions are part of what is cached');
     await ui.press('y');
     await ui.waitFor('That was an earlier reproduction: a newer one is current.');
     ui.app.unmount();
