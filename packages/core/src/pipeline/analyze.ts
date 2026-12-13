@@ -24,6 +24,7 @@ import {
   renderReproductionForPrompt,
   ReproduceRecordSchema,
 } from '../claude/reproduce-prompt.js';
+import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
 import { fetchThread, type ThreadComment } from '../github/thread.js';
@@ -136,6 +137,8 @@ export interface PlanProvenance {
   worktree?: string;
   /** PRs: the head the run saw. A refinement after a new push is given the current change. */
   prHead?: string;
+  /** The contributor's one-off instructions the plan was made with (ADR 0017). */
+  instructions?: string;
 }
 
 /**
@@ -402,20 +405,32 @@ function advanceStatus(deps: AnalysisDeps, item: Item, to: 'triaged' | 'analyzed
 
 // ------------------------------------------------------------------ public API
 
+/** The contributor's one-off instructions for a run (ADR 0017). */
+export interface RunInstructions {
+  instructions?: string;
+}
+
 /** Quick, cheap triage (Haiku by default). Cached by input hash. */
-export async function triageItem(deps: AnalysisDeps, itemId: number): Promise<AnalysisResult<TriageOutput>> {
+export async function triageItem(
+  deps: AnalysisDeps,
+  itemId: number,
+  opts: RunInstructions = {},
+): Promise<AnalysisResult<TriageOutput>> {
+  // Checked before any work, so text that can't be used costs nothing.
+  const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, 'triage');
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model });
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
   const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit
     ? fromCache<TriageOutput>(hit)
     : await runStage(deps, p, {
         stage: 'triage',
         model,
-        prompt: buildTriagePrompt(p.ctx),
+        prompt: buildTriagePrompt(p.ctx, instructions),
         schema: TriageOutputSchema,
         inputHash,
+        ...(instructions ? { extraOutput: { instructions } } : {}),
       });
   advanceStatus(deps, p.item, 'triaged');
   return res;
@@ -447,13 +462,14 @@ const planAt = (p: Prepared, analysisId: number) => ({ repoId: p.repo.id, itemId
 export async function planItem(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { tier?: 'plan' | 'deep' } = {},
+  opts: { tier?: 'plan' | 'deep' } & RunInstructions = {},
 ): Promise<PlanResult> {
+  const instructions = normalizeInstructions(opts.instructions);
   const p = await prepare(deps, itemId);
   const model = modelFor(p.repo, deps.config, opts.tier ?? 'plan');
   // A new reproduction gives a new plan that uses it.
   const extra = `v${PLAN_PROMPT_VERSION}\nreproduction:${p.reproduction?.id ?? 'none'}`;
-  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra });
+  const inputHash = computeInputHash({ ...p.keyBase, stage: 'plan', model, extra, instructions });
   const hit = findCachedAnalysis(deps.db, p.item.id, 'plan', inputHash);
   if (hit) {
     advanceStatus(deps, p.item, 'analyzed');
@@ -470,10 +486,13 @@ export async function planItem(
   const res = await runStage(deps, p, {
     stage: 'plan',
     model,
-    prompt: buildPlanPrompt({
-      ...(await withPrChange(p)),
-      reproductionMd: p.reproduction?.md ?? null,
-    }),
+    prompt: buildPlanPrompt(
+      {
+        ...(await withPrChange(p)),
+        reproductionMd: p.reproduction?.md ?? null,
+      },
+      instructions,
+    ),
     schema: PlanOutputSchema,
     inputHash,
     render: (out) => renderPlanMd(out, meta),
@@ -482,6 +501,7 @@ export async function planItem(
       memory: p.memory,
       worktree: p.label,
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
+      ...(instructions ? { instructions } : {}),
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);

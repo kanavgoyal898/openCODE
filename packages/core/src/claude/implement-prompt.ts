@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fence, SuggestedNotesSchema } from './analysis-prompts.js';
+import { instructionsBlock } from './instructions.js';
 // Commands can come from a profile Claude wrote from repo content: never live Markdown in a PR.
 import { codeSpan } from './profile-prompt.js';
 
@@ -46,6 +47,8 @@ export interface ImplementContext {
    * plan, and the command that showed it failing (ADR 0007). Never issue text.
    */
   reproduction?: { command: string; diff: string } | null;
+  /** The contributor's one-off instructions for this run (ADR 0017): theirs, not third-party text. */
+  instructions?: string;
 }
 
 /**
@@ -114,7 +117,7 @@ export function buildImplementPrompt(c: ImplementContext): string {
   parts.push(
     'When done, report what you changed and the checks you ran with their results (in the report, not in the PR description), and propose a PR title and description.',
   );
-  return parts.join('\n\n');
+  return parts.join('\n\n') + instructionsBlock(c.instructions);
 }
 
 /** A failed check, as a fix round needs it. */

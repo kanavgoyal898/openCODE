@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fence, MARKED_NOTE, markInvisible, pathForPrompt } from './fence.js';
+import { instructionsBlock } from './instructions.js';
 
 /** Bump when the prompt or schema below changes, so cached reviews are not reused. */
 export const SELF_REVIEW_PROMPT_VERSION = 2;
@@ -52,6 +53,10 @@ export function buildSelfReviewPrompt(c: {
   /** Every path the change touches, exactly (from git, not parsed from the diff). */
   files: readonly string[];
   checks: readonly { kind: string; command: string; exitCode: number | null }[];
+  /** The contributor's instructions to the implementation run: context for judging the change. */
+  implementInstructions?: string;
+  /** The contributor's instructions to this review run (ADR 0017). */
+  instructions?: string;
 }): string {
   // Marked before cut: escapes are longer than what they mark, and the cut must still hold.
   const diff = markInvisible(c.diff);
@@ -65,6 +70,12 @@ export function buildSelfReviewPrompt(c: {
     `The change (against ${c.baseSha}) is in the <diff> block, and the changed files are in the current directory: ` +
       `read them and the surrounding code with Read as needed. ${MARKED_NOTE}`,
     fence('approved_plan', c.planMd),
+    ...(c.implementInstructions
+      ? [
+          'The contributor also gave the implementation these instructions. Where the change departs from the plan to follow them, that is intended, not a finding:\n' +
+            fence('implementation_instructions', c.implementInstructions),
+        ]
+      : []),
     // Hidden characters marked, not stripped by the fence: in a change they are a finding.
     fence(
       'diff',
@@ -79,7 +90,7 @@ export function buildSelfReviewPrompt(c: {
     );
   }
   parts.push('Report your verdict, a short summary and your findings.');
-  return parts.join('\n\n');
+  return parts.join('\n\n') + instructionsBlock(c.instructions);
 }
 
 export function renderSelfReviewMd(o: SelfReviewOutput): string {

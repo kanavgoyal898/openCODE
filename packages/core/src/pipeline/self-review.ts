@@ -40,6 +40,10 @@ export async function runSelfReview(
     /** Upper bound for this run, e.g. what is left of an implementation's cap. */
     capUsd?: number;
     force?: boolean;
+    /** What the contributor told the implementation run (context for the reviewer). */
+    implementInstructions?: string;
+    /** The contributor's one-off instructions for this review (ADR 0017). */
+    instructions?: string;
   },
 ): Promise<SelfReviewResult> {
   const { db } = deps;
@@ -52,6 +56,9 @@ export async function runSelfReview(
       model,
       // The prompt includes the check results, so a review is only reused for the same results.
       checks: c.checks.map((k) => [k.kind, k.command, k.exitCode === 0]),
+      // Only when there are some, so reviews made without them keep their cache.
+      ...(c.implementInstructions ? { implementInstructions: c.implementInstructions } : {}),
+      ...(c.instructions ? { instructions: c.instructions } : {}),
     }),
   );
   if (!c.force) {
@@ -75,6 +82,8 @@ export async function runSelfReview(
           diff: c.diff,
           files: await deps.mirrorFor(c.repo).worktreeChangedFiles(c.worktree, c.baseSha),
           checks: c.checks,
+          implementInstructions: c.implementInstructions,
+          instructions: c.instructions,
         }),
         cwd: c.worktree,
         model,
@@ -109,7 +118,7 @@ export async function runSelfReview(
       stage: 'self-review',
       inputHash,
       model,
-      output,
+      output: c.instructions ? { ...output, instructions: c.instructions } : output,
       outputMd: renderSelfReviewMd(output),
       claudeSessionId: result.sessionId,
       costUsd: result.costUsd,

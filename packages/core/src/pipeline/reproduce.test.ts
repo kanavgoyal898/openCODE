@@ -347,6 +347,24 @@ describe('reproduceItem', () => {
     expect(exec).toHaveBeenCalledTimes(3); // nothing to run without a command
   });
 
+  it("gives the run the contributor's instructions, records them, and caches on them", async () => {
+    plan();
+    const r = await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' });
+    const call = runner.mock.calls[0]![0];
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nWrite the test with node:test\n<\/contributor_instructions>$/,
+    );
+    expect(call.prompt).not.toContain('SECRET-ISSUE-BODY'); // still no third-party text
+    expect(r.record.instructions).toBe('Write the test with node:test');
+    // Other instructions, or none, are another request; the same ones are served from the cache.
+    expect((await reproduceItem(deps, item.id)).cached).toBe(false);
+    expect(runner.mock.calls[1]![0].prompt).not.toContain('contributor_instructions');
+    expect(
+      (await reproduceItem(deps, item.id, { instructions: 'Write the test with node:test' })).cached,
+    ).toBe(true);
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses a reproduction of the same plan against the same code', async () => {
     plan();
     await reproduceItem(deps, item.id);

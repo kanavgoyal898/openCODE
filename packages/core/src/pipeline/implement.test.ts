@@ -203,6 +203,27 @@ describe('implementItem', () => {
     ]);
   });
 
+  it("gives the run the contributor's instructions after the plan, and records them", async () => {
+    plan();
+    const r = await implementItem(deps, item.id, { instructions: 'Keep the change in src.js' });
+    const call = runner.mock.calls[0]![0];
+    expect(call.mode).toBe('implement');
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nKeep the change in src.js\n<\/contributor_instructions>$/,
+    );
+    expect(call.prompt).not.toContain('Crash on null config'); // still no third-party text
+    expect(r.output.instructions).toBe('Keep the change in src.js');
+  });
+
+  it('refuses instructions over the limit before any spend or worktree', async () => {
+    plan();
+    await expect(implementItem(deps, item.id, { instructions: 'x'.repeat(4001) })).rejects.toThrow(
+      /longer than 4000 characters/,
+    );
+    expect(runner).not.toHaveBeenCalled();
+    expect(getItem(h.db, item.id).status).not.toBe('implementing');
+  });
+
   it('runs the repo checks itself in the worktree, without credentials, and records real exit codes', async () => {
     plan();
     updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test', lint: 'npm run lint' } } });
@@ -1322,6 +1343,34 @@ describe('self-review', () => {
     expect(runner).toHaveBeenCalledTimes(2);
     const forced = await reviewImplementation(deps, item.id, { force: true });
     expect(forced.cached).toBe(false);
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells the reviewer what the implementation was asked, and keys the review on the contributor's instructions", async () => {
+    const r = await implementItem(deps, item.id, { instructions: 'Use a guard clause' });
+    const review = runner.mock.calls[1]![0];
+    expect(review.schema).toBe(SelfReviewOutputSchema);
+    expect(review.mode).toBe('analysis');
+    // Context, not instructions to the reviewer: what the contributor asked of the change.
+    expect(review.prompt).toContain(
+      '<implementation_instructions>\nUse a guard clause\n</implementation_instructions>',
+    );
+    expect(review.prompt).not.toContain('<contributor_instructions>');
+
+    // `w` with instructions of its own: a new review, given both.
+    const asked = await reviewImplementation(deps, item.id, { instructions: 'Focus on error handling' });
+    expect(asked.cached).toBe(false);
+    const call = runner.mock.calls[2]![0];
+    expect(call.prompt).toContain('<implementation_instructions>\nUse a guard clause');
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nFocus on error handling\n<\/contributor_instructions>$/,
+    );
+    expect(asked.analysis.output).toMatchObject({ instructions: 'Focus on error handling' });
+    // The same request again is free; the plain one is the review made while implementing.
+    expect(
+      (await reviewImplementation(deps, item.id, { instructions: 'Focus on error handling' })).cached,
+    ).toBe(true);
+    expect((await reviewImplementation(deps, item.id)).analysis.id).toBe(r.output.review!.analysisId);
     expect(runner).toHaveBeenCalledTimes(3);
   });
 

@@ -28,6 +28,7 @@ import {
   withVerification,
   type ImplementOutput,
 } from '../claude/implement-prompt.js';
+import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, implementRunEnv, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import { latestAnalysisOf, replaceAnalysisOutput, saveAnalysis, type Analysis } from '../store/analyses.js';
@@ -39,7 +40,7 @@ import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps } from './analyze.js';
+import { modelFor, type AnalysisDeps, type RunInstructions } from './analyze.js';
 import {
   assertChecksConfirmed,
   checkPassed,
@@ -121,6 +122,8 @@ export const ImplementRecordSchema = ImplementOutputSchema.extend({
   reviewNote: z.string().nullable().default(null),
   /** The approved plan this implementation carried out (reviews compare against it). */
   planMd: z.string().nullable().default(null),
+  /** The contributor's one-off instructions the run was given (ADR 0017; absent when none). */
+  instructions: z.string().optional(),
   /** The confirmed reproduction it was given; its test runs as the `reproduction` check. */
   reproduction: z
     .object({
@@ -251,9 +254,10 @@ export async function implementItem(
     restart?: boolean;
     /** `checksHash` of the commands the user confirmed; the run is refused if they changed. */
     checksHash?: string;
-  } = {},
+  } & RunInstructions = {},
 ): Promise<ImplementResult> {
   const { db } = deps;
+  const instructions = normalizeInstructions(opts.instructions);
   const item = getItem(db, itemId);
   const repo = getRepo(db, item.repoId);
   const ref = `${repo.owner}/${repo.name}#${item.number}`;
@@ -354,6 +358,7 @@ export async function implementItem(
           notes,
           prTemplate: readPrTemplate(worktree),
           reproduction: repro ? { command: repro.record.command, diff: repro.diff } : null,
+          instructions,
         }),
         cwd: worktree,
         model,
@@ -598,6 +603,7 @@ export async function implementItem(
             diff: reviewedDiff,
             checks,
             capUsd: capLeft,
+            implementInstructions: instructions,
           });
         } catch (err) {
           reviewNote = `Self-review skipped: ${err instanceof Error ? err.message : String(err)}`;
@@ -659,6 +665,7 @@ export async function implementItem(
       memory,
       uncommittedWrites: writesKeptOut(worktree, mirror.excludedPaths(worktree), written),
       writesUnchecked,
+      ...(instructions ? { instructions } : {}),
     };
     const analysis = saveAnalysis(db, {
       itemId: item.id,
@@ -721,8 +728,9 @@ export async function implementItem(
 export async function reviewImplementation(
   deps: AnalysisDeps,
   itemId: number,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean } & RunInstructions = {},
 ): Promise<SelfReviewResult> {
+  const instructions = normalizeInstructions(opts.instructions);
   const cur = currentImplementation(deps, itemId);
   if (!cur) throw new ImplementError('No implementation to review. Implement the item first.');
   if (!cur.record.commitSha) throw new ImplementError('The implementation made no changes to review.');
@@ -741,6 +749,8 @@ export async function reviewImplementation(
     diff,
     checks: cur.record.checks,
     force: opts.force,
+    implementInstructions: cur.record.instructions,
+    instructions,
   });
   const mustFix = r.output.findings.filter((f) => f.severity === 'must-fix').length;
   const record: ImplementRecord = {

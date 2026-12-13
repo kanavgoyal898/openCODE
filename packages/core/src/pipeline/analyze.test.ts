@@ -235,6 +235,46 @@ describe('triageItem', () => {
   });
 });
 
+describe('instructions for one run', () => {
+  it("gives triage the contributor's instructions, records them, and caches on them", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const plain = await triageItem(deps, item.id);
+    expect(callsFor(TriageOutputSchema)[0]![0].prompt).not.toContain('contributor_instructions');
+
+    const asked = await triageItem(deps, item.id, { instructions: '  Is it a regression?\u200B ' });
+    expect(asked.cached).toBe(false);
+    const call = callsFor(TriageOutputSchema)[1]![0];
+    expect(call.prompt).toContain(
+      '<contributor_instructions>\nIs it a regression?\n</contributor_instructions>',
+    );
+    // Still a read-only analysis run.
+    expect(call.mode ?? 'analysis').toBe('analysis');
+    expect(asked.analysis.output).toMatchObject({ instructions: 'Is it a regression?' });
+
+    // The same instructions are served from the cache; none at all give the plain triage back.
+    expect(await triageItem(deps, item.id, { instructions: 'Is it a regression?' })).toMatchObject({
+      cached: true,
+    });
+    expect((await triageItem(deps, item.id)).analysis.id).toBe(plain.analysis.id);
+    expect((await triageItem(deps, item.id, { instructions: ' \n' })).analysis.id).toBe(plain.analysis.id);
+    expect(callsFor(TriageOutputSchema)).toHaveLength(2);
+  });
+
+  it("gives a plan the contributor's instructions and records them with it", async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    const res = await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    const call = callsFor(PlanOutputSchema)[0]![0];
+    expect(call.prompt).toMatch(
+      /<contributor_instructions>\nNo new dependencies\n<\/contributor_instructions>$/,
+    );
+    expect(call.mode ?? 'analysis').toBe('analysis');
+    expect(res.analysis.output).toMatchObject({ instructions: 'No new dependencies' });
+    // A plan without instructions is a different request.
+    expect((await planItem(deps, item.id)).cached).toBe(false);
+    expect(callsFor(PlanOutputSchema)[1]![0].prompt).not.toContain('contributor_instructions');
+  });
+});
+
 describe('planItem', () => {
   it('builds the repo profile first, plans with notes in context, creates drafts, then caches', async () => {
     const item = addIssue({ number: 1, title: 'Crash' });

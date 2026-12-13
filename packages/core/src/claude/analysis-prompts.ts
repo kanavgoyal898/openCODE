@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ThreadComment } from '../github/thread.js';
 import { fence, markInvisible, MARKED_NOTE, pathForPrompt } from './fence.js';
+import { instructionsBlock } from './instructions.js';
 import { codeSpan } from './profile-prompt.js';
 
 export { fence, markInvisible, MARKED_NOTE, pathForPrompt, stripInvisible } from './fence.js';
@@ -262,15 +263,15 @@ const UNTRUSTED_NOTE =
 
 // ---------------------------------------------------------------- prompts
 
-export function buildTriagePrompt(ctx: ItemContext): string {
+export function buildTriagePrompt(ctx: ItemContext, runInstructions?: string): string {
   return `Triage this ${ctx.item.kind === 'pr' ? 'pull request' : 'issue'} quickly for a contributor deciding what
 to work on. Do not explore the repository beyond a quick check if strictly needed.
 ${UNTRUSTED_NOTE}
 
-${renderContext(ctx)}`;
+${renderContext(ctx)}${instructionsBlock(runInstructions)}`;
 }
 
-export function buildPlanPrompt(ctx: ItemContext): string {
+export function buildPlanPrompt(ctx: ItemContext, runInstructions?: string): string {
   let instructions: string;
   let prBlocks: string[] = [];
   if (ctx.item.kind === 'pr') {
@@ -300,7 +301,7 @@ Only draft a comment when it would genuinely help (missing reproduction info, a 
 proposing an approach before starting). Never claim work is done. Keep it short and polite.
 ${UNTRUSTED_NOTE}
 
-${[renderContext(ctx), ...prBlocks].join('\n\n')}`;
+${[renderContext(ctx), ...prBlocks].join('\n\n')}${instructionsBlock(runInstructions)}`;
 }
 
 export function buildRefinePrompt(
