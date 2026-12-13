@@ -92,6 +92,17 @@ export interface AnalysisResult<T> {
   /** True when served from the cache (no Claude call, $0). */
   cached: boolean;
   costUsd: number;
+  /**
+   * A cached result that is not the newest of its kind: the newer one's id. Clients show the
+   * newest as the item's triage or plan, and implement follows the newest plan (ADR 0017).
+   */
+  supersededBy?: number;
+}
+
+/** `supersededBy` for a cached `hit`: the newest of `stages`, when that is another analysis. */
+function supersededBy(deps: AnalysisDeps, hit: Analysis, stages: AnalysisStage[]) {
+  const newest = latestAnalysisOf(deps.db, hit.itemId, stages);
+  return newest && newest.id !== hit.id ? { supersededBy: newest.id } : {};
 }
 
 export class AnalysisError extends Error {
@@ -423,7 +434,7 @@ export async function triageItem(
   const inputHash = computeInputHash({ ...p.keyBase, stage: 'triage', model, instructions });
   const hit = findCachedAnalysis(deps.db, p.item.id, 'triage', inputHash);
   const res = hit
-    ? fromCache<TriageOutput>(hit)
+    ? { ...fromCache<TriageOutput>(hit), ...supersededBy(deps, hit, ['triage']) }
     : await runStage(deps, p, {
         stage: 'triage',
         model,
@@ -438,11 +449,6 @@ export async function triageItem(
 
 export interface PlanResult extends AnalysisResult<PlanOutput> {
   drafts: Draft[];
-  /**
-   * A cached plan that is not the current one: the id of the newer plan or refinement that
-   * implement and refine follow (ADR 0017). Absent when this plan is current.
-   */
-  supersededBy?: number;
   /** Notes Claude suggested in this run, waiting for the user (none from the cache). */
   suggestions?: Note[];
 }
@@ -482,12 +488,7 @@ export async function planItem(
     advanceStatus(deps, p.item, 'analyzed');
     // An earlier answer to this same request, but a later plan or refinement may be the one
     // implement follows: say so rather than spend a run or replace the user's newer plan.
-    const current = latestAnalysisOf(deps.db, p.item.id, ['plan', 'refine']);
-    return {
-      ...fromCache<PlanOutput>(hit),
-      drafts: [],
-      ...(current && current.id !== hit.id ? { supersededBy: current.id } : {}),
-    };
+    return { ...fromCache<PlanOutput>(hit), drafts: [], ...supersededBy(deps, hit, ['plan', 'refine']) };
   }
   const meta = {
     owner: p.repo.owner,

@@ -1506,6 +1506,20 @@ describe('self-review', () => {
     await recheckImplementation(deps, item.id);
     expect(currentImplementation(deps, item.id)?.record.review?.stale).toBe(true);
   });
+
+  it('drops a steered review once the change it reviewed is gone', async () => {
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>().mockResolvedValue({ exitCode: 0, timedOut: false, output: '' });
+    const r = await implementItem(deps, item.id);
+    await reviewImplementation(deps, item.id, { instructions: 'Focus on error handling' });
+    await recheckImplementation(deps, item.id); // same change: kept
+    expect(currentImplementation(deps, item.id)?.record.askedReview).toBeDefined();
+    writeFileSync(join(r.output.worktree, 'extra.js'), 'x\n');
+    git(r.output.worktree, 'add', '.');
+    git(r.output.worktree, 'commit', '-qm', 'mine');
+    await recheckImplementation(deps, item.id);
+    expect(currentImplementation(deps, item.id)?.record.askedReview).toBeUndefined();
+  });
 });
 
 describe('PR description', () => {

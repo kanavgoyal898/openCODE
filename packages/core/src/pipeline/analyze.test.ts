@@ -256,11 +256,14 @@ describe('instructions for one run', () => {
       cached: true,
     });
     expect(callsFor(TriageOutputSchema)).toHaveLength(2);
-    // Blank instructions are none: the plain triage answers, from the cache.
+    // Blank instructions are none: the plain triage answers, from the cache, and says the
+    // steered one is the newest.
     expect(await triageItem(deps, item.id, { instructions: ' \n' })).toMatchObject({
       cached: true,
       analysis: { id: plain.analysis.id },
+      supersededBy: asked.analysis.id,
     });
+    expect(plain.supersededBy).toBeUndefined();
     expect(callsFor(TriageOutputSchema)).toHaveLength(2);
   });
 

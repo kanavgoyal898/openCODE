@@ -885,9 +885,14 @@ export async function recheckImplementation(
       allPass && cur.record.reviewNote === REVIEW_FIX_BROKE_CHECKS ? null : cur.record.reviewNote;
     // A review of a different diff (the user committed since) is out of date.
     let review = cur.record.review;
-    if (review && !review.stale) {
-      const diff = await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha);
-      if (sha256(diff) !== review.diffHash) review = { ...review, stale: true };
+    let askedReview = cur.record.askedReview;
+    if ((review && !review.stale) || askedReview) {
+      const diffHash = sha256(
+        await deps.mirrorFor(repo).worktreeDiff(cur.record.worktree, cur.record.baseSha),
+      );
+      if (review && !review.stale && diffHash !== review.diffHash) review = { ...review, stale: true };
+      // A steered review answered a question about that change only: it goes with it.
+      if (askedReview && diffHash !== askedReview.diffHash) askedReview = undefined;
     }
     // The user may have changed the worktree since: check the reproduction's test again too.
     const reproduction = cur.record.reproduction && {
@@ -904,6 +909,7 @@ export async function recheckImplementation(
       fixStopped,
       reviewNote,
       review,
+      askedReview, // undefined drops it: the stored output is JSON
       reproduction,
     };
     const analysis = replaceAnalysisOutput(
