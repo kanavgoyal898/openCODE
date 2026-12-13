@@ -120,6 +120,7 @@ import {
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
+import { stopGuard } from './stop.js';
 import { JobQueue, type Priority } from './queue.js';
 import type { Handler } from './rpc/server.js';
 
@@ -517,16 +518,14 @@ export class DaemonService {
       key: `${kind}:${itemId}`,
       group: `repo:${item.repoId}`,
       priority,
+      itemId,
       run: (signal) => run(this.stoppableDeps(signal)),
     });
   }
 
   private stoppableDeps(signal: AbortSignal): AnalysisDeps {
     const stopped = () => new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
-    const guard =
-      (exec: CommandExecutor): CommandExecutor =>
-      (command, opts) =>
-        signal.aborted ? Promise.reject(stopped()) : exec(command, opts);
+    const guard = (exec: CommandExecutor) => stopGuard(exec, signal);
     const base = this.analysisDeps;
     return {
       ...base,
@@ -1108,16 +1107,18 @@ export class DaemonService {
         touched(r.current);
         return r;
       }),
-      // Stop the item's Claude work (ADR 0017's companion): a running run is killed, queued work
-      // dropped. Opening a PR and discarding an implementation can't be stopped halfway.
+      // Stop the item's Claude work: a running run is killed, queued work dropped. Opening a PR and
+      // discarding an implementation can't be stopped halfway.
       'jobs.cancel': h(ItemRef, ({ itemId }) => {
         const item = getItem(db, itemId);
-        const keys = this.queue.keys.filter(
-          (k) => k.endsWith(`:${itemId}`) && !UNSTOPPABLE.some((kind) => k.startsWith(`${kind}:`)),
-        );
+        const keys = this.queue
+          .keysFor(itemId)
+          .filter((k) => !UNSTOPPABLE.some((kind) => k.startsWith(`${kind}:`)));
         const stopped = this.queue.cancel(keys, STOPPED_MESSAGE);
-        if (stopped)
-          recordEvent(db, { type: 'job.cancelled', repoId: item.repoId, itemId, detail: { jobs: keys } });
+        if (!stopped) return { stopped };
+        // Stopped background processing stays stopped: without its marker, no restart resumes it.
+        if (keys.some((k) => k.startsWith('process-'))) clearItemQueued(db, itemId);
+        recordEvent(db, { type: 'job.cancelled', repoId: item.repoId, itemId, detail: { jobs: keys } });
         return { stopped };
       }),
       'cache.clear': h(

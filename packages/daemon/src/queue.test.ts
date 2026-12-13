@@ -141,6 +141,38 @@ describe('JobQueue', () => {
     expect(q.cancel(['run:1'], 'again')).toBe(0); // nothing left to stop
   });
 
+  it('a job asked for again after it was stopped runs anew, not as the stopped one', async () => {
+    const q = new JobQueue(1);
+    let finish!: () => void;
+    const stopped = q.enqueue({
+      key: 'plan:7',
+      group: '1',
+      priority: 'user',
+      // Still exiting after the stop (the CLI takes a moment to die).
+      run: (signal) =>
+        new Promise((_, rej) =>
+          signal.addEventListener('abort', () => (finish = () => rej(new Error('stopped')))),
+        ),
+    });
+    await tick();
+    q.cancel(['plan:7'], 'Stopped by you');
+    const again = q.enqueue({ key: 'plan:7', group: '1', priority: 'user', run: async () => 'fresh' });
+    finish();
+    await expect(stopped).rejects.toThrow('stopped');
+    await expect(again).resolves.toBe('fresh');
+    expect(q.stats).toMatchObject({ running: 0, pending: 0 });
+  });
+
+  it('keysFor lists only the jobs tagged with that item', async () => {
+    const q = new JobQueue(1);
+    const g = gate('x');
+    void q.enqueue({ key: 'plan:3', group: 'repo:1', priority: 'user', itemId: 3, run: g.run });
+    void q.enqueue({ key: 'poll:3', group: 'poll:3', lane: 'io', priority: 'user', run: async () => 1 });
+    void q.enqueue({ key: 'profile:3', group: 'repo:3', priority: 'user', run: async () => 1 });
+    expect(q.keysFor(3)).toEqual(['plan:3']);
+    g.release();
+  });
+
   it('propagates failures and keeps going', async () => {
     const q = new JobQueue(1);
     await expect(

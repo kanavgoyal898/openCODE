@@ -615,10 +615,11 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     costUsd += res.total_cost_usd;
     sessionId = res.session_id;
 
-    if (res.is_error || raw.timedOut) {
-      const why = raw.timedOut ? 'timeout' : res.subtype;
+    if (res.is_error || raw.timedOut || raw.cancelled) {
+      // Stopped by the user: whatever the CLI reported on its way out, it was a stop.
+      const why = raw.cancelled ? 'cancelled' : raw.timedOut ? 'timeout' : res.subtype;
       throw new ClaudeRunError(
-        `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),
+        raw.cancelled ? STOPPED_MESSAGE : `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),
         why,
         costUsd,
         sessionId,

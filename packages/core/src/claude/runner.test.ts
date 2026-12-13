@@ -60,6 +60,15 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (mode === 'bad-then-good') env.structured_output = resumed ? { ok: true, n: 1 } : { ok: 'nope' };
   if (mode === 'always-bad') env.structured_output = { ok: 'nope' };
   if (mode === 'error') { env.is_error = true; env.subtype = 'error_max_budget_usd'; }
+  // Writes an error result when SIGTERM ends it (a stop), as the real CLI may.
+  if (mode === 'result-on-term') {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+    process.on('SIGTERM', () => {
+      env.is_error = true; env.subtype = 'error_during_execution'; env.total_cost_usd = 0.02;
+      console.log(JSON.stringify(env)); process.exit(1);
+    });
+    setTimeout(() => {}, 60000); return;
+  }
   console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
   if (process.env.FAKE_LIMITS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_LIMITS) }));
   console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
@@ -255,6 +264,19 @@ describe('runClaude', () => {
     expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0.3 });
     expect(err.message).toMatch(/stopped/i);
     expect(Date.now() - t0).toBeLessThan(5000); // killed, not left to the 15-minute timeout
+    // The CLI wrote an error result as it was stopped: still reported as a stop, at its real cost.
+    const ctl2 = new AbortController();
+    setTimeout(() => ctl2.abort(), 200);
+    const withResult = await runClaude({
+      ...base,
+      env: withMode('result-on-term'),
+      signal: ctl2.signal,
+    }).catch((e) => e);
+    expect(withResult).toMatchObject({
+      subtype: 'cancelled',
+      costUsd: 0.02,
+      message: expect.stringMatching(/Stopped by you/),
+    });
     // Already stopped: no process is started, nothing is spent.
     const before = await runClaude({ ...base, signal: AbortSignal.abort() }).catch((e) => e);
     expect(before).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0 });

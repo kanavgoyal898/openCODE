@@ -407,6 +407,29 @@ describe('repos.add + polling', () => {
     expect(byNumber(5).queuedAt).toBeNull();
   });
 
+  it('stopping background processing clears its marker, so a restart never resumes it', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    // Activity on both items: one job runs (it waits on Claude), the other waits behind it.
+    etag++;
+    const now = new Date().toISOString();
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: now, title: 'Edited' };
+    ghIssues[1] = { ...ghIssues[1]!, updated_at: now, title: 'Edited too' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 2 });
+    const queued = listItems(h.db).filter((i) => i.queuedAt);
+    expect(queued).toHaveLength(2);
+    for (const i of queued) expect(await call('jobs.cancel', { itemId: i.id })).toEqual({ stopped: 1 });
+    for (const i of queued) expect(getItem(h.db, i.id).queuedAt).toBeNull();
+    release();
+    runner.mockImplementation(inner);
+    await settle();
+  });
+
   it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
