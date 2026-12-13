@@ -1,7 +1,8 @@
 // The contributor's one-off instructions for a single run (ADR 0017): cleaned where they enter
 // core, and fenced in the prompt with the limits they can't change.
 import { MAX_INSTRUCTIONS_CHARS } from '../rpc/protocol.js';
-import { fence, stripInvisible } from './fence.js';
+import { cleanInstructions } from '../rpc/text.js';
+import { fence } from './fence.js';
 
 export { MAX_INSTRUCTIONS_CHARS };
 
@@ -17,7 +18,7 @@ export class InstructionsError extends Error {
  */
 export function normalizeInstructions(text: string | null | undefined): string | undefined {
   if (text === null || text === undefined) return undefined;
-  const clean = stripInvisible(text).replace(/\r\n?/g, '\n').trim();
+  const clean = cleanInstructions(text);
   if (!clean) return undefined;
   if (clean.length > MAX_INSTRUCTIONS_CHARS) {
     throw new InstructionsError(

@@ -423,29 +423,48 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
-  it('keeps staged instructions when the run fails, and - clears them', async () => {
+  it('- clears staged instructions, and a failed run keeps them for the retry', async () => {
     await addRepo();
     const ui = mount({ edit: async () => 'Is it a regression?' });
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
-    await ui.press('+');
-    await ui.waitFor('Your instructions for the next run');
-    daemon.runner.mockRejectedValueOnce(new Error('claude is down'));
-    await ui.press('t');
-    await ui.waitFor('Internal error'); // a plain Error from the fake runner
-    expect(ui.screen()).toContain('Is it a regression?'); // kept for the retry
-    await ui.press('t');
-    await ui.waitFor(/Triaging|octo\/repo#1: /);
-    await ui.waitFor('octo/repo#1: ');
-    expect(daemon.runner.mock.calls.at(-1)![0].prompt).toContain('Is it a regression?');
-    await ui.waitFor(/^(?![\s\S]*Your instructions for the next run)/);
     // - clears without a run.
     await ui.press('+');
     await ui.waitFor('Your instructions for the next run');
     await ui.press('-');
     await ui.waitFor('Cleared your instructions for octo/repo#1.');
     expect(ui.screen()).not.toContain('Your instructions for the next run');
+    // A failed run keeps them; the retry uses them, then they go.
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    daemon.runner.mockRejectedValueOnce(new Error('claude is down'));
+    await ui.press('t');
+    await ui.waitFor('Internal error'); // a plain Error from the fake runner
+    expect(ui.screen()).toContain('Is it a regression?');
+    await ui.press('t');
+    await ui.waitFor('octo/repo#1: ');
+    expect(daemon.runner.mock.calls.at(-1)![0].prompt).toContain('Is it a regression?');
+    await ui.waitFor(/^(?![\s\S]*Your instructions for the next run)/);
+    ui.app.unmount();
+  });
+
+  it('cleans staged instructions as the daemon does: invisible characters alone are nothing', async () => {
+    await addRepo();
+    let text = '\u200B\u2066\r\n';
+    const ui = mount({ edit: async () => text });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('+');
+    await ui.waitFor('No changes.');
+    expect(ui.screen()).not.toContain('Your instructions for the next run');
+    text = 'Line one\r\n\u200BLine two';
+    await ui.press('+');
+    await ui.waitFor('Your instructions for the next run');
+    expect(ui.screen()).toContain('Line one');
+    expect(ui.screen()).toContain('Line two');
+    expect(ui.screen()).not.toContain('u{200b}'); // stripped, not shown as an escape
     ui.app.unmount();
   });
 

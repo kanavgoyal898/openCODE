@@ -3,6 +3,7 @@ import {
   failedCheckKinds,
   draftBodyHash,
   MAX_INSTRUCTIONS_CHARS,
+  cleanInstructions,
   draftText,
   normalizeDraftText,
   RpcError,
@@ -706,7 +707,7 @@ export function Dashboard(props: DashboardProps) {
             ],
             detailCols,
           ),
-    [detail, selectedId, selected, detailCols, clock, threadView, linksView, allComments],
+    [detail, selectedId, selected, detailCols, clock, threadView, linksView, allComments, ui.staged],
   );
   const viewLines: Line[] = useMemo(
     () =>
@@ -1230,7 +1231,8 @@ export function Dashboard(props: DashboardProps) {
     } catch (err) {
       return toast(describeError(err), 'error');
     }
-    const trimmed = normalizeDraftText(text).trim();
+    // Exactly what the run will get: what the daemon strips can't be staged as instructions.
+    const trimmed = cleanInstructions(text);
     if (trimmed.length > MAX_INSTRUCTIONS_CHARS)
       return toast(
         `The instructions are longer than ${MAX_INSTRUCTIONS_CHARS} characters (${trimmed.length}); nothing staged. Keep lasting guidance in a note (m).`,
