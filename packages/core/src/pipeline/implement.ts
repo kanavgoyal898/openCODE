@@ -29,7 +29,13 @@ import {
   type ImplementOutput,
 } from '../claude/implement-prompt.js';
 import { normalizeInstructions } from '../claude/instructions.js';
-import { ClaudeRunError, implementRunEnv, runClaude, type ClaudeRunResult } from '../claude/runner.js';
+import {
+  ClaudeRunError,
+  implementRunEnv,
+  runClaude,
+  STOPPED_MESSAGE,
+  type ClaudeRunResult,
+} from '../claude/runner.js';
 import type { RepoMirror } from '../repos/mirror.js';
 import { latestAnalysisOf, replaceAnalysisOutput, saveAnalysis, type Analysis } from '../store/analyses.js';
 import { createDraft, discardDraft, listDrafts, type Draft } from '../store/drafts.js';
@@ -52,6 +58,7 @@ import {
   changedFiles,
   resolveSetupCommand,
   runChecks,
+  stoppedCheck,
   runSetup,
   type CheckCommand,
   type CheckResult,
@@ -876,6 +883,9 @@ export async function recheckImplementation(
       commands.filter((c) => c.kind !== 'setup'),
       { exec: sandbox.exec, env },
     );
+    // Stopped by the user: what ran is no full result, so the stored one stays.
+    if ([setup, ...checks].some(stoppedCheck))
+      throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
 
     // Notes about failing checks are history once they all pass.
     const allPass = checks.every(checkPassed);

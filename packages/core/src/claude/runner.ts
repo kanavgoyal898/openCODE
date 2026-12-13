@@ -471,6 +471,8 @@ function spawnClaude(
       kill();
     }, timeoutMs);
     const onAbort = () => {
+      // Exited already (its result is in): too late to stop, and nothing to throw away.
+      if (child.exitCode !== null || child.signalCode !== null) return;
       cancelled = true;
       kill();
     };
@@ -615,8 +617,9 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     costUsd += res.total_cost_usd;
     sessionId = res.session_id;
 
-    if (res.is_error || raw.timedOut || raw.cancelled) {
-      // Stopped by the user: whatever the CLI reported on its way out, it was a stop.
+    if (res.is_error || raw.timedOut) {
+      // Stopped by the user: whatever error the CLI reported on its way out, it was a stop. A
+      // successful result that came in as it was stopped is kept.
       const why = raw.cancelled ? 'cancelled' : raw.timedOut ? 'timeout' : res.subtype;
       throw new ClaudeRunError(
         raw.cancelled ? STOPPED_MESSAGE : `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),

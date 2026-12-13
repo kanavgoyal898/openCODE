@@ -19,6 +19,7 @@ import {
   buildClaudeArgs,
   ClaudeRunError,
   implementRunEnv,
+  STOPPED_MESSAGE,
   type ClaudeRunOptions,
   type runClaude,
 } from '../claude/runner.js';
@@ -295,6 +296,26 @@ describe('implementItem', () => {
     expect(order).toEqual(['npm ci', 'npm test']); // installs again first: dependencies may have changed
     expect(again.checks.map((c) => c.kind)).toEqual(['setup', 'test']); // what ran
     expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
+  });
+
+  it('a re-check the user stopped keeps the stored check results', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { test: 'npm test' } } });
+    deps.exec = vi.fn<CommandExecutor>(async () => ({ exitCode: 0, timedOut: false, output: 'ok' }));
+    const commands = implementationChecks(deps, item.id, 'implement');
+    await implementItem(deps, item.id, { checksHash: checksHash(commands) });
+    const before = currentImplementation(deps, item.id)!.record.checks;
+    expect(before?.every((c) => c.exitCode === 0)).toBe(true);
+    // Stopped: the guard refuses the checks.
+    deps.exec = vi.fn<CommandExecutor>(async () => {
+      throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+    });
+    await expect(
+      recheckImplementation(deps, item.id, {
+        checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
+      }),
+    ).rejects.toMatchObject({ subtype: 'cancelled' });
+    expect(currentImplementation(deps, item.id)!.record.checks).toEqual(before);
   });
 
   it('re-checks stop before the checks when the --setup-cmd fails', async () => {

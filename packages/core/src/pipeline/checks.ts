@@ -1,3 +1,4 @@
+import { STOPPED_MESSAGE } from '../claude/runner.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -816,6 +817,10 @@ export const spawnCommand = (
   });
 
 /** Run the checks one after another (they may share build output) and report each one. */
+/** A check the user's stop refused (`jobs.cancel`): no result, and not a failure of the change. */
+export const stoppedCheck = (c: CheckResult | null | undefined) =>
+  !!c && c.exitCode === null && c.outputTail === `Could not run the check: ${STOPPED_MESSAGE}`;
+
 export async function runChecks(
   cwd: string,
   commands: readonly CheckCommand[],
