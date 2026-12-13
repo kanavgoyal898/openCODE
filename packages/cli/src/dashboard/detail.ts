@@ -24,7 +24,8 @@ export interface Line {
 }
 
 export const clean = (text: string) => showDeceptiveChars(text.replace(/\r\n?/g, '\n'));
-export const line1 = (text: string) => clean(text.replace(/\s+/g, ' ').trim());
+// Escapes first: JS `\s` also matches U+FEFF, which must be shown, not collapsed into a space.
+export const line1 = (text: string) => clean(text).replace(/\s+/g, ' ').trim();
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 

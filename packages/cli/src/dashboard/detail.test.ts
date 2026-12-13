@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Detail } from './data.js';
 import {
+  line1,
   linkLines,
   commentLines,
   descriptionPreview,
@@ -588,5 +589,13 @@ describe('linked items', () => {
       { text: 'PR    Other/App#45  merged  Fix crash  ·  mentions this', tone: 'success' },
       { text: 'Issue #7  closed  T  ·  closed by this', tone: 'dim' },
     ]);
+  });
+});
+
+describe('line1', () => {
+  it('shows a hidden character before collapsing whitespace (JS \\s matches a BOM)', () => {
+    // Posting refuses U+FEFF in a title: the approver must see it, not a space.
+    expect(line1('Crash in\uFEFFparser')).toBe('Crash in\\u{feff}parser');
+    expect(line1('  two\n lines ')).toBe('two lines');
   });
 });
