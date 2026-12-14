@@ -132,13 +132,13 @@ describe('JobQueue', () => {
     const pending = q.enqueue({ key: 'wait:1', group: '1', priority: 'user', run: async () => 'never' });
     await tick();
     expect(seen?.aborted).toBe(false);
-    expect(q.cancel(['wait:1'], 'Stopped by you')).toBe(1);
+    expect(q.cancel(['wait:1'], new Error('Stopped by you'))).toBe(1);
     await expect(pending).rejects.toThrow('Stopped by you');
-    expect(q.cancel(['run:1', 'nope'], 'Stopped by you')).toBe(1);
+    expect(q.cancel(['run:1', 'nope'], new Error('Stopped by you'))).toBe(1);
     expect(seen?.aborted).toBe(true);
     await expect(running).rejects.toThrow('stopped');
     expect(q.stats).toMatchObject({ running: 0, pending: 0 });
-    expect(q.cancel(['run:1'], 'again')).toBe(0); // nothing left to stop
+    expect(q.cancel(['run:1'], new Error('again'))).toBe(0); // nothing left to stop
   });
 
   it('a job asked for again after it was stopped runs anew, not as the stopped one', async () => {
@@ -155,7 +155,7 @@ describe('JobQueue', () => {
         ),
     });
     await tick();
-    q.cancel(['plan:7'], 'Stopped by you');
+    q.cancel(['plan:7'], new Error('Stopped by you'));
     const again = q.enqueue({ key: 'plan:7', group: '1', priority: 'user', run: async () => 'fresh' });
     finish();
     await expect(stopped).rejects.toThrow('stopped');

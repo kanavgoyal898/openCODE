@@ -3,6 +3,7 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
+import type { LastRun } from './state.js';
 import {
   memoryUsed,
   planReproductionId,
@@ -12,7 +13,15 @@ import {
 } from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
-import type { Detail, LinksView, ThreadView, WireComment, WireDraft, WireLinkedItem } from './data.js';
+import type {
+  Detail,
+  Implementation,
+  LinksView,
+  ThreadView,
+  WireComment,
+  WireDraft,
+  WireLinkedItem,
+} from './data.js';
 
 export type LineTone =
   'title' | 'heading' | 'dim' | 'accent' | 'success' | 'warn' | 'danger' | 'code' | 'label';
@@ -160,6 +169,8 @@ export interface DetailView {
   links?: LinksView;
   /** The user's instructions staged for the next run on this item (`+`, ADR 0017). */
   staged?: string;
+  /** The latest run on the item that failed or was stopped (this session). */
+  lastRun?: LastRun;
 }
 
 const RELATION: Record<WireLinkedItem['relation'], string> = {
@@ -225,6 +236,16 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
   } else if (saved > 0) L.push({ text: `Saved analyses cost ${usd(saved)}`, tone: 'dim' });
 
+  if (view.lastRun) {
+    const r = view.lastRun;
+    section(r.stopped ? 'Last run stopped' : 'Last run failed');
+    L.push({ text: line1(r.message), tone: r.stopped ? 'warn' : 'danger' });
+    L.push({
+      text: r.stopped ? `${r.key}  run it again` : `${r.key}  try again (+ to add instructions first)`,
+      tone: 'accent',
+      own: true,
+    });
+  }
   if (view.staged) {
     section('Your instructions for the next run', '+ edit  ·  - clear');
     for (const raw of clean(view.staged).split('\n')) L.push({ text: raw, tone: 'accent' });
@@ -711,4 +732,28 @@ export function nextSteps(d: Detail): string[] {
   if (d.suggestedNotes)
     next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'}`);
   return next;
+}
+
+/** Core's STOPPED_MESSAGE (the dashboard loads only `@opencode/core/rpc`); App.test pins it end to end. */
+const STOPPED = 'Stopped by you before Claude finished';
+
+/**
+ * Whether the user's stop (X) cut an implement run short after Claude committed: the run then
+ * succeeds, and its record says what the stop skipped (a check, a fix round, the self-review).
+ */
+export function implementStopped(
+  o: Pick<Implementation, 'checks' | 'setup' | 'fixStopped' | 'reviewNote'>,
+): boolean {
+  // fixStopped and reviewNote are core's own text, never a repo's output.
+  const byYou = (t?: string | null) =>
+    !!t && (t.includes(STOPPED) || /^Stopped by you before fix round \d+\.$/.test(t));
+  // Exactly the refusal core records (`stoppedCheck`), never a check's own output.
+  const refused = (c: { exitCode: number | null; outputTail: string }) =>
+    c.exitCode === null && c.outputTail === `Could not run the check: ${STOPPED}`;
+  return (
+    byYou(o.fixStopped) ||
+    byYou(o.reviewNote) ||
+    (o.setup ? refused(o.setup) : false) ||
+    (o.checks ?? []).some(refused)
+  );
 }

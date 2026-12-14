@@ -36,6 +36,7 @@ import {
   REFRESH_EVENTS,
   type Conn,
   type Detail,
+  type Implementation,
   type Overview,
   type ThreadView,
   type LinksView,
@@ -44,6 +45,7 @@ import {
 import {
   clean,
   detailLines,
+  implementStopped,
   line1,
   postableDraft,
   prDraft,
@@ -694,6 +696,7 @@ export function Dashboard(props: DashboardProps) {
               ...(threadView ? { thread: threadView } : {}),
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
+              ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
               allComments,
             }),
             detailCols,
@@ -707,7 +710,18 @@ export function Dashboard(props: DashboardProps) {
             ],
             detailCols,
           ),
-    [detail, selectedId, selected, detailCols, clock, threadView, linksView, allComments, ui.staged],
+    [
+      detail,
+      selectedId,
+      selected,
+      detailCols,
+      clock,
+      threadView,
+      linksView,
+      allComments,
+      ui.staged,
+      ui.lastRun,
+    ],
   );
   const viewLines: Line[] = useMemo(
     () =>
@@ -756,7 +770,8 @@ export function Dashboard(props: DashboardProps) {
   const busy = useRef(false);
   /** Run one daemon action at a time, report its outcome, then refresh. */
   const act = useCallback(
-    async (label: string, fn: (c: Conn) => Promise<string | void>) => {
+    /** `run`: a Claude run on an item; its failure is kept for the retry hint, with the key. */
+    async (label: string, fn: (c: Conn) => Promise<string | void>, run?: { itemId: number; key: string }) => {
       if (!conn) return toast('Not connected to the daemon.', 'error');
       if (busy.current) return toast('Still working on the last action.', 'error');
       busy.current = true;
@@ -764,8 +779,16 @@ export function Dashboard(props: DashboardProps) {
       try {
         const msg = await fn(conn);
         if (msg) toast(msg, 'success');
+        if (run) dispatch({ type: 'lastRun', itemId: run.itemId, failed: null });
       } catch (err) {
-        toast(describeError(err), 'error');
+        const message = describeError(err);
+        toast(message, 'error');
+        // Only a Claude run that started and failed or was stopped: a refusal before any run
+        // (budget, a missing plan, an old daemon) is not helped by trying again.
+        if (run && err instanceof RpcError && err.data?.type === 'ClaudeRunError') {
+          const stopped = /^Stopped by you/.test(err.message);
+          dispatch({ type: 'lastRun', itemId: run.itemId, failed: { stopped, message, key: run.key } });
+        }
       } finally {
         busy.current = false;
         dispatch({ type: 'busy', text: null });
@@ -883,44 +906,56 @@ export function Dashboard(props: DashboardProps) {
           return `Discarded draft #${c.draftId}. Nothing was posted.`;
         });
       case 'implement':
-        return act(`Implementing ${c.ref} (this can take a while)`, async (conn) => {
-          const r = await conn.call<{
-            output: { branch: string; commitSha: string | null; summary: string };
-            costUsd: number;
-            suggestions?: unknown[];
-          }>('implement.run', {
-            itemId: c.itemId,
-            restart: c.restart,
-            checksHash: c.checksHash,
-            ...asked(c.instructions),
-          });
-          usedStaged(c.itemId, c.instructions, {});
-          return (
-            (r.output.commitSha
-              ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
-              : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
-          );
-        });
+        return act(
+          `Implementing ${c.ref} (this can take a while)`,
+          async (conn) => {
+            const r = await conn.call<{
+              output: Implementation & { summary: string };
+              costUsd: number;
+              suggestions?: unknown[];
+            }>('implement.run', {
+              itemId: c.itemId,
+              restart: c.restart,
+              checksHash: c.checksHash,
+              ...asked(c.instructions),
+            });
+            usedStaged(c.itemId, c.instructions, {});
+            return (
+              (r.output.commitSha
+                ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}).${
+                    implementStopped(r.output)
+                      ? ' Stopped by you: the checks, fix rounds and self-review after it did not run.'
+                      : ''
+                  } Press v to view the changes, o to open the PR.`
+                : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
+            );
+          },
+          { itemId: c.itemId, key: 'i' },
+        );
       case 'reproduce':
-        return act(`Reproducing ${c.ref} (this can take a few minutes)`, async (conn) => {
-          const r = await conn.call<{
-            record: unknown;
-            cached: boolean;
-            costUsd: number;
-            suggestions?: unknown[];
-            supersededBy?: number;
-          }>('reproduce.run', {
-            itemId: c.itemId,
-            force: variant === 'force',
-            checksHash: c.checksHash,
-            ...asked(c.instructions),
-          });
-          usedStaged(c.itemId, c.instructions, r);
-          const verdict = reproductionVerdictText(r.record);
-          return verdict
-            ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction', c.instructions)} See the detail pane.${suggestedToast(r)}`
-            : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
-        });
+        return act(
+          `Reproducing ${c.ref} (this can take a few minutes)`,
+          async (conn) => {
+            const r = await conn.call<{
+              record: unknown;
+              cached: boolean;
+              costUsd: number;
+              suggestions?: unknown[];
+              supersededBy?: number;
+            }>('reproduce.run', {
+              itemId: c.itemId,
+              force: variant === 'force',
+              checksHash: c.checksHash,
+              ...asked(c.instructions),
+            });
+            usedStaged(c.itemId, c.instructions, r);
+            const verdict = reproductionVerdictText(r.record);
+            return verdict
+              ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction', c.instructions)} See the detail pane.${suggestedToast(r)}`
+              : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
+          },
+          { itemId: c.itemId, key: 'b' },
+        );
       case 'runChecks':
         return act('Running the checks', async (conn) => {
           const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
@@ -944,6 +979,19 @@ export function Dashboard(props: DashboardProps) {
           });
           return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
         });
+      case 'stopJob':
+        // Not through act(): the run it stops is usually the action still in progress.
+        if (!conn) return toast('Not connected to the daemon.', 'error');
+        return void conn
+          .call<{ stopped: number }>('jobs.cancel', { itemId: c.itemId })
+          .then((r) =>
+            toast(
+              r.stopped
+                ? `Stopping the work on ${c.ref}.`
+                : `Nothing is running or queued for ${c.ref} (opening a PR or discarding can't be stopped).`,
+            ),
+          )
+          .catch((err: unknown) => toast(describeError(err), 'error'));
       case 'removeRepo':
         return act(`Removing ${c.ref}`, async (conn) => {
           await conn.call('repos.remove', { id: c.repoId, purge: false });
@@ -1376,16 +1424,20 @@ export function Dashboard(props: DashboardProps) {
       const i = needItem();
       if (!i) return;
       const instructions = ui.staged[i.id];
-      return void act(`Triaging ${itemRef(i)}${withYours(instructions)}`, async (c) => {
-        const r = await c.call<{
-          output: TriageSummary;
-          cached: boolean;
-          costUsd: number;
-          supersededBy?: number;
-        }>('analyze.triage', { itemId: i.id, ...asked(instructions) });
-        usedStaged(i.id, instructions, r);
-        return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage', instructions)}`;
-      });
+      return void act(
+        `Triaging ${itemRef(i)}${withYours(instructions)}`,
+        async (c) => {
+          const r = await c.call<{
+            output: TriageSummary;
+            cached: boolean;
+            costUsd: number;
+            supersededBy?: number;
+          }>('analyze.triage', { itemId: i.id, ...asked(instructions) });
+          usedStaged(i.id, instructions, r);
+          return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage', instructions)}`;
+        },
+        { itemId: i.id, key: 't' },
+      );
     }
     if (input === 'p' || input === 'P') {
       const i = needItem();
@@ -1409,6 +1461,7 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(i.id, instructions, r);
           return `Plan ready (${cost(r)}).${supersededToast(r, 'plan', instructions)}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
+        { itemId: i.id, key: input },
       );
     }
     if (input === 'r') {
@@ -1417,6 +1470,14 @@ export function Dashboard(props: DashboardProps) {
     }
     if (input === 'e') return void editDraft();
     if (input === '+') return void stageInstructions();
+    if (input === 'X') {
+      const i = needItem();
+      if (!i) return;
+      return dispatch({
+        type: 'mode',
+        mode: { type: 'confirm', confirm: { type: 'stopJob', itemId: i.id, ref: itemRef(i) } },
+      });
+    }
     if (input === '-') {
       const i = needItem();
       if (!i) return;
@@ -1591,17 +1652,21 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       if (!d.impl?.commitSha) return toast('Nothing to review yet (i).');
       const instructions = ui.staged[d.item.id];
-      return void act(`Reviewing the changes${withYours(instructions)}`, async (c) => {
-        const r = await c.call<{
-          output: { verdict: string; findings: { severity: string }[] };
-          cached: boolean;
-          costUsd: number;
-        }>('implement.review', { itemId: d.item.id, ...asked(instructions) });
-        usedStaged(d.item.id, instructions, {});
-        const must = r.output.findings.filter((f) => f.severity === 'must-fix').length;
-        const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
-        return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
-      });
+      return void act(
+        `Reviewing the changes${withYours(instructions)}`,
+        async (c) => {
+          const r = await c.call<{
+            output: { verdict: string; findings: { severity: string }[] };
+            cached: boolean;
+            costUsd: number;
+          }>('implement.review', { itemId: d.item.id, ...asked(instructions) });
+          usedStaged(d.item.id, instructions, {});
+          const must = r.output.findings.filter((f) => f.severity === 'must-fix').length;
+          const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
+          return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
+        },
+        { itemId: d.item.id, key: 'w' },
+      );
     }
     if (input === 'v') {
       const d = needDetail();
@@ -2330,6 +2395,15 @@ export function confirmContent(c: Confirm): { title: string; lines: string[]; ke
         title: `Push ${c.branch} (to your fork, created if needed) and open this pull request on ${c.ref.split('#')[0]}?`,
         lines: clean(c.body).split('\n'),
         keys: 'y  open the pull request      D  open it as a draft PR      n  cancel',
+      };
+    case 'stopJob':
+      return {
+        title: `Stop the Claude work on ${c.ref}?`,
+        lines: [
+          'A run in progress is ended, and queued work on this item is dropped. Nothing after the stop starts: no further Claude run, check or fix round.',
+          'A run that had started counts at what it was allowed to spend (its cost cap), since what it used is unknown. What it already finished, such as a committed change, is kept.',
+        ],
+        keys: 'y  stop it      n  cancel',
       };
     case 'removeRepo':
       return {
