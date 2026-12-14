@@ -635,12 +635,12 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug] [good first issue]');
-    // The top list reloads after the Backlog: for a moment the item is in neither.
+    // Any read of the top list answers late: read apart from the Backlog, the item would be in
+    // neither for a moment (items.lists reads both at once).
     const c = conns[0]!;
     const call = c.call.bind(c);
     c.call = (async (method: string, params?: Record<string, unknown>) => {
-      const p = params as { status?: string[] } | undefined;
-      if (method === 'items.list' && p?.status?.includes('triaged'))
+      if (method.startsWith('items.list') && JSON.stringify(params).includes('"triaged"'))
         await new Promise((r) => setTimeout(r, 300));
       return call(method, params);
     }) as typeof c.call;

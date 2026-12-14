@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { ITEM_KINDS, ITEM_STATUSES, items } from '../db/schema.js';
@@ -137,6 +137,56 @@ export function listItems(db: Db, query: z.input<typeof ListItemsSchema> = {}): 
     .limit(q.limit ?? 100)
     .offset(q.offset ?? 0)
     .all();
+}
+
+/** The most items one list of `listItemLists` returns. */
+export const MAX_LIST_ITEMS = 5000;
+
+export const ItemListsSchema = z
+  .object({
+    repoId: z.number().int().positive(),
+    /** Each list: any of these statuses, of one kind or all. */
+    lists: z
+      .array(
+        z
+          .object({ status: z.array(z.enum(ITEM_STATUSES)).min(1), kind: z.enum(ITEM_KINDS).optional() })
+          .strict(),
+      )
+      .min(1)
+      .max(4),
+    /** Per list. */
+    limit: z.number().int().min(1).max(MAX_LIST_ITEMS).default(MAX_LIST_ITEMS),
+  })
+  .strict();
+
+/** An item without its body, which lists don't show and which can be long. */
+export type ListedItem = Omit<Item, 'body' | 'bodyHash'>;
+const { body: _body, bodyHash: _bodyHash, ...listedColumns } = getTableColumns(items);
+
+/**
+ * Several lists of one repo, newest first, read in one transaction: an item whose status changes
+ * meanwhile is in exactly the list it is in at one moment, never in none or two (the dashboard's
+ * top list and its groups).
+ */
+export function listItemLists(db: Db, query: z.input<typeof ItemListsSchema>): ListedItem[][] {
+  const q = ItemListsSchema.parse(query);
+  return db.transaction((tx) =>
+    q.lists.map((l) =>
+      tx
+        .select(listedColumns)
+        .from(items)
+        .where(
+          and(
+            eq(items.repoId, q.repoId),
+            inArray(items.status, l.status),
+            l.kind ? eq(items.kind, l.kind) : undefined,
+          ),
+        )
+        .orderBy(desc(items.ghUpdatedAt), desc(items.id))
+        .limit(q.limit)
+        .all(),
+    ),
+  );
 }
 
 export const UpdateItemSchema = z

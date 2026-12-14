@@ -55,10 +55,12 @@ import {
   getRepo,
   GhIssueSchema,
   importDb,
+  ItemListsSchema,
   ListItemsSchema,
   listAnalyses,
   listDrafts,
   similarOpenIssues,
+  listItemLists,
   listItems,
   listNotes,
   listQueuedItems,
@@ -851,6 +853,7 @@ export class DaemonService {
 
       // ------------------------------------------------------------ items
       'items.list': h(ListItemsSchema, (q) => listItems(db, q)),
+      'items.lists': h(ItemListsSchema, (q) => listItemLists(db, q)),
       'items.find': h(
         z.object({ repoId: Id, number: z.number().int().positive() }).strict(),
         ({ repoId, number }) => findItem(db, repoId, number) ?? null,

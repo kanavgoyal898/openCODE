@@ -250,8 +250,9 @@ export async function loadItems(
 }
 
 /**
- * The top list and the open groups, in one read (one call, up to its page size): an item moving
- * between them (Backlog to the top after a plan) is then never in neither, nor in both.
+ * The top list and the open groups, read by the daemon in one transaction (`items.lists`), each
+ * up to MAX_ITEMS: an item moving between them (Backlog to the top after a plan) is then never in
+ * neither, nor in both.
  */
 export async function loadLists(
   call: Call,
@@ -259,16 +260,12 @@ export async function loadLists(
   kind: ItemKind,
   open: readonly GroupKey[],
 ): Promise<{ active: WireItem[]; groups: Partial<Record<GroupKey, WireItem[]>> }> {
-  const all = await loadItems(call, repoId, {
-    statuses: [...ACTIVE_STATUSES, ...open.flatMap((g) => GROUPS[g].statuses)],
+  const [active, ...groups] = await call<WireItem[][]>('items.lists', {
+    repoId,
+    lists: [{ status: [...ACTIVE_STATUSES] }, ...open.map((g) => ({ status: GROUPS[g].statuses, kind }))],
+    limit: MAX_ITEMS,
   });
-  const has = (statuses: readonly string[]) => (i: WireItem) => statuses.includes(i.status);
-  return {
-    active: all.filter(has(ACTIVE_STATUSES)),
-    groups: Object.fromEntries(
-      open.map((g) => [g, all.filter((i) => i.kind === kind && has(GROUPS[g].statuses)(i))]),
-    ),
-  };
+  return { active: active!, groups: Object.fromEntries(open.map((g, i) => [g, groups[i]!])) };
 }
 
 /** Latest triage per item, for the list's markers and the filter. */

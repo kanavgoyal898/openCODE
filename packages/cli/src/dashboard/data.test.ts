@@ -18,21 +18,20 @@ const item = (id: number, kind: WireItem['kind'], status: string): WireItem => (
 });
 
 describe('loadLists', () => {
-  it('reads the top list and the open groups in one call, and splits them by status', async () => {
-    const all = [
-      item(1, 'issue', 'triaged'),
-      item(2, 'pr', 'new'),
-      item(3, 'issue', 'backlog'),
-      item(4, 'pr', 'backlog'),
-    ];
-    const call = vi.fn(async () => all);
+  it('asks the daemon for the top list and the open groups in one call', async () => {
+    const top = [item(1, 'issue', 'triaged'), item(2, 'pr', 'new')];
+    const backlog = [item(3, 'issue', 'backlog')];
+    const call = vi.fn(async () => [top, backlog]);
     const r = await loadLists(call as never, 1, 'issue', ['backlog']);
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith(
-      'items.list',
-      expect.objectContaining({ repoId: 1, status: expect.arrayContaining(['triaged', 'backlog']) }),
-    );
-    expect(r.active.map((i) => i.id)).toEqual([1, 2]); // every kind, as before
-    expect(r.groups).toEqual({ backlog: [all[2]] }); // the shown kind only
+    expect(call).toHaveBeenCalledWith('items.lists', {
+      repoId: 1,
+      lists: [
+        { status: ['new', 'triaged', 'analyzed', 'approved', 'implementing'] },
+        { status: ['backlog'], kind: 'issue' },
+      ],
+      limit: 5000,
+    });
+    expect(r).toEqual({ active: top, groups: { backlog } });
   });
 });
