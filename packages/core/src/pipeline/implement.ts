@@ -46,7 +46,7 @@ import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps, type RunInstructions } from './analyze.js';
+import { modelFor, reportProgress, type AnalysisDeps, type RunInstructions } from './analyze.js';
 import {
   assertChecksConfirmed,
   checkPassed,
@@ -345,6 +345,7 @@ export async function implementItem(
     // Setup first, in the same sandbox: Claude and the checks start with the dependencies. A
     // failed setup the user chose stops here, before any Claude spend.
     const setupCommand = commands.find((c) => c.kind === 'setup');
+    if (setupCommand) reportProgress(deps, 'installing dependencies');
     let setup = setupCommand
       ? await runSetup(
           mirror,
@@ -366,6 +367,7 @@ export async function implementItem(
     };
     const beforeRun = await scan();
     let result: ClaudeRunResult<ImplementOutput>;
+    reportProgress(deps, 'Claude is working');
     try {
       result = await (deps.runner ?? runClaude)({
         prompt: buildImplementPrompt({
@@ -437,6 +439,7 @@ export async function implementItem(
       if (setupCommand && (reinstall || depsChanged)) {
         // After a dependency change, the lockfile update belongs to the change: kept, and folded
         // into the commit. A reinstall only to undo a discarded round keeps nothing.
+        reportProgress(deps, 'installing dependencies');
         const { restoreFailed, ...result } = await runSetup(
           mirror,
           worktree,
@@ -459,6 +462,7 @@ export async function implementItem(
         // A failed install is tried again next time, rather than counted as done.
         if (checkPassed(setup)) [installedAt, reinstall] = [commitSha ?? baseSha, false];
       }
+      if (checkCommands.length) reportProgress(deps, 'running the checks');
       return runChecks(worktree, checkCommands, { exec, env });
     };
     let checks = await check();
@@ -482,6 +486,10 @@ export async function implementItem(
     ): Promise<boolean> => {
       const round = fixRounds.length + 1;
       if (!commitSha) return false; // nothing to fix
+      reportProgress(
+        deps,
+        reason === 'review' ? `fixing what the self-review found` : `fix round ${round} of ${maxRounds}`,
+      );
       const previous: string = commitSha;
       // Before reserving: nothing may throw between the reservation and the try that releases it.
       const beforeRound = await scan();
@@ -876,6 +884,7 @@ export async function recheckImplementation(
     const setupCommand = commands.find((c) => c.kind === 'setup');
     const mirror = deps.mirrorFor(repo);
     let broke = false;
+    if (setupCommand) reportProgress(deps, 'installing dependencies');
     const setup = setupCommand
       ? await runSetup(
           mirror,
@@ -893,6 +902,7 @@ export async function recheckImplementation(
           throw err;
         })
       : null; // setup is off now: an old result would describe something that no longer runs
+    reportProgress(deps, 'running the checks');
     const checks = await runChecks(
       cur.record.worktree,
       commands.filter((c) => c.kind !== 'setup'),

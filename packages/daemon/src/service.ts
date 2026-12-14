@@ -87,6 +87,7 @@ import {
   updateDraftBody,
   postDraft,
   implementItem,
+  reportProgress,
   reproduceItem,
   currentImplementation,
   implementationChecks,
@@ -521,7 +522,21 @@ export class DaemonService {
       group: `repo:${item.repoId}`,
       priority,
       itemId,
-      run: (signal) => run(this.stoppableDeps(signal)),
+      run: (signal) => {
+        // Each phase as it starts (`job.progress`), for the dashboard's status of the item.
+        const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
+        reportProgress({ onProgress }, 'starting'); // like every phase: a failed notify is ignored
+        // The last phase says the job is over, so a client never shows one that has ended.
+        // A stop the job handled itself (it keeps what was done and returns) is still a stop.
+        return run({ ...this.stoppableDeps(signal), onProgress }).then(
+          (r) => (reportProgress({ onProgress }, signal.aborted ? 'stopped' : 'done'), r),
+          (err: unknown) => {
+            const stopped = signal.aborted || (err instanceof ClaudeRunError && err.subtype === 'cancelled');
+            reportProgress({ onProgress }, stopped ? 'stopped' : 'failed');
+            throw err;
+          },
+        );
+      },
     });
   }
 

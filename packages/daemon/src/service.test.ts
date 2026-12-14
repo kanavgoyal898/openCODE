@@ -883,6 +883,67 @@ describe('handlers', () => {
     expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
   });
 
+  it("announces each phase of an item's job as job.progress", async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    events.length = 0;
+    await call('analyze.plan', { itemId: item!.id });
+    const progress = events.filter(([m]) => m === 'job.progress').map(([, p]) => p);
+    expect(progress).toEqual([
+      { itemId: item!.id, phase: 'starting' },
+      { itemId: item!.id, phase: 'building the repo profile' },
+      { itemId: item!.id, phase: 'Claude is working' },
+      { itemId: item!.id, phase: 'done' },
+    ]);
+    // A job that fails, or is stopped, ends with its own last phase.
+    events.length = 0;
+    runner.mockRejectedValueOnce(new Error('claude is down'));
+    await expect(call('analyze.triage', { itemId: item!.id, instructions: 'again' })).rejects.toThrow();
+    expect(events.filter(([m]) => m === 'job.progress').at(-1)).toEqual([
+      'job.progress',
+      { itemId: item!.id, phase: 'failed' },
+    ]);
+  });
+
+  it('a job stopped by the user ends with stopped, even when it returns', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    await call('analyze.triage', { itemId: item!.id }); // the profile is built
+    const real = runner.getMockImplementation()!;
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    // Claude finishes just as the stop arrives: the job keeps the result and returns.
+    runner.mockImplementationOnce(async (o) => {
+      started();
+      await new Promise((r) => o.signal?.addEventListener('abort', r));
+      return real(o);
+    });
+    events.length = 0;
+    const plan = call('analyze.plan', { itemId: item!.id });
+    await running;
+    await call('jobs.cancel', { itemId: item!.id });
+    await plan;
+    expect(events.filter(([m]) => m === 'job.progress').at(-1)).toEqual([
+      'job.progress',
+      { itemId: item!.id, phase: 'stopped' },
+    ]);
+  });
+
+  it('a progress notification that fails never fails the job', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    svc.setEmitter({
+      notify: (m) => {
+        if (m === 'job.progress') throw new Error('the socket closed');
+      },
+      subscriberCount: () => 1,
+    });
+    await expect(call('analyze.plan', { itemId: item!.id })).resolves.toMatchObject({ cached: false });
+  });
+
   it('jobs.cancel drops a queued plan with the same stop a running one ends with', async () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();

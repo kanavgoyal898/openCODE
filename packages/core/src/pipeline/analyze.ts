@@ -82,6 +82,20 @@ export interface AnalysisDeps {
   sandboxCheck?: () => Promise<SandboxAvailability>;
   /** The executor for a sandbox policy. Default: the sandbox runtime (tests inject). */
   sandboxExec?: (policy: SandboxPolicy) => CommandExecutor;
+  /** Told each phase of a run as it starts, in words for the user ("running the checks"). */
+  onProgress?: (phase: string) => void;
+}
+
+/**
+ * Tell `deps.onProgress` a phase has started. Only for display: a listener that throws (a client
+ * gone) never fails the run, nor leaves a budget reservation held.
+ */
+export function reportProgress(deps: Pick<AnalysisDeps, 'onProgress'>, phase: string): void {
+  try {
+    deps.onProgress?.(phase);
+  } catch {
+    // Nothing to do: the run goes on without it.
+  }
 }
 
 export type ModelTier = 'triage' | 'plan' | 'deep';
@@ -193,6 +207,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   // Done before ANY stage so cache keys (which include the profile) are stable from the start.
   let profile = getProfile(deps.db, repo.id);
   if (!profile) {
+    reportProgress(deps, 'building the repo profile');
     profile = (
       await ensureProfile({
         db: deps.db,
@@ -281,6 +296,7 @@ async function runStage<T>(
   },
 ): Promise<AnalysisResult<T>> {
   const reservation = reserveBudget(deps.db, deps.ledger, deps.config.budget);
+  reportProgress(deps, 'Claude is working');
   try {
     const cwd = await p.mirror.worktree(p.label, p.rev);
     let result: ClaudeRunResult<T>;
