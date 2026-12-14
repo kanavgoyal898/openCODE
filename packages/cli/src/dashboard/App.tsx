@@ -793,13 +793,15 @@ export function Dashboard(props: DashboardProps) {
       const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
       busy.current.add(slot);
       dispatch({ type: 'busy', slot, text: label, at: Date.now() });
+      // Shown once the slot is free: a result on screen means the item takes keys again.
+      let outcome: [string, 'success' | 'error'] | null = null;
       try {
         const msg = await fn(conn);
-        if (msg) toast(msg, 'success');
+        if (msg) outcome = [msg, 'success'];
         if (run) dispatch({ type: 'lastRun', itemId: run.itemId, failed: null });
       } catch (err) {
         const message = describeError(err);
-        toast(message, 'error');
+        outcome = [message, 'error'];
         // Only a Claude run that started and failed or was stopped: a refusal before any run
         // (budget, a missing plan, an old daemon) is not helped by trying again.
         if (run && err instanceof RpcError && err.data?.type === 'ClaudeRunError') {
@@ -809,6 +811,7 @@ export function Dashboard(props: DashboardProps) {
       } finally {
         busy.current.delete(slot);
         dispatch({ type: 'busy', slot, text: null });
+        if (outcome) toast(...outcome);
         refresh();
       }
     },
@@ -1037,13 +1040,17 @@ export function Dashboard(props: DashboardProps) {
           { ref: c.ref },
         );
       case 'revertEdit':
-        return act('Reverting the edit', async (conn) => {
-          const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
-            id: c.analysisId,
-            currentHash: c.currentHash,
-          });
-          return `Reverted: ${revertMessage(r, 'Y')}`;
-        });
+        return act(
+          'Reverting the edit',
+          async (conn) => {
+            const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
+              id: c.analysisId,
+              currentHash: c.currentHash,
+            });
+            return `Reverted: ${revertMessage(r, 'Y')}`;
+          },
+          { ref: c.ref },
+        );
       case 'deleteNote':
         return act('Deleting the note', async (conn) => {
           await conn.call('notes.delete', { id: c.noteId });
@@ -1273,17 +1280,21 @@ export function Dashboard(props: DashboardProps) {
     if (next.title === c.title && next.body === c.body) return toast('No changes.');
     if (!next.title || !next.body)
       return toast('A proposed issue needs a title (the first line) and a body; nothing saved.', 'error');
-    await act('Saving the proposed issue', async (conn) => {
-      await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
-      // Look-alikes again: they depend on the title, which may have changed.
-      const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
-        id: c.draftId,
-      });
-      const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
-      // Back to the dialog with the saved text: that is what y files.
-      dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
-      return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
-    });
+    await act(
+      'Saving the proposed issue',
+      async (conn) => {
+        await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
+        // Look-alikes again: they depend on the title, which may have changed.
+        const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
+          id: c.draftId,
+        });
+        const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
+        // Back to the dialog with the saved text: that is what y files.
+        dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
+        return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
+      },
+      { ref: c.ref },
+    );
   };
 
   const editDraft = async () => {
@@ -1550,33 +1561,39 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       if (!proposedIssues(d).length) return toast('No proposed issues for this item.');
       const repo = `${d.repo.owner}/${d.repo.name}`;
-      return void act('Checking for similar open issues', async (c) => {
-        // Ask the daemon, not the cached detail: one may have just been filed or discarded.
-        const open = (
-          await c.call<WireDraft[]>('drafts.list', { itemId: d.item.id, type: 'issue', status: 'draft' })
-        ).sort((a, b) => a.id - b.id);
-        const first = open[0];
-        if (!first) return 'No proposed issues left for this item.';
-        // Look-alike open issues (local, free), so the dialog can show them.
-        const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', { id: first.id });
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
-              type: 'fileIssue',
-              draftId: first.id,
-              ref: itemRef(d.item),
-              repo,
-              title: first.title ?? '',
-              body: first.body,
-              duplicates: dups.map((i) => `#${i.number} ${line1(i.title)}`),
-              index: 1,
-              count: open.length,
+      return void act(
+        'Checking for similar open issues',
+        async (c) => {
+          // Ask the daemon, not the cached detail: one may have just been filed or discarded.
+          const open = (
+            await c.call<WireDraft[]>('drafts.list', { itemId: d.item.id, type: 'issue', status: 'draft' })
+          ).sort((a, b) => a.id - b.id);
+          const first = open[0];
+          if (!first) return 'No proposed issues left for this item.';
+          // Look-alike open issues (local, free), so the dialog can show them.
+          const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', {
+            id: first.id,
+          });
+          dispatch({
+            type: 'mode',
+            mode: {
+              type: 'confirm',
+              confirm: {
+                type: 'fileIssue',
+                draftId: first.id,
+                ref: itemRef(d.item),
+                repo,
+                title: first.title ?? '',
+                body: first.body,
+                duplicates: dups.map((i) => `#${i.number} ${line1(i.title)}`),
+                index: 1,
+                count: open.length,
+              },
             },
-          },
-        });
-      });
+          });
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'd') {
       const d = needDetail();
@@ -1595,33 +1612,37 @@ export function Dashboard(props: DashboardProps) {
       const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
       // The dialog says which checks will run afterwards, so fetch them first.
-      return void act('Preparing', async (c) => {
-        // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
-        const { commands: checks, fixRounds } = await c.call<{
-          commands: { kind: string; command: string }[];
-          fixRounds: number;
-        }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
-        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
-              type: 'implement',
-              itemId: d.item.id,
-              ref: itemRef(d.item),
-              branch: `opencode/${d.item.kind}-${d.item.number}`,
-              repo: `${d.repo.owner}/${d.repo.name}`,
-              restart: Boolean(d.impl),
-              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-              checksHash: checksHash(checks),
-              fixRounds,
-              sandboxed: config.sandbox.enabled,
-              ...asked(ui.staged[d.item.id]),
+      return void act(
+        'Preparing',
+        async (c) => {
+          // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
+          const { commands: checks, fixRounds } = await c.call<{
+            commands: { kind: string; command: string }[];
+            fixRounds: number;
+          }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
+          const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
+          dispatch({
+            type: 'mode',
+            mode: {
+              type: 'confirm',
+              confirm: {
+                type: 'implement',
+                itemId: d.item.id,
+                ref: itemRef(d.item),
+                branch: `opencode/${d.item.kind}-${d.item.number}`,
+                repo: `${d.repo.owner}/${d.repo.name}`,
+                restart: Boolean(d.impl),
+                checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+                checksHash: checksHash(checks),
+                fixRounds,
+                sandboxed: config.sandbox.enabled,
+                ...asked(ui.staged[d.item.id]),
+              },
             },
-          },
-        });
-      });
+          });
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'b') {
       const d = needDetail();
@@ -1631,61 +1652,69 @@ export function Dashboard(props: DashboardProps) {
       if (!plan?.outputMd?.trim())
         return toast('Plan this issue first (p): the reproduction follows the plan.');
       // The dialog shows the setup step that runs first, so fetch it (and pin it) first.
-      return void act('Preparing', async (c) => {
-        const { commands: setup } = await c.call<{ commands: { kind: string; command: string }[] }>(
-          'implement.checks',
-          { itemId: d.item.id, purpose: 'reproduce' },
-        );
-        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
-              type: 'reproduce',
-              itemId: d.item.id,
-              ref: itemRef(d.item),
-              repo: `${d.repo.owner}/${d.repo.name}`,
-              again: Boolean(reproductionOf(d)),
-              setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
-              checksHash: checksHash(setup),
-              sandboxed: config.sandbox.enabled,
-              ...asked(ui.staged[d.item.id]),
+      return void act(
+        'Preparing',
+        async (c) => {
+          const { commands: setup } = await c.call<{ commands: { kind: string; command: string }[] }>(
+            'implement.checks',
+            { itemId: d.item.id, purpose: 'reproduce' },
+          );
+          const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
+          dispatch({
+            type: 'mode',
+            mode: {
+              type: 'confirm',
+              confirm: {
+                type: 'reproduce',
+                itemId: d.item.id,
+                ref: itemRef(d.item),
+                repo: `${d.repo.owner}/${d.repo.name}`,
+                again: Boolean(reproductionOf(d)),
+                setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
+                checksHash: checksHash(setup),
+                sandboxed: config.sandbox.enabled,
+                ...asked(ui.staged[d.item.id]),
+              },
             },
-          },
-        });
-      });
+          });
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'T') {
       const d = needDetail();
       if (!d) return;
       if (!d.impl) return toast('Nothing implemented yet (i).');
       // Show exactly what will run first: the commands can change after the implementation.
-      return void act('Preparing', async (c) => {
-        const { commands: checks } = await c.call<{
-          commands: { kind: string; command: string }[];
-          fixRounds: number;
-        }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
-        if (!checks.some((k) => k.kind !== 'setup')) {
-          throw new Error(
-            `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
-          );
-        }
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
-              type: 'runChecks',
-              itemId: d.item.id,
-              ref: itemRef(d.item),
-              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-              checksHash: checksHash(checks),
-              sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
+      return void act(
+        'Preparing',
+        async (c) => {
+          const { commands: checks } = await c.call<{
+            commands: { kind: string; command: string }[];
+            fixRounds: number;
+          }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
+          if (!checks.some((k) => k.kind !== 'setup')) {
+            throw new Error(
+              `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
+            );
+          }
+          dispatch({
+            type: 'mode',
+            mode: {
+              type: 'confirm',
+              confirm: {
+                type: 'runChecks',
+                itemId: d.item.id,
+                ref: itemRef(d.item),
+                checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+                checksHash: checksHash(checks),
+                sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
+              },
             },
-          },
-        });
-      });
+          });
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'w') {
       const d = needDetail();
@@ -1751,10 +1780,14 @@ export function Dashboard(props: DashboardProps) {
       // First U: unseen, and kept so while it stays selected. U again on it: seen.
       const seen = keptUnseen.current === i.id;
       keptUnseen.current = seen ? undefined : i.id;
-      return void act('Updating', async (c) => {
-        await c.call('items.update', { id: i.id, patch: { seen } });
-        return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
-      });
+      return void act(
+        'Updating',
+        async (c) => {
+          await c.call('items.update', { id: i.id, patch: { seen } });
+          return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
+        },
+        { ref: itemRef(i) },
+      );
     }
     if (input === 'Z' || input === 'Y') {
       const d = needDetail();
@@ -1813,10 +1846,14 @@ export function Dashboard(props: DashboardProps) {
     if (patch) {
       const i = needItem();
       if (!i) return;
-      return void act('Updating', async (c) => {
-        await c.call('items.update', { id: i.id, patch: patch[0] });
-        return `${patch[1]} ${itemRef(i)}.`;
-      });
+      return void act(
+        'Updating',
+        async (c) => {
+          await c.call('items.update', { id: i.id, patch: patch[0] });
+          return `${patch[1]} ${itemRef(i)}.`;
+        },
+        { ref: itemRef(i) },
+      );
     }
   };
 
@@ -1936,8 +1973,12 @@ export function Dashboard(props: DashboardProps) {
 
   const footer = (
     <Box flexDirection="column" width={columns}>
-      <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, running)}>
-        {busyLine(ui, Math.max(busyClock, Date.now())) ?? (ui.toast ? ui.toast.text : ' ')}
+      {/* A toast while something runs comes first: actions on other items finish meanwhile. */}
+      <Text wrap="truncate-end">
+        {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
+        {ui.toast && running ? '   ' : null}
+        {running ? <Text color="cyan">{busyLine(ui, Math.max(busyClock, Date.now()))}</Text> : null}
+        {!ui.toast && !running ? ' ' : null}
       </Text>
       <Text dimColor wrap="truncate-end">
         {ui.mode.type === 'memory'
@@ -2207,8 +2248,7 @@ export function window<T>(list: T[], index: number, height: number): { value: T;
   return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
 }
 
-function toastStyle(tone: string | undefined, busy: boolean) {
-  if (busy) return { color: 'cyan' };
+function toastStyle(tone: string | undefined) {
   return tone === 'error' ? { color: 'red' } : tone === 'success' ? { color: 'green' } : {};
 }
 

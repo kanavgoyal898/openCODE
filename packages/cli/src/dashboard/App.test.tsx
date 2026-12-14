@@ -505,11 +505,15 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     });
     await ui.press('p');
     await inClaude;
-    const s = await ui.waitFor('X  stop it');
+    let s = await ui.waitFor('X  stop it');
     expect(s).toContain('Planning octo/repo#1');
     const calls = daemon.runner.mock.calls.length;
-    await ui.press('t'); // the same item: refused (the toast is under the busy line)
+    await ui.press('t'); // the same item: refused, and said beside the busy line
+    s = await ui.waitFor('Still working on octo/repo#1.');
+    expect(s).toContain('⋯ Planning octo/repo#1');
+    await ui.press('i'); // nor can a dialog open on a plan that is changing
     await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).not.toContain('y  implement');
     expect(daemon.runner.mock.calls.length).toBe(calls);
     // Another item meanwhile: the dashboard takes it (the daemon queues it behind the plan, as it
     // runs one Claude job per repo at a time), and both finish.
@@ -651,7 +655,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('b');
     await ui.waitFor('F  run Claude again');
     await ui.press('F'); // a newer, plain reproduction
-    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    // Its own result: the first one's toast can still show beside the busy line meanwhile.
+    await ui.waitFor(/^(?![\s\S]*⋯ )[\s\S]*Reproduced \(\$0\.05\)\. See/);
     // The same instructions again: the cache answers, and says a newer one is current.
     await ui.press('+', 'b');
     const dialog = await ui.waitFor('  Try it on Windows paths');
