@@ -629,6 +629,31 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('keeps the cursor on an item that moves to the top, whichever list reloads first', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    // The top list reloads after the Backlog: for a moment the item is in neither.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: Record<string, unknown>) => {
+      const p = params as { status?: string[] } | undefined;
+      if (method === 'items.list' && p?.status?.includes('triaged'))
+        await new Promise((r) => setTimeout(r, 300));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    await new Promise((r) => setTimeout(r, 600)); // both lists have reloaded
+    expect(ui.screen()).toContain('[bug] [good first issue]'); // still the item's detail
+    await ui.press('p'); // acts on the item, not on a group header
+    await ui.waitFor('Plan ready');
+    expect(ui.screen()).not.toContain('Select an issue or pull request first');
+    ui.app.unmount();
+  });
+
   it('plans, then posts the draft only after showing it and getting y', async () => {
     await addRepo();
     const ui = mount();

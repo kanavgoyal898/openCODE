@@ -85,6 +85,7 @@ import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './
 import type { MouseListener } from './mouse.js';
 import {
   busyLine,
+  clamp,
   initialState,
   reducer,
   type Action,
@@ -423,16 +424,27 @@ export function Dashboard(props: DashboardProps) {
 
   // When the list changes underneath (an item moved from Backlog to the top after planning, a
   // poll added items), keep the cursor on the same item.
+  // The lists reload one at a time, so a moving item can be in none for a moment. Until the user
+  // moves the cursor from where it then stood (`lostAt`), keep following the item, not the row.
   const following = useRef<number | undefined>(undefined);
+  const lostAt = useRef<number | undefined>(undefined);
+  const cursorAt = clamp(ui.rowIndex, rows.length); // where it stands once clamped to the rows
+  const cursorNow = useRef(cursorAt);
+  cursorNow.current = cursorAt;
   useEffect(() => {
     const id = following.current;
     if (id === undefined) return;
     const index = rows.findIndex((r) => r.type === 'item' && r.item.id === id);
-    if (index >= 0) dispatch({ type: 'select', index, max: rows.length });
+    if (index >= 0) {
+      lostAt.current = undefined;
+      dispatch({ type: 'select', index, max: rows.length });
+    } else lostAt.current ??= cursorNow.current;
   }, [rows]);
   useEffect(() => {
+    if (lostAt.current === cursorAt) return;
+    lostAt.current = undefined;
     following.current = selectedId;
-  }, [selectedId]);
+  }, [selectedId, cursorAt]);
   // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
   // (the next space or R would act on it).
   // The cursor's target is the repo or the owner's row it is on, so a refresh or a fold keeps it there.

@@ -211,7 +211,7 @@ export type Action =
   /** The data changed underneath: keep the cursor inside the lists. */
   | { type: 'clamp'; repos: number; rows: number };
 
-const clamp = (n: number, max: number) => Math.max(0, Math.min(n, Math.max(0, max - 1)));
+export const clamp = (n: number, max: number) => Math.max(0, Math.min(n, Math.max(0, max - 1)));
 
 export function reducer(s: UiState, a: Action): UiState {
   switch (a.type) {
