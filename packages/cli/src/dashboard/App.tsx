@@ -24,10 +24,9 @@ import {
   type WireClaudeLimits,
 } from '../format.js';
 import {
-  loadActive,
   loadDetail,
-  loadGroup,
   loadItems,
+  loadLists,
   loadOverview,
   loadRepoDetails,
   loadLinks,
@@ -359,16 +358,13 @@ export function Dashboard(props: DashboardProps) {
     if (repoId === undefined) return;
     load(async (c) => {
       const call = c.call.bind(c);
-      // The top list and the open groups are shown together: an item moving between them (Backlog
-      // to the top after a plan) is never in neither for a moment, which lost the cursor's item.
-      const [items, grouped] = await Promise.all([
-        loadActive(call, repoId),
-        Promise.all(openGroups.map(async (g) => [g, await loadGroup(call, repoId, ui.kind, g)] as const)),
-      ]);
+      // One read for the top list and the open groups: two reads apart could miss an item that
+      // moved between them (Backlog to the top after a plan), and the cursor lost it.
+      const { active: items, groups: grouped } = await loadLists(call, repoId, ui.kind, openGroups);
       setActive((a) => ({ ...a, [repoId]: items }));
       setGroups((cur) => ({
         ...cur,
-        ...Object.fromEntries(grouped.map(([g, v]) => [`${repoId}:${ui.kind}:${g}`, v])),
+        ...Object.fromEntries(Object.entries(grouped).map(([g, v]) => [`${repoId}:${ui.kind}:${g}`, v])),
       }));
       const t = await loadTriage(
         call,
