@@ -630,10 +630,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     });
     await ui.press('t');
     await ui.waitFor('⋯ Triaging octo/repo#1');
-    for (const key of ['a', 'd', 'Z']) {
-      await ui.press(key); // refused before the dialog opens, not after y
+    for (const key of ['a', 'd', 'Z', 'r']) {
+      await ui.press(key); // refused before the dialog or prompt opens, not after y or enter
       await ui.waitFor('Still working on octo/repo#1.');
-      expect(ui.screen()).not.toMatch(/Post this|Discard draft|Undo the latest/);
+      expect(ui.screen()).not.toMatch(/Post this|Discard draft|Undo the latest|How should the plan change/);
     }
     release();
     await ui.waitFor(/^(?![\s\S]*⋯ )/);

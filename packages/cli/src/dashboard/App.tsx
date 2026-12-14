@@ -825,7 +825,7 @@ export function Dashboard(props: DashboardProps) {
   );
   /** The repo (`owner/name`) or an item of it with an action running, if any. */
   const busyIn = (repoRef: string) =>
-    Object.keys(ui.busy).find((slot) => slot === repoRef || slot.startsWith(`${repoRef}#`));
+    [...busy.current].find((slot) => slot === repoRef || slot.startsWith(`${repoRef}#`));
   const modeNow = useRef(ui.mode);
   modeNow.current = ui.mode;
   /**
@@ -1065,16 +1065,21 @@ export function Dashboard(props: DashboardProps) {
         if (busyHere)
           return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
         // Its own slot waits for the repo's actions (poll, notes, profile); `removing` refuses
-        // new actions on its items meanwhile.
-        removing.current.add(c.ref);
+        // new actions on its items meanwhile. Marked only once act() runs it: a refused second
+        // removal must not clear the mark of the one in progress.
         return act(
           `Removing ${c.ref}`,
           async (conn) => {
-            await conn.call('repos.remove', { id: c.repoId, purge: false });
+            removing.current.add(c.ref);
+            try {
+              await conn.call('repos.remove', { id: c.repoId, purge: false });
+            } finally {
+              removing.current.delete(c.ref);
+            }
             return `Stopped watching ${c.ref}.`;
           },
           { ref: c.ref },
-        ).finally(() => removing.current.delete(c.ref));
+        );
       }
       case 'undoRefine':
         return act(
@@ -1626,7 +1631,8 @@ export function Dashboard(props: DashboardProps) {
       );
     }
     if (input === 'r') {
-      if (!needItem()) return;
+      const i = needItem();
+      if (!i || refuseBusy(itemRef(i))) return; // before the prompt, so no typed text is lost
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'refine', value: '' } });
     }
     if (input === 'e') return void editDraft();
