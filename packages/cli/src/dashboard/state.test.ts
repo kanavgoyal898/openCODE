@@ -105,10 +105,13 @@ describe('dashboard state', () => {
 });
 
 describe('toasts', () => {
-  it('a later result never wipes an error that still shows: it keeps it beside', () => {
+  it('a later result never wipes an error that still shows: it keeps it beside, once', () => {
     let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error' });
     s = reducer(s, { type: 'toast', text: 'octo/repo#2: bug', tone: 'success' });
-    expect(s.toast).toEqual({ text: 'octo/repo#2: bug   (also: Posting failed)', tone: 'error' });
+    expect(s.toast).toEqual({ text: 'octo/repo#2: bug', tone: 'success', also: 'Posting failed' });
+    // One toast later it goes: no nesting, no growing.
+    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success' });
+    expect(s.toast).toEqual({ text: 'octo/repo#3: docs', tone: 'success' });
     s = reducer(s, { type: 'clearToast' });
     s = reducer(s, { type: 'toast', text: 'Saved', tone: 'success' });
     expect(s.toast).toEqual({ text: 'Saved', tone: 'success' });

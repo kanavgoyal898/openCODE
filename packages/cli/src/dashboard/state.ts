@@ -143,7 +143,8 @@ export interface UiState {
   /** The applied filter ('' = none). */
   filter: string;
   mode: Mode;
-  toast: { text: string; tone: Tone } | null;
+  /** `also`: an error it replaced while still on screen, shown beside it (for one toast). */
+  toast: { text: string; tone: Tone; also?: string } | null;
   /**
    * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
    * other action (one at a time). `since` (ms) is for the elapsed time beside it.
@@ -283,7 +284,7 @@ export function reducer(s: UiState, a: Action): UiState {
       const tone = a.tone ?? 'info';
       // Actions on several items finish in any order: an error still on screen stays beside.
       if (s.toast?.tone === 'error' && tone !== 'error')
-        return { ...s, toast: { text: `${a.text}   (also: ${s.toast.text})`, tone: 'error' } };
+        return { ...s, toast: { text: a.text, tone, also: s.toast.text } };
       return { ...s, toast: { text: a.text, tone } };
     }
     case 'clearToast':

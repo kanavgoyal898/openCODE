@@ -89,6 +89,7 @@ import {
   type Action,
   type Confirm,
   type MemoryMode,
+  type Mode,
   type Pane,
   type PromptKind,
 } from './state.js';
@@ -827,10 +828,18 @@ export function Dashboard(props: DashboardProps) {
    * Open the dialog an action prepared, unless another dialog or prompt is open now (actions on
    * other items run meanwhile): never swap one under the user's y. Otherwise say how to see it.
    */
-  const openPrepared = (confirm: Confirm & { ref: string }, key: string): string | void => {
-    if (modeNow.current.type !== 'normal')
-      return `Not opened while another dialog is open: select ${confirm.ref} and press ${key} again.`;
-    dispatch({ type: 'mode', mode: { type: 'confirm', confirm } });
+  const openPrepared = (confirm: Confirm & { ref: string }, key: string): string | void =>
+    openWhenFree(
+      { type: 'confirm', confirm },
+      `Not opened while another dialog is open: select ${confirm.ref} and press ${key} again.`,
+    );
+  /**
+   * Open a dialog or view once an action finishes, only when nothing is open now; otherwise
+   * return `notOpened` for the toast.
+   */
+  const openWhenFree = (mode: Mode, notOpened: string): string | void => {
+    if (modeNow.current.type !== 'normal') return notOpened;
+    dispatch({ type: 'mode', mode });
   };
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
   /** After a run: Claude's new suggested notes wait in the Memory view. */
@@ -884,9 +893,9 @@ export function Dashboard(props: DashboardProps) {
               return `Posted to ${c.ref}: ${r.url}`;
             } catch (err) {
               if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
-                dispatch({
-                  type: 'mode',
-                  mode: {
+                const hint = `Check the item on GitHub (g). If the comment is not there, run  opencode draft post ${c.draftId} --force`;
+                const notOpened = openWhenFree(
+                  {
                     type: 'view',
                     title: 'An earlier attempt to post may already be on GitHub',
                     lines: [
@@ -896,7 +905,9 @@ export function Dashboard(props: DashboardProps) {
                       `  opencode draft post ${c.draftId} --force`,
                     ],
                   },
-                });
+                  `${err.message} ${hint}`,
+                );
+                if (notOpened) throw new Error(notOpened, { cause: err });
                 return;
               }
               throw err;
@@ -916,9 +927,8 @@ export function Dashboard(props: DashboardProps) {
             return `Filed in ${c.repo}: ${r.url}`;
           } catch (err) {
             if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
-              dispatch({
-                type: 'mode',
-                mode: {
+              const notOpened = openWhenFree(
+                {
                   type: 'view',
                   title: 'An earlier attempt to file this issue may have worked',
                   lines: [
@@ -928,7 +938,9 @@ export function Dashboard(props: DashboardProps) {
                     `  opencode draft post ${c.draftId} --force`,
                   ],
                 },
-              });
+                `${err.message} Check the issues of ${c.repo} on GitHub. If it is not there, run  opencode draft post ${c.draftId} --force`,
+              );
+              if (notOpened) throw new Error(notOpened, { cause: err });
               return;
             }
             throw err;
@@ -1309,9 +1321,13 @@ export function Dashboard(props: DashboardProps) {
           id: c.draftId,
         });
         const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
-        // Back to the dialog with the saved text: that is what y files.
-        dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
-        return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
+        // Back to the dialog with the saved text: that is what y files. It closed for the editor,
+        // so it never covers a dialog opened meanwhile.
+        const notOpened = openWhenFree(
+          { type: 'confirm', confirm: { ...c, ...next, duplicates } },
+          `Saved proposed issue #${c.draftId}. Press I on ${c.ref} to see it again: nothing is filed until you press y.`,
+        );
+        return notOpened ?? `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
       },
       { ref: c.ref },
     );
@@ -1608,7 +1624,7 @@ export function Dashboard(props: DashboardProps) {
               index: 1,
               count: open.length,
             },
-            'f',
+            'I',
           );
         },
         { ref: itemRef(d.item) },
@@ -1991,6 +2007,7 @@ export function Dashboard(props: DashboardProps) {
         ) : null}
         {ui.toast && running ? '   ' : null}
         {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
+        {ui.toast?.also ? <Text color="red">{`   (also: ${ui.toast.also})`}</Text> : null}
         {!ui.toast && !running ? ' ' : null}
       </Text>
       <Text dimColor wrap="truncate-end">

@@ -829,6 +829,37 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a proposed issue saved after its dialog was closed never covers a dialog opened meanwhile', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+    ];
+    await addRepo();
+    const ui = mount({ edit: async () => 'Broken link in the README\n\nIt 404s on the home page.\n' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    await ui.press('p');
+    await ui.waitFor('Proposed issue #');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'drafts.update') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('I');
+    await ui.waitFor('File this as a new issue in octo/repo on GitHub?');
+    await ui.press('e'); // the dialog closes for the editor; saving takes a moment
+    await new Promise((r) => setTimeout(r, 100)); // the editor has given the terminal back
+    await ui.press('X'); // meanwhile the user opens another dialog
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await new Promise((r) => setTimeout(r, 700)); // saved now
+    expect(ui.screen()).toContain('Stop the Claude work on octo/repo#1?');
+    expect(ui.screen()).not.toContain('File this as a new issue');
+    await ui.press('n');
+    await ui.waitFor(/Press I on octo\/repo#1 to see it again/);
+    ui.app.unmount();
+  });
+
   it('files a proposed issue with I only after showing it and getting y; e edits it, x discards it', async () => {
     outputs.plan.proposedIssues = [
       { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
