@@ -781,8 +781,10 @@ export function Dashboard(props: DashboardProps) {
       } catch (err) {
         const message = describeError(err);
         toast(message, 'error');
-        if (run) {
-          const stopped = err instanceof RpcError && /^Stopped by you/.test(err.message);
+        // Only a Claude run that started and failed or was stopped: a refusal before any run
+        // (budget, a missing plan, an old daemon) is not helped by trying again.
+        if (run && err instanceof RpcError && err.data?.type === 'ClaudeRunError') {
+          const stopped = /^Stopped by you/.test(err.message);
           dispatch({ type: 'lastRun', itemId: run.itemId, failed: { stopped, message, key: run.key } });
         }
       } finally {

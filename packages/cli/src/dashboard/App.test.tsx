@@ -17,6 +17,7 @@ import {
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
 import {
+  BudgetExceededError,
   ClaudeRunError,
   PlanOutputSchema,
   ProfileOutputSchema,
@@ -527,7 +528,15 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
-    daemon.runner.mockRejectedValueOnce(new Error('claude is down'));
+    // Refused before any run (the budget guard): retrying can't help, so no hint.
+    daemon.runner.mockRejectedValueOnce(new BudgetExceededError(5, 5));
+    await ui.press('t');
+    await ui.waitFor('Daily Claude budget reached');
+    expect(ui.screen()).not.toContain('Last run failed');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(ui.screen()).not.toContain('Last run failed');
+    // A run that started and failed: the hint names the key that tries again.
+    daemon.runner.mockRejectedValueOnce(new ClaudeRunError('Claude timed out', 'timeout', 0.01, 'sess-1'));
     await ui.press('t');
     const s = await ui.waitFor('Last run failed');
     expect(s).toContain('t  try again (+ to add instructions first)');
