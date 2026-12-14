@@ -897,6 +897,19 @@ describe('handlers', () => {
     ]);
   });
 
+  it('a progress notification that fails never fails the job', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    svc.setEmitter({
+      notify: (m) => {
+        if (m === 'job.progress') throw new Error('the socket closed');
+      },
+      subscriberCount: () => 1,
+    });
+    await expect(call('analyze.plan', { itemId: item!.id })).resolves.toMatchObject({ cached: false });
+  });
+
   it('jobs.cancel drops a queued plan with the same stop a running one ends with', async () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();

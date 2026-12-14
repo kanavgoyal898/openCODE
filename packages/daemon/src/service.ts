@@ -87,6 +87,7 @@ import {
   updateDraftBody,
   postDraft,
   implementItem,
+  reportProgress,
   reproduceItem,
   currentImplementation,
   implementationChecks,
@@ -524,7 +525,7 @@ export class DaemonService {
       run: (signal) => {
         // Each phase as it starts (`job.progress`), for the dashboard's status of the item.
         const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
-        onProgress('starting');
+        reportProgress({ onProgress }, 'starting'); // like every phase: a failed notify is ignored
         return run({ ...this.stoppableDeps(signal), onProgress });
       },
     });
