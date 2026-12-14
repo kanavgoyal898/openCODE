@@ -671,6 +671,9 @@ describe('implementStopped', () => {
     expect(implementStopped({ fixStopped: 'Checks still fail after 2 fix rounds.' })).toBe(false);
     expect(implementStopped({ checks: [check('Could not run the check: timed out')] })).toBe(false);
     expect(implementStopped({ checks: [check('Stopped by you', 1)] })).toBe(false);
+    // A check that timed out after printing the words is no stop.
+    expect(implementStopped({ checks: [{ ...check(`tests: ${stop}`), timedOut: true }] })).toBe(false);
+    expect(implementStopped({ checks: [check(`tests: ${stop}`)] })).toBe(false);
     expect(implementStopped({})).toBe(false);
   });
 });

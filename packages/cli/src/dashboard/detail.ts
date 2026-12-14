@@ -734,6 +734,9 @@ export function nextSteps(d: Detail): string[] {
   return next;
 }
 
+/** Core's STOPPED_MESSAGE (the dashboard loads only `@opencode/core/rpc`); App.test pins it end to end. */
+const STOPPED = 'Stopped by you before Claude finished';
+
 /**
  * Whether the user's stop (X) cut an implement run short after Claude committed: the run then
  * succeeds, and its record says what the stop skipped (a check, a fix round, the self-review).
@@ -741,9 +744,12 @@ export function nextSteps(d: Detail): string[] {
 export function implementStopped(
   o: Pick<Implementation, 'checks' | 'setup' | 'fixStopped' | 'reviewNote'>,
 ): boolean {
-  const byYou = (t?: string | null) => !!t?.includes('Stopped by you');
+  // fixStopped and reviewNote are core's own text, never a repo's output.
+  const byYou = (t?: string | null) =>
+    !!t && (t.includes(STOPPED) || /^Stopped by you before fix round \d+\.$/.test(t));
+  // Exactly the refusal core records (`stoppedCheck`), never a check's own output.
   const refused = (c: { exitCode: number | null; outputTail: string }) =>
-    c.exitCode === null && byYou(c.outputTail);
+    c.exitCode === null && c.outputTail === `Could not run the check: ${STOPPED}`;
   return (
     byYou(o.fixStopped) ||
     byYou(o.reviewNote) ||
