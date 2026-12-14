@@ -60,6 +60,19 @@ process.stdin.on('data', (d) => (input += d)).on('end', () => {
   if (mode === 'bad-then-good') env.structured_output = resumed ? { ok: true, n: 1 } : { ok: 'nope' };
   if (mode === 'always-bad') env.structured_output = { ok: 'nope' };
   if (mode === 'error') { env.is_error = true; env.subtype = 'error_max_budget_usd'; }
+  // Done (its result written), still exiting when stopped.
+  if (mode === 'result-then-linger') {
+    console.log(JSON.stringify(env)); setTimeout(() => process.exit(0), 4000); return;
+  }
+  // Writes an error result when SIGTERM ends it (a stop), as the real CLI may.
+  if (mode === 'result-on-term') {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+    process.on('SIGTERM', () => {
+      env.is_error = true; env.subtype = 'error_during_execution'; env.total_cost_usd = 0.02;
+      console.log(JSON.stringify(env)); process.exit(1);
+    });
+    setTimeout(() => {}, 60000); return;
+  }
   console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
   if (process.env.FAKE_LIMITS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_LIMITS) }));
   console.log(JSON.stringify({ type: 'assistant', message: { content: [] } }));
@@ -240,6 +253,43 @@ describe('runClaude', () => {
       expect(err).toMatchObject({ name: 'ClaudeRunError', costUsd: 0 });
     }
   });
+
+  it('stops when the signal aborts: killed mid-reply counts at its cap, never started counts 0', async () => {
+    // Stopped by the user while Claude was answering: may have spent, so it counts at the cap.
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(), 1000); // after the fake CLI started, even on a slow machine
+    const t0 = Date.now();
+    const err = await runClaude({
+      ...base,
+      env: withMode('stream-then-hang'),
+      maxBudgetUsd: 0.3,
+      signal: ctl.signal,
+    }).catch((e) => e);
+    expect(err).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0.3 });
+    expect(err.message).toMatch(/stopped/i);
+    expect(Date.now() - t0).toBeLessThan(6000); // killed, not left to the 15-minute timeout
+    // The CLI wrote an error result as it was stopped: still reported as a stop, at its real cost.
+    const ctl2 = new AbortController();
+    setTimeout(() => ctl2.abort(), 1000);
+    const withResult = await runClaude({
+      ...base,
+      env: withMode('result-on-term'),
+      signal: ctl2.signal,
+    }).catch((e) => e);
+    expect(withResult).toMatchObject({
+      subtype: 'cancelled',
+      costUsd: 0.02,
+      message: expect.stringMatching(/Stopped by you/),
+    });
+    // Its successful result was already in when the stop came: kept, at its real cost.
+    const ctl3 = new AbortController();
+    setTimeout(() => ctl3.abort(), 1000);
+    const done = await runClaude({ ...base, env: withMode('result-then-linger'), signal: ctl3.signal });
+    expect(done).toMatchObject({ costUsd: 0.01 });
+    // Already stopped: no process is started, nothing is spent.
+    const before = await runClaude({ ...base, signal: AbortSignal.abort() }).catch((e) => e);
+    expect(before).toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled', costUsd: 0 });
+  }, 15_000);
 
   it('fails clearly on non-JSON output, timeouts and a missing binary', async () => {
     await expect(runClaude({ ...base, env: withMode('garbage') })).rejects.toMatchObject({

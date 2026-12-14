@@ -2,6 +2,10 @@ import { existsSync } from 'node:fs';
 import {
   addNote,
   ClaudeRunError,
+  hostExecutor,
+  sandboxExecutor,
+  STOPPED_MESSAGE,
+  type CommandExecutor,
   loadClaudeLimits,
   saveClaudeLimits,
   type ClaudeLimits,
@@ -116,6 +120,7 @@ import {
 } from '@opencode/core';
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
+import { stopGuard } from './stop.js';
 import { JobQueue, type Priority } from './queue.js';
 import type { Handler } from './rpc/server.js';
 
@@ -158,6 +163,8 @@ export interface Emitter {
   subscriberCount(): number;
 }
 
+/** Job kinds `jobs.cancel` leaves alone: stopped halfway, they could leave GitHub or git half done. */
+const UNSTOPPABLE = ['open-pr', 'implement-discard'];
 const Id = z.number().int().positive();
 const RepoRef = z.object({ id: Id }).strict();
 const ItemRef = z.object({ itemId: Id }).strict();
@@ -495,10 +502,39 @@ export class DaemonService {
     });
   }
 
-  private analysisJob<T>(kind: string, itemId: number, priority: Priority, run: () => Promise<T>) {
+  /**
+   * A job on one item. `run` gets the analysis deps bound to the job's stop signal (`jobs.cancel`):
+   * stopping kills the Claude run in progress, and no later Claude call or command starts.
+   */
+  private analysisJob<T>(
+    kind: string,
+    itemId: number,
+    priority: Priority,
+    run: (deps: AnalysisDeps) => Promise<T>,
+  ) {
     const item = getItem(this.o.db, itemId);
     this.assertNotRemoving(item.repoId);
-    return this.queue.enqueue({ key: `${kind}:${itemId}`, group: `repo:${item.repoId}`, priority, run });
+    return this.queue.enqueue({
+      key: `${kind}:${itemId}`,
+      group: `repo:${item.repoId}`,
+      priority,
+      itemId,
+      run: (signal) => run(this.stoppableDeps(signal)),
+    });
+  }
+
+  private stoppableDeps(signal: AbortSignal): AnalysisDeps {
+    const stopped = () => new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+    const guard = (exec: CommandExecutor) => stopGuard(exec, signal);
+    const base = this.analysisDeps;
+    return {
+      ...base,
+      // Refused here once stopped, whatever runner is in use; the runner kills a run in progress.
+      runner: (opts) => (signal.aborted ? Promise.reject(stopped()) : this.runner({ ...opts, signal })),
+      // The same executors as without a stop signal; they only refuse to start once stopped.
+      exec: guard(base.exec ?? hostExecutor),
+      sandboxExec: (policy) => guard((base.sandboxExec ?? sandboxExecutor)(policy)),
+    };
   }
 
   /** The repo's `auto` mode for an item's background processing (ADR 0008). */
@@ -522,24 +558,34 @@ export class DaemonService {
       return Promise.resolve({ action: 'filtered', reason: 'the repo is paused' });
     }
     // `through` is part of the key: a user's request never gets a background triage-only result.
-    return this.analysisJob(`process-${auto}`, itemId, priority, async () => {
+    return this.analysisJob(`process-${auto}`, itemId, priority, async (deps) => {
       // Read again when the job starts: turning auto off stops work still waiting in the queue.
       const through = priority === 'background' ? this.autoFor(itemId) : auto;
       if (through === 'off') return off();
       let outcome: ProcessOutcome;
       try {
-        outcome = await processItem(this.analysisDeps, itemId, { through });
+        outcome = await processItem(deps, itemId, { through });
       } catch (err) {
         // Out of budget: keep the marker so the work resumes later. Any other failure (e.g. a
         // Claude error, whose cost is already recorded) is not retried automatically.
         if (err instanceof BudgetExceededError) this.budgetHeld = true;
-        else clearItemQueued(this.o.db, itemId);
+        else this.doneProcessing(itemId);
         throw err;
       }
-      clearItemQueued(this.o.db, itemId);
+      this.doneProcessing(itemId);
       this.afterProcess(itemId, outcome);
       return outcome;
     });
+  }
+
+  /**
+   * Processing of the item ended: clear its marker, unless newer activity queued another job for
+   * it (after a stop: a stopped job still exiting isn't joined), whose marker it is. That job waits
+   * behind this one (same repo group), so it is pending.
+   */
+  private doneProcessing(itemId: number): void {
+    if (this.queue.hasPending(itemId, 'process-')) return;
+    clearItemQueued(this.o.db, itemId);
   }
 
   /**
@@ -892,8 +938,8 @@ export class DaemonService {
       'analyze.triage': h(
         z.object({ itemId: Id, instructions: Instructions }).strict(),
         ({ itemId, instructions }) =>
-          this.analysisJob(`triage${asked(instructions)}`, itemId, 'user', async () => {
-            const r = await triageItem(this.analysisDeps, itemId, { instructions });
+          this.analysisJob(`triage${asked(instructions)}`, itemId, 'user', async (deps) => {
+            const r = await triageItem(deps, itemId, { instructions });
             this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             return r;
           }),
@@ -903,8 +949,8 @@ export class DaemonService {
           .object({ itemId: Id, tier: z.enum(['plan', 'deep']).default('plan'), instructions: Instructions })
           .strict(),
         ({ itemId, tier, instructions }) =>
-          this.analysisJob(`plan-${tier}${asked(instructions)}`, itemId, 'user', async () => {
-            const r = await planItem(this.analysisDeps, itemId, { tier, instructions });
+          this.analysisJob(`plan-${tier}${asked(instructions)}`, itemId, 'user', async (deps) => {
+            const r = await planItem(deps, itemId, { tier, instructions });
             this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             return r;
           }),
@@ -912,8 +958,8 @@ export class DaemonService {
       'analyze.refine': h(
         z.object({ itemId: Id, message: z.string().min(1) }).strict(),
         ({ itemId, message }) =>
-          this.analysisJob(`refine:${message}`, itemId, 'user', async () => {
-            const r = await refineItem(this.analysisDeps, itemId, message);
+          this.analysisJob(`refine:${message}`, itemId, 'user', async (deps) => {
+            const r = await refineItem(deps, itemId, message);
             this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             return r;
           }),
@@ -932,10 +978,10 @@ export class DaemonService {
           })
           .strict(),
         ({ itemId, tier, restart, checksHash, instructions }) =>
-          this.analysisJob(`implement${asked(instructions)}`, itemId, 'user', async () => {
+          this.analysisJob(`implement${asked(instructions)}`, itemId, 'user', async (deps) => {
             const { repoId } = getItem(db, itemId);
             try {
-              return await implementItem(this.analysisDeps, itemId, {
+              return await implementItem(deps, itemId, {
                 tier,
                 restart,
                 checksHash,
@@ -963,10 +1009,10 @@ export class DaemonService {
             `reproduce-${tier}${force ? '-force' : ''}${asked(instructions)}`,
             itemId,
             'user',
-            async () => {
+            async (deps) => {
               const { repoId } = getItem(db, itemId);
               try {
-                return await reproduceItem(this.analysisDeps, itemId, {
+                return await reproduceItem(deps, itemId, {
                   tier,
                   force,
                   checksHash,
@@ -993,9 +1039,9 @@ export class DaemonService {
             `implement-review${force ? '-force' : ''}${asked(instructions)}`,
             itemId,
             'user',
-            async () => {
+            async (deps) => {
               try {
-                return await reviewImplementation(this.analysisDeps, itemId, { force, instructions });
+                return await reviewImplementation(deps, itemId, { force, instructions });
               } finally {
                 this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
               }
@@ -1016,17 +1062,17 @@ export class DaemonService {
       'implement.check': h(
         z.object({ itemId: Id, checksHash: ChecksHash }).strict(),
         ({ itemId, checksHash }) =>
-          this.analysisJob('implement-check', itemId, 'user', async () => {
+          this.analysisJob('implement-check', itemId, 'user', async (deps) => {
             try {
-              return await recheckImplementation(this.analysisDeps, itemId, { checksHash });
+              return await recheckImplementation(deps, itemId, { checksHash });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
             }
           }),
       ),
       'implement.discard': h(ItemRef, ({ itemId }) =>
-        this.analysisJob('implement-discard', itemId, 'user', async () => {
-          await discardImplementation(this.analysisDeps, itemId);
+        this.analysisJob('implement-discard', itemId, 'user', async (deps) => {
+          await discardImplementation(deps, itemId);
           this.emitter.notify('item.changed', { itemId, repoId: getItem(db, itemId).repoId });
           return { discarded: true };
         }),
@@ -1043,9 +1089,9 @@ export class DaemonService {
           .strict(),
         ({ itemId, bodyHash, draft }) => {
           const { repoId } = getItem(db, itemId);
-          return this.analysisJob('open-pr', itemId, 'user', async () => {
+          return this.analysisJob('open-pr', itemId, 'user', async (deps) => {
             try {
-              return await openPullRequest(this.analysisDeps, { itemId, bodyHash, draftPr: draft });
+              return await openPullRequest(deps, { itemId, bodyHash, draftPr: draft });
             } finally {
               this.emitter.notify('item.changed', { itemId, repoId });
             }
@@ -1070,6 +1116,20 @@ export class DaemonService {
         const r = undoRefinement(db, id);
         touched(r.current);
         return r;
+      }),
+      // Stop the item's Claude work: a running run is killed, queued work dropped. Opening a PR and
+      // discarding an implementation can't be stopped halfway.
+      'jobs.cancel': h(ItemRef, ({ itemId }) => {
+        const item = getItem(db, itemId);
+        const keys = this.queue
+          .keysFor(itemId)
+          .filter((k) => !UNSTOPPABLE.some((kind) => k.startsWith(`${kind}:`)));
+        const stopped = this.queue.cancel(keys, STOPPED_MESSAGE);
+        if (!stopped) return { stopped };
+        // Stopped background processing stays stopped: without its marker, no restart resumes it.
+        if (keys.some((k) => k.startsWith('process-'))) clearItemQueued(db, itemId);
+        recordEvent(db, { type: 'job.cancelled', repoId: item.repoId, itemId, detail: { jobs: keys } });
+        return { stopped };
       }),
       'cache.clear': h(
         z.union([

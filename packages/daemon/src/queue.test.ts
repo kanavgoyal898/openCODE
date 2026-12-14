@@ -116,6 +116,72 @@ describe('JobQueue', () => {
     expect(order).toEqual(['bg2', 'user', 'bg1']);
   });
 
+  it('cancel() aborts the signal of a running job and drops a pending one', async () => {
+    const q = new JobQueue(1);
+    let seen: AbortSignal | undefined;
+    const running = q.enqueue({
+      key: 'run:1',
+      group: '1',
+      priority: 'user',
+      run: (signal) => {
+        seen = signal;
+        // A job that only ends when stopped, as a Claude run does.
+        return new Promise((_, rej) => signal.addEventListener('abort', () => rej(new Error('stopped'))));
+      },
+    });
+    const pending = q.enqueue({ key: 'wait:1', group: '1', priority: 'user', run: async () => 'never' });
+    await tick();
+    expect(seen?.aborted).toBe(false);
+    expect(q.cancel(['wait:1'], 'Stopped by you')).toBe(1);
+    await expect(pending).rejects.toThrow('Stopped by you');
+    expect(q.cancel(['run:1', 'nope'], 'Stopped by you')).toBe(1);
+    expect(seen?.aborted).toBe(true);
+    await expect(running).rejects.toThrow('stopped');
+    expect(q.stats).toMatchObject({ running: 0, pending: 0 });
+    expect(q.cancel(['run:1'], 'again')).toBe(0); // nothing left to stop
+  });
+
+  it('a job asked for again after it was stopped runs anew, not as the stopped one', async () => {
+    const q = new JobQueue(1);
+    let finish!: () => void;
+    const stopped = q.enqueue({
+      key: 'plan:7',
+      group: '1',
+      priority: 'user',
+      // Still exiting after the stop (the CLI takes a moment to die).
+      run: (signal) =>
+        new Promise((_, rej) =>
+          signal.addEventListener('abort', () => (finish = () => rej(new Error('stopped')))),
+        ),
+    });
+    await tick();
+    q.cancel(['plan:7'], 'Stopped by you');
+    const again = q.enqueue({ key: 'plan:7', group: '1', priority: 'user', run: async () => 'fresh' });
+    finish();
+    await expect(stopped).rejects.toThrow('stopped');
+    await expect(again).resolves.toBe('fresh');
+    expect(q.stats).toMatchObject({ running: 0, pending: 0 });
+  });
+
+  it('keysFor lists only the jobs tagged with that item', async () => {
+    const q = new JobQueue(1);
+    const g = gate('x');
+    void q.enqueue({ key: 'plan:3', group: 'repo:1', priority: 'user', itemId: 3, run: g.run });
+    void q.enqueue({ key: 'poll:3', group: 'poll:3', lane: 'io', priority: 'user', run: async () => 1 });
+    void q.enqueue({ key: 'profile:3', group: 'repo:3', priority: 'user', run: async () => 1 });
+    expect(q.keysFor(3)).toEqual(['plan:3']);
+    expect(q.hasPending(3, 'plan')).toBe(false); // running, not pending
+    void q.enqueue({
+      key: 'process-plan:3',
+      group: 'repo:1',
+      priority: 'user',
+      itemId: 3,
+      run: async () => 1,
+    });
+    expect(q.hasPending(3, 'process-')).toBe(true);
+    g.release();
+  });
+
   it('propagates failures and keeps going', async () => {
     const q = new JobQueue(1);
     await expect(

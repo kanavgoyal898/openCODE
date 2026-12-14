@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ClaudeRunError,
+  itemEvents,
+  STOPPED_MESSAGE,
   addSuggestedNotes,
   createDraft,
   getDraft,
@@ -405,6 +407,74 @@ describe('repos.add + polling', () => {
     expect(byNumber(5).queuedAt).toBeNull();
   });
 
+  it('stopping background processing clears its marker, so a restart never resumes it', async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    // Activity on both items: one job runs (it waits on Claude), the other waits behind it.
+    etag++;
+    const now = new Date().toISOString();
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: now, title: 'Edited' };
+    ghIssues[1] = { ...ghIssues[1]!, updated_at: now, title: 'Edited too' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 2 });
+    const queued = listItems(h.db).filter((i) => i.queuedAt);
+    expect(queued).toHaveLength(2);
+    for (const i of queued) expect(await call('jobs.cancel', { itemId: i.id })).toEqual({ stopped: 1 });
+    for (const i of queued) expect(getItem(h.db, i.id).queuedAt).toBeNull();
+    release();
+    runner.mockImplementation(inner);
+    await settle();
+  });
+
+  it("a stopped job still exiting never clears the marker of newer activity's job", async () => {
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const inner = runner.getMockImplementation()!;
+    let reached!: () => void;
+    const inClaude = new Promise<void>((r) => (reached = r));
+    let exit!: () => void;
+    const exiting = new Promise<void>((r) => (exit = r));
+    let unblock!: () => void;
+    const newer = new Promise<void>((r) => (unblock = r));
+    let first = true;
+    runner.mockImplementation(async (o) => {
+      if (first) {
+        // The old job: in Claude when stopped, and the CLI takes a while to die.
+        first = false;
+        reached();
+        await exiting;
+        throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
+      }
+      await newer; // the newer job waits until the test is done looking
+      return inner(o);
+    });
+    etag++;
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: new Date().toISOString(), title: 'Edited' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 1 });
+    const item = listItems(h.db).find((i) => i.queuedAt)!;
+    await inClaude;
+    expect(await call('jobs.cancel', { itemId: item.id })).toEqual({ stopped: 1 });
+    // New activity while the stopped job is still exiting: queued again, behind it.
+    etag++;
+    ghIssues[0] = { ...ghIssues[0]!, updated_at: new Date(Date.now() + 1000).toISOString(), title: 'Again' };
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ queued: 1 });
+    exit();
+    try {
+      // The old job has ended once the newer one reaches Claude.
+      await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
+      expect(getItem(h.db, item.id).queuedAt).not.toBeNull(); // still marked for the newer job
+    } finally {
+      unblock();
+      runner.mockImplementation(inner);
+      await settle();
+    }
+  });
+
   it('queued work survives a shutdown before it runs, and only that work is resumed', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
@@ -780,6 +850,37 @@ describe('handlers', () => {
       repos: 1,
       queue: { running: 0, pending: 0 },
     });
+  });
+
+  it('jobs.cancel stops a running plan: the run is killed, its cost counted, and the stop recorded', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    runner.mockClear();
+    runner.mockImplementationOnce(
+      (o) =>
+        new Promise((_, rej) => {
+          started();
+          // As the real runner does once stopped mid-reply: counted at its cap.
+          o.signal?.addEventListener('abort', () =>
+            rej(new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0.3, null)),
+          );
+        }),
+    );
+    const plan = call('analyze.plan', { itemId: item!.id });
+    await running;
+    expect(await call('jobs.cancel', { itemId: item!.id })).toEqual({ stopped: 1 });
+    await expect(plan).rejects.toThrow(/Stopped by you/);
+    expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
+    // The job's first run (its profile build) was stopped: counted at its cap, and nothing after it started.
+    expect(((await call('cost.summary')) as { today: number }).today).toBeCloseTo(0.3);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(getItem(h.db, item!.id).status).not.toBe('analyzed');
+    // Nothing left to stop: says so, and records nothing.
+    expect(await call('jobs.cancel', { itemId: item!.id })).toEqual({ stopped: 0 });
+    expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
   });
 
   it("passes the user's one-off instructions to triage and plan, and never merges two different requests", async () => {

@@ -1,3 +1,4 @@
+import { ClaudeRunError, STOPPED_MESSAGE } from '../claude/runner.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -688,6 +689,9 @@ export async function runSetup(
       (await untracked()).filter((p) => !untrackedBefore.has(p) && !keep(p)),
     );
     if (fail && problems.length) throw fail(problems.join(' '), true);
+    // Refused by the user's stop before Claude (`fail` given): a stop, not a setup that failed. A
+    // later install never throws (that would drop a run that has spent): its result says stopped.
+    if (fail && stoppedCheck(r)) throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
     if (fail && !checkPassed(r!) && setup.source === 'repo setting') throw fail(setupFailure(r!));
     if (problems.length) {
       return {
@@ -816,6 +820,10 @@ export const spawnCommand = (
   });
 
 /** Run the checks one after another (they may share build output) and report each one. */
+/** A check the user's stop refused (`jobs.cancel`): no result, and not a failure of the change. */
+export const stoppedCheck = (c: CheckResult | null | undefined) =>
+  !!c && c.exitCode === null && c.outputTail === `Could not run the check: ${STOPPED_MESSAGE}`;
+
 export async function runChecks(
   cwd: string,
   commands: readonly CheckCommand[],

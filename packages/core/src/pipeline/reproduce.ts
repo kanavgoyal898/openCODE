@@ -245,11 +245,15 @@ export async function reproduceItem(
       const started = Date.now();
       const r = await Promise.resolve()
         .then(() => exec(output.command!, { cwd: worktree, env, timeoutMs: CHECK_TIMEOUT_MS }))
-        .catch((err: unknown) => ({
-          exitCode: null,
-          timedOut: false,
-          output: `Could not run the command: ${err instanceof Error ? err.message : String(err)}`,
-        }));
+        .catch((err: unknown) => {
+          // Stopped by the user (its cost is recorded above): no verdict, and nothing to cache.
+          if (err instanceof ClaudeRunError && err.subtype === 'cancelled') throw err;
+          return {
+            exitCode: null,
+            timedOut: false,
+            output: `Could not run the command: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        });
       const signal = output.failureSignal?.trim();
       run = {
         exitCode: r.exitCode,

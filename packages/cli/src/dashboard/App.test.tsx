@@ -1,5 +1,7 @@
 import chalk from 'chalk';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { render } from 'ink';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -15,6 +17,7 @@ import {
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
 import { PlanOutputSchema, ProfileOutputSchema, schema } from '@opencode/core';
+import { checksHash } from '@opencode/core/rpc';
 
 const { items } = schema;
 import { confirmContent, Dashboard, window } from './App.js';
@@ -646,6 +649,56 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('I');
     await ui.waitFor(/No proposed issues (left )?for this item\./);
     ui.app.unmount();
+  });
+
+  it('jobs.cancel as implement finishes: the change is kept, nothing after the stop runs', async () => {
+    await addRepo();
+    const c = await daemon.control.connect();
+    conns.push(c);
+    const [repo] = await c.call<{ id: number }[]>('repos.list');
+    await c.call('repos.update', {
+      id: repo!.id,
+      patch: { settings: { checks: { test: 'echo ran > checks-ran.txt' } } },
+    });
+    const item = await c.call<{ id: number }>('items.find', { repoId: repo!.id, number: 1 });
+    await c.call('analyze.plan', { itemId: item.id });
+    const { commands } = await c.call<{ commands: { kind: string; command: string }[] }>('implement.checks', {
+      itemId: item.id,
+      purpose: 'implement',
+    });
+    // Claude finishes the change just as the user stops the job (the stop arrives mid-run).
+    const real = daemon.runner.getMockImplementation()!;
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      started();
+      await new Promise((r) => o.signal?.addEventListener('abort', r));
+      return real(o);
+    });
+    const calls = daemon.runner.mock.calls.length;
+    const run = c.call<{
+      output: {
+        commitSha: string | null;
+        checks: unknown[];
+        reviewNote: string | null;
+        worktree: string;
+        fixRounds?: unknown[];
+        fixStopped?: string | null;
+      };
+    }>('implement.run', { itemId: item.id, checksHash: checksHash(commands) });
+    await running;
+    expect(await c.call('jobs.cancel', { itemId: item.id })).toEqual({ stopped: 1 });
+    // Claude had finished: its commit is kept, but nothing after the stop ran, and the record says why.
+    const r = await run;
+    expect(r.output.commitSha).toBeTruthy();
+    expect(r.output.checks).toEqual([
+      expect.objectContaining({ exitCode: null, outputTail: expect.stringMatching(/Stopped by you/) }),
+    ]);
+    expect(r.output.reviewNote).toMatch(/Self-review skipped: Stopped by you/);
+    expect(r.output.fixRounds ?? []).toEqual([]); // no fix round was tried
+    expect(r.output.fixStopped ?? null).toBeNull();
+    expect(daemon.runner.mock.calls.length).toBe(calls + 1); // no fix round or self-review ran
+    expect(existsSync(join(r.output.worktree, 'checks-ran.txt'))).toBe(false);
   });
 
   it('names the checks before implementing, shows their real results, and reruns them with T', async () => {

@@ -14,7 +14,10 @@ export interface JobSpec<T> {
    * have their own small limit, so they never wait behind long Claude runs.
    */
   lane?: Lane;
-  run: () => Promise<T>;
+  /** The item the job works on, if any: `keysFor` finds an item's jobs by it, never by key text. */
+  itemId?: number;
+  /** `signal` aborts when the job is cancelled (`cancel`); the job should stop soon after. */
+  run: (signal: AbortSignal) => Promise<T>;
 }
 
 export type Lane = 'claude' | 'io';
@@ -27,6 +30,7 @@ interface Entry {
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   seq: number;
+  stop: AbortController;
 }
 
 export interface QueueStats {
@@ -55,7 +59,11 @@ export class JobQueue {
   ) {}
 
   enqueue<T>(spec: JobSpec<T>): Promise<T> {
-    const existing = this.running.get(spec.key) ?? this.pending.find((e) => e.spec.key === spec.key);
+    // A stopped job still exiting is not joined: asked for again, the job runs anew after it.
+    const running = this.running.get(spec.key);
+    const existing =
+      (running && !running.stop.signal.aborted ? running : undefined) ??
+      this.pending.find((e) => e.spec.key === spec.key);
     if (existing) {
       // A user asking for queued background work makes it urgent.
       if (spec.priority === 'user') existing.spec.priority = 'user';
@@ -68,7 +76,14 @@ export class JobQueue {
       resolve = res;
       reject = rej;
     });
-    this.pending.push({ spec: spec as JobSpec<unknown>, promise, resolve, reject, seq: this.seq++ });
+    this.pending.push({
+      spec: spec as JobSpec<unknown>,
+      promise,
+      resolve,
+      reject,
+      seq: this.seq++,
+      stop: new AbortController(),
+    });
     this.pump();
     return promise as Promise<T>;
   }
@@ -95,6 +110,41 @@ export class JobQueue {
     }
     if (n) this.onChange(this.stats);
     return n;
+  }
+
+  /**
+   * Stop the jobs with these keys: a pending one is dropped (rejected with `reason`), a running one
+   * has its signal aborted and settles when it stops. Returns how many were stopped.
+   */
+  cancel(keys: readonly string[], reason: string): number {
+    let n = 0;
+    for (const key of keys) {
+      const running = this.running.get(key);
+      if (running && !running.stop.signal.aborted) {
+        running.stop.abort(new Error(reason));
+        n++;
+        continue;
+      }
+      // Already stopped and still exiting: a newer request with the key may be waiting.
+      const i = this.pending.findIndex((e) => e.spec.key === key);
+      if (i < 0) continue;
+      this.pending.splice(i, 1)[0]!.reject(new Error(reason));
+      n++;
+    }
+    if (n) this.onChange(this.stats);
+    return n;
+  }
+
+  /** Keys of the item's running (not yet stopped) and pending jobs (`jobs.cancel`). */
+  keysFor(itemId: number): string[] {
+    return [...[...this.running.values()].filter((e) => !e.stop.signal.aborted), ...this.pending]
+      .filter((e) => e.spec.itemId === itemId)
+      .map((e) => e.spec.key);
+  }
+
+  /** Whether a job for the item whose key starts with `prefix` is waiting to run. */
+  hasPending(itemId: number, prefix: string): boolean {
+    return this.pending.some((e) => e.spec.itemId === itemId && e.spec.key.startsWith(prefix));
   }
 
   /** Resolves once no job of `group` is running. */
@@ -159,11 +209,12 @@ export class JobQueue {
     this.busyGroups.add(e.spec.group);
     void (async () => {
       try {
-        e.resolve(await e.spec.run());
+        e.resolve(await e.spec.run(e.stop.signal));
       } catch (err) {
         e.reject(err);
       } finally {
-        this.running.delete(e.spec.key);
+        // The key may already name a newer job (asked for again after a stop).
+        if (this.running.get(e.spec.key) === e) this.running.delete(e.spec.key);
         this.busyGroups.delete(e.spec.group);
         if (this.running.size === 0) for (const w of this.idleWaiters.splice(0)) w();
         this.pump();

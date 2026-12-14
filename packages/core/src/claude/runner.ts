@@ -102,6 +102,8 @@ export interface ClaudeRunOptions<T> {
   /** The OS sandbox for an approved run (`mode: 'implement'`); absent when the user turned it off. */
   sandbox?: SandboxPolicy;
   timeoutMs?: number;
+  /** Stops the run (the user's `jobs.cancel`): killed like a timeout, subtype `cancelled`. */
+  signal?: AbortSignal;
   claudeBin?: string;
   env?: NodeJS.ProcessEnv;
 }
@@ -136,6 +138,9 @@ export interface ClaudeRunResult<T> {
 export class ClaudeCliError extends Error {
   override name = 'ClaudeCliError';
 }
+
+/** Why a run the user stopped (`jobs.cancel`) failed. */
+export const STOPPED_MESSAGE = 'Stopped by you before Claude finished';
 
 /** A run that failed after starting. `costUsd` was still spent and must be recorded. */
 export class ClaudeRunError extends Error {
@@ -231,6 +236,8 @@ interface RawRun {
   filesWritten: string[];
   stderr: string;
   timedOut: boolean;
+  /** Stopped through the signal. */
+  cancelled: boolean;
   /** Claude called the model (an assistant or stream event line passed), so it may have spent. */
   calledModel: boolean;
   /** The session started (its `system` init line passed): a model call may be in flight. */
@@ -447,23 +454,39 @@ function spawnClaude(
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  signal: AbortSignal | undefined,
 ) {
   return new Promise<RawRun>((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     const reader = new ClaudeStreamReader();
     let stderr = '';
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    let cancelled = false;
+    const kill = () => {
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
     }, timeoutMs);
+    const onAbort = () => {
+      // Exited already (its result is in): too late to stop, and nothing to throw away.
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      cancelled = true;
+      kill();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
     child.stdout.setEncoding('utf8').on('data', (d: string) => reader.push(d));
     child.stderr.setEncoding('utf8').on('data', (d: string) => {
       if (stderr.length < MAX_STDERR) stderr += d;
     });
     child.on('error', (err) => {
-      clearTimeout(timer);
+      done();
       const e = err as NodeJS.ErrnoException;
       reject(
         e.code === 'ENOENT'
@@ -474,7 +497,7 @@ function spawnClaude(
       );
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      done();
       reader.end();
       const { resultLine, tooLarge, limits, calledModel, startedSession } = reader;
       resolve({
@@ -487,6 +510,7 @@ function spawnClaude(
         filesWritten: [...reader.filesWritten],
         stderr,
         timedOut,
+        cancelled,
       });
     });
     // A child that exits early (auth failure, crash) closes stdin: ignore EPIPE, the exit
@@ -498,6 +522,8 @@ function spawnClaude(
 
 function parseEnvelope(raw: RawRun): Envelope {
   const line = raw.resultLine;
+  // A run that finished as it was stopped keeps its result (and real cost); the next step won't start.
+  if (raw.cancelled && !line) throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null);
   if (!line) {
     throw new ClaudeRunError(
       raw.timedOut
@@ -551,6 +577,9 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
   const filesWritten = new Set<string>();
 
   for (;;) {
+    // Stopped before (another) attempt: nothing more starts, and what was spent is counted.
+    if (opts.signal?.aborted)
+      throw new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', costUsd, sessionId, limits, [...filesWritten]);
     attempts++;
     const args = buildClaudeArgs({
       model: opts.model,
@@ -561,7 +590,7 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
       mode: opts.mode,
       sandbox: opts.sandbox,
     });
-    const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs);
+    const raw = await spawnClaude(bin, args, prompt, opts.cwd, env, timeoutMs, opts.signal);
     limits = raw.limits ?? limits;
     for (const f of raw.filesWritten) filesWritten.add(f);
     let res: Envelope;
@@ -589,9 +618,11 @@ export async function runClaude<T = unknown>(opts: ClaudeRunOptions<T>): Promise
     sessionId = res.session_id;
 
     if (res.is_error || raw.timedOut) {
-      const why = raw.timedOut ? 'timeout' : res.subtype;
+      // Stopped by the user: whatever error the CLI reported on its way out, it was a stop. A
+      // successful result that came in as it was stopped is kept.
+      const why = raw.cancelled ? 'cancelled' : raw.timedOut ? 'timeout' : res.subtype;
       throw new ClaudeRunError(
-        `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),
+        raw.cancelled ? STOPPED_MESSAGE : `Claude run failed: ${why}. ${res.result ?? ''}`.trim(),
         why,
         costUsd,
         sessionId,

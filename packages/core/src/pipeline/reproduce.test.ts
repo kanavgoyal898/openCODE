@@ -112,6 +112,25 @@ afterEach(() => h.close());
 const plan = (md = '# Plan\n\n## Root cause\nrun() dereferences a null config') =>
   saveAnalysis(h.db, { itemId: item.id, stage: 'plan', inputHash: 'p', output: {}, outputMd: md });
 
+describe('reproduceItem stopped by the user', () => {
+  it('saves and caches nothing when the stop refuses the reproduction command', async () => {
+    plan();
+    // Claude finished; the stop arrives before openCODE runs its command (the guard refuses it).
+    exec.mockRejectedValueOnce(
+      new ClaudeRunError('Stopped by you before Claude finished', 'cancelled', 0, null),
+    );
+    await expect(reproduceItem(deps, item.id, { checksHash: checksHash([]) })).rejects.toMatchObject({
+      subtype: 'cancelled',
+    });
+    expect(latestReproduction(deps, item.id)).toBeNull();
+    // Asked again, Claude runs again: no false "couldn't run" verdict was cached.
+    const calls = runner.mock.calls.length;
+    const r = await reproduceItem(deps, item.id, { checksHash: checksHash([]) });
+    expect(r.cached).toBe(false);
+    expect(runner.mock.calls.length).toBeGreaterThan(calls);
+  });
+});
+
 describe('reproduceItem setup step', () => {
   it('reports a test Claude wrote inside a folder the setup step created, which the diff leaves out', async () => {
     plan();
