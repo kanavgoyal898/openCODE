@@ -791,6 +791,10 @@ export function Dashboard(props: DashboardProps) {
       const slot = on?.ref ?? '';
       if (busy.current.has(slot))
         return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
+      // A repo being removed (its slot is `owner/name`) takes no new action on its items.
+      const repoOf = on?.ref.includes('#') ? on.ref.slice(0, on.ref.indexOf('#')) : undefined;
+      if (repoOf && busy.current.has(repoOf))
+        return toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
       const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
       busy.current.add(slot);
       // X can stop it: a daemon job (a Claude run, the checks), not a post or a quick update.
@@ -839,6 +843,7 @@ export function Dashboard(props: DashboardProps) {
    */
   const openWhenFree = (mode: Mode, notOpened: string): string | void => {
     if (modeNow.current.type !== 'normal') return notOpened;
+    modeNow.current = mode; // now, not at the next render: another may finish in the same tick
     dispatch({ type: 'mode', mode });
   };
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
@@ -916,36 +921,40 @@ export function Dashboard(props: DashboardProps) {
           { ref: c.ref },
         );
       case 'fileIssue':
-        return act(`Filing an issue in ${c.repo}`, async (conn) => {
-          try {
-            // The hash pins the title and body shown in the dialog: if either changed, nothing is filed.
-            const r = await conn.call<{ url: string }>('drafts.post', {
-              id: c.draftId,
-              bodyHash: draftBodyHash(draftText({ type: 'issue', title: c.title, body: c.body })),
-              force: false,
-            });
-            return `Filed in ${c.repo}: ${r.url}`;
-          } catch (err) {
-            if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
-              const notOpened = openWhenFree(
-                {
-                  type: 'view',
-                  title: 'An earlier attempt to file this issue may have worked',
-                  lines: [
-                    err.message,
-                    '',
-                    `Check the issues of ${c.repo} on GitHub. If it is not there, run`,
-                    `  opencode draft post ${c.draftId} --force`,
-                  ],
-                },
-                `${err.message} Check the issues of ${c.repo} on GitHub. If it is not there, run  opencode draft post ${c.draftId} --force`,
-              );
-              if (notOpened) throw new Error(notOpened, { cause: err });
-              return;
+        return act(
+          `Filing an issue in ${c.repo}`,
+          async (conn) => {
+            try {
+              // The hash pins the title and body shown in the dialog: if either changed, nothing is filed.
+              const r = await conn.call<{ url: string }>('drafts.post', {
+                id: c.draftId,
+                bodyHash: draftBodyHash(draftText({ type: 'issue', title: c.title, body: c.body })),
+                force: false,
+              });
+              return `Filed in ${c.repo}: ${r.url}`;
+            } catch (err) {
+              if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
+                const notOpened = openWhenFree(
+                  {
+                    type: 'view',
+                    title: 'An earlier attempt to file this issue may have worked',
+                    lines: [
+                      err.message,
+                      '',
+                      `Check the issues of ${c.repo} on GitHub. If it is not there, run`,
+                      `  opencode draft post ${c.draftId} --force`,
+                    ],
+                  },
+                  `${err.message} Check the issues of ${c.repo} on GitHub. If it is not there, run  opencode draft post ${c.draftId} --force`,
+                );
+                if (notOpened) throw new Error(notOpened, { cause: err });
+                return;
+              }
+              throw err;
             }
-            throw err;
-          }
-        });
+          },
+          { ref: c.ref },
+        );
       case 'discardDraft':
         return act(
           'Discarding the draft',
@@ -1055,10 +1064,14 @@ export function Dashboard(props: DashboardProps) {
         const busyHere = busyIn(c.ref);
         if (busyHere)
           return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
-        return act(`Removing ${c.ref}`, async (conn) => {
-          await conn.call('repos.remove', { id: c.repoId, purge: false });
-          return `Stopped watching ${c.ref}.`;
-        });
+        return act(
+          `Removing ${c.ref}`,
+          async (conn) => {
+            await conn.call('repos.remove', { id: c.repoId, purge: false });
+            return `Stopped watching ${c.ref}.`;
+          },
+          { ref: c.ref }, // its own slot: its items take no new action meanwhile
+        );
       }
       case 'undoRefine':
         return act(
@@ -1295,7 +1308,14 @@ export function Dashboard(props: DashboardProps) {
   };
 
   /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
+  /** A busy item takes no second action: refused before an editor opens, so no edit is lost. */
+  const refuseBusy = (ref: string) => {
+    if (!busy.current.has(ref)) return false;
+    toast(`Still working on ${ref}.`, 'error');
+    return true;
+  };
   const editProposal = async (c: Extract<Confirm, { type: 'fileIssue' }>) => {
+    if (refuseBusy(c.ref)) return;
     dispatch({ type: 'mode', mode: { type: 'normal' } });
     const before = issueEditText(c.title, c.body);
     let text = before;
@@ -1338,6 +1358,7 @@ export function Dashboard(props: DashboardProps) {
     if (!d) return;
     const draft = postableDraft(d) ?? prDraft(d);
     if (!draft) return toast('No draft for this item. Press p to plan first.');
+    if (refuseBusy(itemRef(d.item))) return;
     let body = draft.body;
     try {
       // Hand the terminal to the editor, then redraw.

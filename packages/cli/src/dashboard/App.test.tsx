@@ -574,6 +574,45 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('e on a busy item refuses before the editor opens; a repo being removed takes no new run', async () => {
+    await addRepo();
+    const edit = vi.fn(async (t: string) => `${t} edited`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press('e'); // the draft of a busy item: no editor, so no edit is lost
+    await ui.waitFor('Still working on octo/repo#1.');
+    expect(edit).not.toHaveBeenCalled();
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // Removing the repo takes a moment: an item of it takes no new run meanwhile.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'repos.remove') await new Promise((r) => setTimeout(r, 500));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Stop watching octo/repo?');
+    const calls = daemon.runner.mock.calls.length;
+    await ui.press('y', KEY.right, 't');
+    await ui.waitFor('Removing octo/repo: wait for it to finish.');
+    expect(daemon.runner.mock.calls.length).toBe(calls);
+    ui.app.unmount();
+  });
+
   it('X stops the run on the item, only after y, and the detail offers to run it again', async () => {
     await addRepo();
     const ui = mount();
