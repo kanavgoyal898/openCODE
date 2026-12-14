@@ -104,6 +104,19 @@ describe('dashboard state', () => {
   });
 });
 
+describe('toasts', () => {
+  it('a later result never wipes an error that still shows: it keeps it beside', () => {
+    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error' });
+    s = reducer(s, { type: 'toast', text: 'octo/repo#2: bug', tone: 'success' });
+    expect(s.toast).toEqual({ text: 'octo/repo#2: bug   (also: Posting failed)', tone: 'error' });
+    s = reducer(s, { type: 'clearToast' });
+    s = reducer(s, { type: 'toast', text: 'Saved', tone: 'success' });
+    expect(s.toast).toEqual({ text: 'Saved', tone: 'success' });
+    s = reducer(s, { type: 'toast', text: 'Gone wrong', tone: 'error' });
+    expect(s.toast).toEqual({ text: 'Gone wrong', tone: 'error' }); // a newer error replaces it
+  });
+});
+
 describe('busy line', () => {
   it('names the action and how long it has run, and the start is kept until it ends', () => {
     let s = reducer(initialState, { type: 'busy', slot: '', text: 'Planning octo/repo#1', at: 1_000 });
@@ -129,6 +142,18 @@ describe('busy line', () => {
     s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: null });
     expect(busyLine(s, 7_000)).toBe('⋯ Planning octo/repo#1 · 6s…');
     expect(reducer(s, { type: 'busy', slot: 'nope', text: null })).toBe(s);
+  });
+
+  it('has a short form to share the line with a toast', () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'octo/repo#1',
+      text: 'Planning octo/repo#1 (this can take a few minutes)',
+      at: 1_000,
+    });
+    expect(busyLine(s, 6_000, true)).toBe('⋯ Planning octo/repo#1 · 5s…');
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: 'Triaging octo/repo#2', at: 2_000 });
+    expect(busyLine(s, 6_000, true)).toBe('⋯ Triaging octo/repo#2 · 4s… (+1)');
   });
 
   it('stages instructions per item, and a finished run clears only the text it used', () => {

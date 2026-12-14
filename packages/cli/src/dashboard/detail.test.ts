@@ -677,3 +677,15 @@ describe('implementStopped', () => {
     expect(implementStopped({})).toBe(false);
   });
 });
+
+describe('detail while an action runs on the item', () => {
+  it('offers X only for what the daemon can stop', () => {
+    const run = (stoppable?: boolean) =>
+      detailLines(base, NOW, {
+        running: { text: 'Posting to octo/repo#12', since: 0, ...(stoppable ? { stoppable } : {}) },
+      }).map((l) => l.text);
+    expect(run()).toContain('Posting to octo/repo#12…');
+    expect(run()).not.toContain('X  stop it'); // a post: X couldn't stop it
+    expect(run(true)).toContain('X  stop it');
+  });
+});

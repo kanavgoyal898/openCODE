@@ -521,10 +521,56 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('#2  ·  issue');
     await ui.press('t');
     await ui.waitFor('⋯ Triaging octo/repo#2');
-    expect(ui.screen()).toContain('(+1 more running)');
+    expect(ui.screen()).toMatch(/⋯ Triaging octo\/repo#2 · \d+s… \(\+1( more running)?\)/); // short beside a toast
     release();
     await ui.waitFor(/^(?![\s\S]*⋯ )/); // nothing runs any more
     expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Docs typo'))).toBe(true);
+    ui.app.unmount();
+  });
+
+  it('while an item runs, a dialog it prepares never replaces an open one, and its repo is not removed', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    // Preparing the implement dialog of #1 answers late: meanwhile #2's stop dialog opens.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'implement.checks') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('i');
+    await ui.press(KEY.down, KEY.down); // #1 is at the top now; #2 is still in the Backlog
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#2?');
+    await new Promise((r) => setTimeout(r, 700)); // #1's dialog is ready now
+    const s = ui.screen();
+    expect(s).toContain('Stop the Claude work on octo/repo#2?'); // still the dialog the user reads
+    expect(s).not.toContain('y  implement');
+    await ui.press('n');
+    await ui.waitFor('Not opened while another dialog is open: select octo/repo#1 and press i again.');
+    // A run on #1: its repo can't be removed under it.
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press(KEY.up, KEY.up);
+    await ui.waitFor('#1  ·  issue');
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Still working on octo/repo#1: wait for it, or stop it (X) first.');
+    expect(ui.screen()).not.toContain('Stop watching octo/repo?');
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
     ui.app.unmount();
   });
 

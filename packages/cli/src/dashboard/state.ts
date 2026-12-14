@@ -148,11 +148,18 @@ export interface UiState {
    * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
    * other action (one at a time). `since` (ms) is for the elapsed time beside it.
    */
-  busy: Record<string, { text: string; since: number }>;
+  busy: Record<string, BusyEntry>;
   /** `+`: the user's instructions for the next Claude run on an item, by item id (ADR 0017). */
   staged: Record<number, string>;
   /** The latest run on an item that failed or was stopped, until one works (this session only). */
   lastRun: Record<number, LastRun>;
+}
+
+/** An action that runs; `stoppable`: a daemon job X can stop (a Claude run, the checks). */
+export interface BusyEntry {
+  text: string;
+  since: number;
+  stoppable?: boolean;
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -200,7 +207,7 @@ export type Action =
   | { type: 'promptInput'; value: string }
   | { type: 'toast'; text: string; tone?: Tone }
   | { type: 'clearToast' }
-  | { type: 'busy'; slot: string; text: string | null; at?: number }
+  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -272,14 +279,21 @@ export function reducer(s: UiState, a: Action): UiState {
       return { ...s, mode: a.mode, dialogScroll: 0 };
     case 'promptInput':
       return s.mode.type === 'prompt' ? { ...s, mode: { ...s.mode, value: a.value } } : s;
-    case 'toast':
-      return { ...s, toast: { text: a.text, tone: a.tone ?? 'info' } };
+    case 'toast': {
+      const tone = a.tone ?? 'info';
+      // Actions on several items finish in any order: an error still on screen stays beside.
+      if (s.toast?.tone === 'error' && tone !== 'error')
+        return { ...s, toast: { text: `${a.text}   (also: ${s.toast.text})`, tone: 'error' } };
+      return { ...s, toast: { text: a.text, tone } };
+    }
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;
     case 'busy': {
       const { [a.slot]: old, ...rest } = s.busy;
       if (a.text === null) return old ? { ...s, busy: rest } : s;
-      return { ...s, busy: { ...rest, [a.slot]: { text: a.text, since: a.at ?? old?.since ?? 0 } } };
+      const entry: BusyEntry = { text: a.text, since: a.at ?? old?.since ?? 0 };
+      if (a.stoppable) entry.stoppable = true;
+      return { ...s, busy: { ...rest, [a.slot]: entry } };
     }
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
@@ -301,12 +315,14 @@ export function reducer(s: UiState, a: Action): UiState {
 
 /**
  * The status line while something runs: the newest action, for how long, and how many others run.
- * Null when nothing runs.
+ * Null when nothing runs. `short`: to share the line with a toast (no hint in brackets).
  */
-export function busyLine(s: Pick<UiState, 'busy'>, now: number): string | null {
+export function busyLine(s: Pick<UiState, 'busy'>, now: number, short = false): string | null {
   const all = Object.values(s.busy).sort((a, b) => b.since - a.since);
   const newest = all[0];
   if (!newest) return null;
-  const more = all.length > 1 ? ` (+${all.length - 1} more running)` : '';
-  return `⋯ ${newest.text} · ${elapsed(now - newest.since)}…${more}`;
+  const others = all.length - 1;
+  const text = short ? newest.text.replace(/ \([^)]*\)$/, '') : newest.text;
+  const more = others ? (short ? ` (+${others})` : ` (+${others} more running)`) : '';
+  return `⋯ ${text} · ${elapsed(now - newest.since)}…${more}`;
 }

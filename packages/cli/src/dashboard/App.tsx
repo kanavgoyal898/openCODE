@@ -701,7 +701,7 @@ export function Dashboard(props: DashboardProps) {
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
-              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)]!.text } : {}),
+              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)] } : {}),
               allComments,
             }),
             detailCols,
@@ -784,7 +784,7 @@ export function Dashboard(props: DashboardProps) {
     async (
       label: string,
       fn: (c: Conn) => Promise<string | void>,
-      on?: { ref: string; itemId?: number; key?: string },
+      on?: { ref: string; itemId?: number; key?: string; stoppable?: boolean },
     ) => {
       if (!conn) return toast('Not connected to the daemon.', 'error');
       const slot = on?.ref ?? '';
@@ -792,7 +792,9 @@ export function Dashboard(props: DashboardProps) {
         return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
       const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
       busy.current.add(slot);
-      dispatch({ type: 'busy', slot, text: label, at: Date.now() });
+      // X can stop it: a daemon job (a Claude run, the checks), not a post or a quick update.
+      const stoppable = Boolean(on?.key || on?.stoppable);
+      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable });
       // Shown once the slot is free: a result on screen means the item takes keys again.
       let outcome: [string, 'success' | 'error'] | null = null;
       try {
@@ -817,6 +819,19 @@ export function Dashboard(props: DashboardProps) {
     },
     [conn, toast, refresh],
   );
+  /** An item of this repo (`owner/name`) that has an action running, if any. */
+  const busyIn = (repoRef: string) => Object.keys(ui.busy).find((slot) => slot.startsWith(`${repoRef}#`));
+  const modeNow = useRef(ui.mode);
+  modeNow.current = ui.mode;
+  /**
+   * Open the dialog an action prepared, unless another dialog or prompt is open now (actions on
+   * other items run meanwhile): never swap one under the user's y. Otherwise say how to see it.
+   */
+  const openPrepared = (confirm: Confirm & { ref: string }, key: string): string | void => {
+    if (modeNow.current.type !== 'normal')
+      return `Not opened while another dialog is open: select ${confirm.ref} and press ${key} again.`;
+    dispatch({ type: 'mode', mode: { type: 'confirm', confirm } });
+  };
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
   /** After a run: Claude's new suggested notes wait in the Memory view. */
   const suggestedToast = (r: { suggestions?: unknown[] }) => {
@@ -995,7 +1010,7 @@ export function Dashboard(props: DashboardProps) {
               .map((k) => k.kind)
               .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
           },
-          { ref: c.ref },
+          { ref: c.ref, stoppable: true },
         );
       case 'openPr':
         return act(
@@ -1023,11 +1038,16 @@ export function Dashboard(props: DashboardProps) {
             ),
           )
           .catch((err: unknown) => toast(describeError(err), 'error'));
-      case 'removeRepo':
+      case 'removeRepo': {
+        // Something started on one of its items while the dialog was open.
+        const busyHere = busyIn(c.ref);
+        if (busyHere)
+          return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
         return act(`Removing ${c.ref}`, async (conn) => {
           await conn.call('repos.remove', { id: c.repoId, purge: false });
           return `Stopped watching ${c.ref}.`;
         });
+      }
       case 'undoRefine':
         return act(
           'Undoing the refinement',
@@ -1258,7 +1278,7 @@ export function Dashboard(props: DashboardProps) {
         );
         return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
       },
-      { ref: itemRef(i) },
+      { ref: itemRef(i), stoppable: true },
     );
   };
 
@@ -1451,6 +1471,8 @@ export function Dashboard(props: DashboardProps) {
       });
     }
     if (input === 'R' && repo) {
+      const busyHere = busyIn(`${repo.owner}/${repo.name}`);
+      if (busyHere) return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
       return dispatch({
         type: 'mode',
         mode: {
@@ -1574,23 +1596,20 @@ export function Dashboard(props: DashboardProps) {
           const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', {
             id: first.id,
           });
-          dispatch({
-            type: 'mode',
-            mode: {
-              type: 'confirm',
-              confirm: {
-                type: 'fileIssue',
-                draftId: first.id,
-                ref: itemRef(d.item),
-                repo,
-                title: first.title ?? '',
-                body: first.body,
-                duplicates: dups.map((i) => `#${i.number} ${line1(i.title)}`),
-                index: 1,
-                count: open.length,
-              },
+          return openPrepared(
+            {
+              type: 'fileIssue',
+              draftId: first.id,
+              ref: itemRef(d.item),
+              repo,
+              title: first.title ?? '',
+              body: first.body,
+              duplicates: dups.map((i) => `#${i.number} ${line1(i.title)}`),
+              index: 1,
+              count: open.length,
             },
-          });
+            'f',
+          );
         },
         { ref: itemRef(d.item) },
       );
@@ -1621,25 +1640,22 @@ export function Dashboard(props: DashboardProps) {
             fixRounds: number;
           }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
           const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-          dispatch({
-            type: 'mode',
-            mode: {
-              type: 'confirm',
-              confirm: {
-                type: 'implement',
-                itemId: d.item.id,
-                ref: itemRef(d.item),
-                branch: `opencode/${d.item.kind}-${d.item.number}`,
-                repo: `${d.repo.owner}/${d.repo.name}`,
-                restart: Boolean(d.impl),
-                checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-                checksHash: checksHash(checks),
-                fixRounds,
-                sandboxed: config.sandbox.enabled,
-                ...asked(ui.staged[d.item.id]),
-              },
+          return openPrepared(
+            {
+              type: 'implement',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              branch: `opencode/${d.item.kind}-${d.item.number}`,
+              repo: `${d.repo.owner}/${d.repo.name}`,
+              restart: Boolean(d.impl),
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(checks),
+              fixRounds,
+              sandboxed: config.sandbox.enabled,
+              ...asked(ui.staged[d.item.id]),
             },
-          });
+            'i',
+          );
         },
         { ref: itemRef(d.item) },
       );
@@ -1660,23 +1676,20 @@ export function Dashboard(props: DashboardProps) {
             { itemId: d.item.id, purpose: 'reproduce' },
           );
           const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-          dispatch({
-            type: 'mode',
-            mode: {
-              type: 'confirm',
-              confirm: {
-                type: 'reproduce',
-                itemId: d.item.id,
-                ref: itemRef(d.item),
-                repo: `${d.repo.owner}/${d.repo.name}`,
-                again: Boolean(reproductionOf(d)),
-                setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
-                checksHash: checksHash(setup),
-                sandboxed: config.sandbox.enabled,
-                ...asked(ui.staged[d.item.id]),
-              },
+          return openPrepared(
+            {
+              type: 'reproduce',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              repo: `${d.repo.owner}/${d.repo.name}`,
+              again: Boolean(reproductionOf(d)),
+              setup: setup.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(setup),
+              sandboxed: config.sandbox.enabled,
+              ...asked(ui.staged[d.item.id]),
             },
-          });
+            'b',
+          );
         },
         { ref: itemRef(d.item) },
       );
@@ -1698,20 +1711,17 @@ export function Dashboard(props: DashboardProps) {
               `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
             );
           }
-          dispatch({
-            type: 'mode',
-            mode: {
-              type: 'confirm',
-              confirm: {
-                type: 'runChecks',
-                itemId: d.item.id,
-                ref: itemRef(d.item),
-                checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
-                checksHash: checksHash(checks),
-                sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
-              },
+          return openPrepared(
+            {
+              type: 'runChecks',
+              itemId: d.item.id,
+              ref: itemRef(d.item),
+              checks: checks.map((k) => `${k.kind}: ${line1(k.command)}`),
+              checksHash: checksHash(checks),
+              sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
             },
-          });
+            'T',
+          );
         },
         { ref: itemRef(d.item) },
       );
@@ -1973,11 +1983,14 @@ export function Dashboard(props: DashboardProps) {
 
   const footer = (
     <Box flexDirection="column" width={columns}>
-      {/* A toast while something runs comes first: actions on other items finish meanwhile. */}
+      {/* While something runs, a toast shares the line (actions on other items finish meanwhile):
+          the busy part first and short, so a long toast never hides that work still runs. */}
       <Text wrap="truncate-end">
-        {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
+        {running ? (
+          <Text color="cyan">{busyLine(ui, Math.max(busyClock, Date.now()), Boolean(ui.toast))}</Text>
+        ) : null}
         {ui.toast && running ? '   ' : null}
-        {running ? <Text color="cyan">{busyLine(ui, Math.max(busyClock, Date.now()))}</Text> : null}
+        {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
         {!ui.toast && !running ? ' ' : null}
       </Text>
       <Text dimColor wrap="truncate-end">
