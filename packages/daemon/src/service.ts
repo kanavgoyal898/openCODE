@@ -527,10 +527,11 @@ export class DaemonService {
         const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
         reportProgress({ onProgress }, 'starting'); // like every phase: a failed notify is ignored
         // The last phase says the job is over, so a client never shows one that has ended.
+        // A stop the job handled itself (it keeps what was done and returns) is still a stop.
         return run({ ...this.stoppableDeps(signal), onProgress }).then(
-          (r) => (reportProgress({ onProgress }, 'done'), r),
+          (r) => (reportProgress({ onProgress }, signal.aborted ? 'stopped' : 'done'), r),
           (err: unknown) => {
-            const stopped = err instanceof ClaudeRunError && err.subtype === 'cancelled';
+            const stopped = signal.aborted || (err instanceof ClaudeRunError && err.subtype === 'cancelled');
             reportProgress({ onProgress }, stopped ? 'stopped' : 'failed');
             throw err;
           },
