@@ -168,14 +168,18 @@ const callsFor = (schema: unknown) => runner.mock.calls.filter((c) => c[0].schem
 describe('triageItem', () => {
   it('runs once, then serves the cache for identical input; re-runs when the thread changes', async () => {
     const item = addIssue({ number: 1, title: 'Crash' });
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
     const first = await triageItem(deps, item.id);
     expect(first).toMatchObject({ cached: false, costUsd: 0.05, output: { relevant: true } });
+    expect(phases).toEqual(['building the repo profile', 'Claude is working']);
     expect(callsFor(TriageOutputSchema)[0]![0]).toMatchObject({ model: 'haiku', maxBudgetUsd: 0.3 });
     expect(getItem(h.db, item.id).status).toBe('triaged');
 
     expect(callsFor(ProfileOutputSchema)).toHaveLength(1); // profile built once, before triage
     expect(await triageItem(deps, item.id)).toMatchObject({ cached: true, costUsd: 0 });
     expect(callsFor(TriageOutputSchema)).toHaveLength(1);
+    expect(phases).toHaveLength(2); // from the cache: no phase
 
     ghComments = [comment(10, 'Here are logs')];
     expect((await triageItem(deps, item.id)).cached).toBe(false);

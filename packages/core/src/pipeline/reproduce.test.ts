@@ -131,6 +131,16 @@ describe('reproduceItem stopped by the user', () => {
   });
 });
 
+describe('reproduceItem progress', () => {
+  it('reports Claude, then the reproduction command', async () => {
+    plan();
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
+    await reproduceItem(deps, item.id, { checksHash: checksHash([]) });
+    expect(phases).toEqual(['Claude is working', 'running the reproduction']);
+  });
+});
+
 describe('reproduceItem setup step', () => {
   it('reports a test Claude wrote inside a folder the setup step created, which the diff leaves out', async () => {
     plan();

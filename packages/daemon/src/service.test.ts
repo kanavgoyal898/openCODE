@@ -883,6 +883,20 @@ describe('handlers', () => {
     expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
   });
 
+  it("announces each phase of an item's job as job.progress", async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [item] = listItems(h.db);
+    events.length = 0;
+    await call('analyze.plan', { itemId: item!.id });
+    const progress = events.filter(([m]) => m === 'job.progress').map(([, p]) => p);
+    expect(progress).toEqual([
+      { itemId: item!.id, phase: 'starting' },
+      { itemId: item!.id, phase: 'building the repo profile' },
+      { itemId: item!.id, phase: 'Claude is working' },
+    ]);
+  });
+
   it('jobs.cancel drops a queued plan with the same stop a running one ends with', async () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();

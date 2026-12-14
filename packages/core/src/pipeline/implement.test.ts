@@ -290,10 +290,13 @@ describe('implementItem', () => {
     expect(await implementationDiff(deps, item.id)).not.toContain('rewritten by the install');
     // Re-checks install again first, then check.
     order.length = 0;
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
     const again = await recheckImplementation(deps, item.id, {
       checksHash: checksHash(implementationChecks(deps, item.id, 'check')),
     });
     expect(order).toEqual(['npm ci', 'npm test']); // installs again first: dependencies may have changed
+    expect(phases).toEqual(['installing dependencies', 'running the checks']);
     expect(again.checks.map((c) => c.kind)).toEqual(['setup', 'test']); // what ran
     expect(currentImplementation(deps, item.id)?.record.checks?.map((c) => c.kind)).toEqual(['test']);
   });
@@ -446,6 +449,30 @@ describe('implementItem', () => {
     const committed = (f: string) => git(r.output.worktree, 'show', `${r.output.commitSha}:${f}`);
     expect(committed('package-lock.json')).toBe('{"n":2}'); // the reinstall's update, in the commit
     expect(committed('package.json')).toContain('left-pad');
+  });
+
+  it('reports each phase as it starts: setup, Claude, checks, a fix round, the self-review', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci', test: 'npm test' } } });
+    deps.config = { ...deps.config, implement: { fixRounds: 2, selfReview: true } };
+    let round = 0;
+    edit = (cwd) => writeFileSync(join(cwd, 'src.js'), `if (config) run(config) // ${++round}\n`);
+    let tests = 0;
+    deps.exec = vi.fn<CommandExecutor>(async (command) => {
+      const fail = command === 'npm test' && ++tests === 1; // fails once: one fix round
+      return { exitCode: fail ? 1 : 0, timedOut: false, output: fail ? 'boom' : '' };
+    });
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
+    await implementItem(deps, item.id);
+    expect(phases).toEqual([
+      'installing dependencies',
+      'Claude is working',
+      'running the checks',
+      'fix round 1 of 2',
+      'running the checks',
+      'self-review',
+    ]);
   });
 
   it('reinstalls once after a dependency change, not again in every fix round', async () => {

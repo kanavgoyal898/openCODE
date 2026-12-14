@@ -521,7 +521,12 @@ export class DaemonService {
       group: `repo:${item.repoId}`,
       priority,
       itemId,
-      run: (signal) => run(this.stoppableDeps(signal)),
+      run: (signal) => {
+        // Each phase as it starts (`job.progress`), for the dashboard's status of the item.
+        const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
+        onProgress('starting');
+        return run({ ...this.stoppableDeps(signal), onProgress });
+      },
     });
   }
 
