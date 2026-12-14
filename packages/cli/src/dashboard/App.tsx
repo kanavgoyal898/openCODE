@@ -85,7 +85,6 @@ import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './
 import type { MouseListener } from './mouse.js';
 import {
   busyLine,
-  clamp,
   initialState,
   reducer,
   type Action,
@@ -355,29 +354,28 @@ export function Dashboard(props: DashboardProps) {
 
   useEffect(() => load(async (c) => setOverview(await loadOverview(c.call.bind(c)))), [load, tick]);
 
+  const openGroups = ui.open[ui.kind];
   useEffect(() => {
     if (repoId === undefined) return;
     load(async (c) => {
       const call = c.call.bind(c);
-      const items = await loadActive(call, repoId);
+      // The top list and the open groups are shown together: an item moving between them (Backlog
+      // to the top after a plan) is never in neither for a moment, which lost the cursor's item.
+      const [items, grouped] = await Promise.all([
+        loadActive(call, repoId),
+        Promise.all(openGroups.map(async (g) => [g, await loadGroup(call, repoId, ui.kind, g)] as const)),
+      ]);
       setActive((a) => ({ ...a, [repoId]: items }));
+      setGroups((cur) => ({
+        ...cur,
+        ...Object.fromEntries(grouped.map(([g, v]) => [`${repoId}:${ui.kind}:${g}`, v])),
+      }));
       const t = await loadTriage(
         call,
         items.map((i) => i.id),
       );
       setTriage((cur) => ({ ...cur, ...t }));
     });
-  }, [load, tick, repoId]);
-
-  const openGroups = ui.open[ui.kind];
-  useEffect(() => {
-    if (repoId === undefined) return;
-    for (const g of openGroups) {
-      load(async (c) => {
-        const items = await loadGroup(c.call.bind(c), repoId, ui.kind, g);
-        setGroups((cur) => ({ ...cur, [`${repoId}:${ui.kind}:${g}`]: items }));
-      });
-    }
   }, [load, tick, repoId, ui.kind, openGroups]);
 
   const filterKey = `${repoId}:${ui.filter}`;
@@ -424,27 +422,16 @@ export function Dashboard(props: DashboardProps) {
 
   // When the list changes underneath (an item moved from Backlog to the top after planning, a
   // poll added items), keep the cursor on the same item.
-  // The lists reload one at a time, so a moving item can be in none for a moment. Until the user
-  // moves the cursor from where it then stood (`lostAt`), keep following the item, not the row.
   const following = useRef<number | undefined>(undefined);
-  const lostAt = useRef<number | undefined>(undefined);
-  const cursorAt = clamp(ui.rowIndex, rows.length); // where it stands once clamped to the rows
-  const cursorNow = useRef(cursorAt);
-  cursorNow.current = cursorAt;
   useEffect(() => {
     const id = following.current;
     if (id === undefined) return;
     const index = rows.findIndex((r) => r.type === 'item' && r.item.id === id);
-    if (index >= 0) {
-      lostAt.current = undefined;
-      dispatch({ type: 'select', index, max: rows.length });
-    } else lostAt.current ??= cursorNow.current;
+    if (index >= 0) dispatch({ type: 'select', index, max: rows.length });
   }, [rows]);
   useEffect(() => {
-    if (lostAt.current === cursorAt) return;
-    lostAt.current = undefined;
     following.current = selectedId;
-  }, [selectedId, cursorAt]);
+  }, [selectedId]);
   // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
   // (the next space or R would act on it).
   // The cursor's target is the repo or the owner's row it is on, so a refresh or a fold keeps it there.
