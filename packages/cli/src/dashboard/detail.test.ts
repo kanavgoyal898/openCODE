@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Detail } from './data.js';
 import {
+  implementStopped,
   line1,
   linkLines,
   commentLines,
@@ -647,5 +648,29 @@ describe('line1', () => {
     // Posting refuses U+FEFF in a title: the approver must see it, not a space.
     expect(line1('Crash in\uFEFFparser')).toBe('Crash in\\u{feff}parser');
     expect(line1('  two\n lines ')).toBe('two lines');
+  });
+});
+
+describe('implementStopped', () => {
+  const check = (outputTail: string, exitCode: number | null = null) => ({
+    kind: 'test',
+    command: 'npm test',
+    exitCode,
+    timedOut: false,
+    outputTail,
+  });
+  it('reads the stop from what the run recorded, and nothing else', () => {
+    const stop = 'Could not run the check: Stopped by you before Claude finished';
+    expect(implementStopped({ checks: [check(stop)] })).toBe(true);
+    expect(implementStopped({ setup: check(stop) })).toBe(true);
+    expect(implementStopped({ fixStopped: 'Stopped by you before fix round 1.' })).toBe(true);
+    expect(
+      implementStopped({ fixStopped: 'Fix round 2 stopped: Stopped by you before Claude finished' }),
+    ).toBe(true);
+    // Failures that are not a stop, and a check whose own output only mentions the words.
+    expect(implementStopped({ fixStopped: 'Checks still fail after 2 fix rounds.' })).toBe(false);
+    expect(implementStopped({ checks: [check('Could not run the check: timed out')] })).toBe(false);
+    expect(implementStopped({ checks: [check('Stopped by you', 1)] })).toBe(false);
+    expect(implementStopped({})).toBe(false);
   });
 });

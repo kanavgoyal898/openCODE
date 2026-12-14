@@ -113,22 +113,23 @@ export class JobQueue {
   }
 
   /**
-   * Stop the jobs with these keys: a pending one is dropped (rejected with `reason`), a running one
-   * has its signal aborted and settles when it stops. Returns how many were stopped.
+   * Stop the jobs with these keys: a pending one is dropped (rejected with `reason`, so it fails
+   * as a stopped running one does), a running one has its signal aborted and settles when it
+   * stops. Returns how many were stopped.
    */
-  cancel(keys: readonly string[], reason: string): number {
+  cancel(keys: readonly string[], reason: Error): number {
     let n = 0;
     for (const key of keys) {
       const running = this.running.get(key);
       if (running && !running.stop.signal.aborted) {
-        running.stop.abort(new Error(reason));
+        running.stop.abort(reason);
         n++;
         continue;
       }
       // Already stopped and still exiting: a newer request with the key may be waiting.
       const i = this.pending.findIndex((e) => e.spec.key === key);
       if (i < 0) continue;
-      this.pending.splice(i, 1)[0]!.reject(new Error(reason));
+      this.pending.splice(i, 1)[0]!.reject(reason);
       n++;
     }
     if (n) this.onChange(this.stats);

@@ -522,6 +522,39 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('X during an implement run that already committed: the change is kept, and the toast says what did not run', async () => {
+    await addRepo();
+    const c = await daemon.control.connect();
+    conns.push(c);
+    const [repo] = await c.call<{ id: number }[]>('repos.list');
+    await c.call('repos.update', { id: repo!.id, patch: { settings: { checks: { test: 'true' } } } });
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    // Claude finishes the change just as the user stops it: the commit stays, the checks don't run.
+    const real = daemon.runner.getMockImplementation()!;
+    let started!: () => void;
+    const inClaude = new Promise<void>((r) => (started = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      started();
+      await new Promise((r) => o.signal?.addEventListener('abort', r));
+      return real(o);
+    });
+    await ui.press('i');
+    await ui.waitFor('y  implement');
+    await ui.press('y');
+    await inClaude;
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await ui.press('y');
+    const s = await ui.waitFor('Implemented on opencode/issue-1');
+    expect(s).toContain('Stopped by you: the checks, fix rounds and self-review after it did not run.');
+    ui.app.unmount();
+  });
+
   it('after a failed run, the detail says so with the key that tries again, until a run works', async () => {
     await addRepo();
     const ui = mount();

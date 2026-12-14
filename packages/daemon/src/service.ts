@@ -1124,7 +1124,7 @@ export class DaemonService {
         const keys = this.queue
           .keysFor(itemId)
           .filter((k) => !UNSTOPPABLE.some((kind) => k.startsWith(`${kind}:`)));
-        const stopped = this.queue.cancel(keys, STOPPED_MESSAGE);
+        const stopped = this.queue.cancel(keys, new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0, null));
         if (!stopped) return { stopped };
         // Stopped background processing stays stopped: without its marker, no restart resumes it.
         if (keys.some((k) => k.startsWith('process-'))) clearItemQueued(db, itemId);

@@ -13,7 +13,15 @@ import {
 } from '@opencode/core';
 import { showDeceptiveChars } from '@opencode/core/rpc';
 import { ago, usd, width } from '../format.js';
-import type { Detail, LinksView, ThreadView, WireComment, WireDraft, WireLinkedItem } from './data.js';
+import type {
+  Detail,
+  Implementation,
+  LinksView,
+  ThreadView,
+  WireComment,
+  WireDraft,
+  WireLinkedItem,
+} from './data.js';
 
 export type LineTone =
   'title' | 'heading' | 'dim' | 'accent' | 'success' | 'warn' | 'danger' | 'code' | 'label';
@@ -724,4 +732,22 @@ export function nextSteps(d: Detail): string[] {
   if (d.suggestedNotes)
     next.push(`m  review ${d.suggestedNotes} suggested note${d.suggestedNotes === 1 ? '' : 's'}`);
   return next;
+}
+
+/**
+ * Whether the user's stop (X) cut an implement run short after Claude committed: the run then
+ * succeeds, and its record says what the stop skipped (a check, a fix round, the self-review).
+ */
+export function implementStopped(
+  o: Pick<Implementation, 'checks' | 'setup' | 'fixStopped' | 'reviewNote'>,
+): boolean {
+  const byYou = (t?: string | null) => !!t?.includes('Stopped by you');
+  const refused = (c: { exitCode: number | null; outputTail: string }) =>
+    c.exitCode === null && byYou(c.outputTail);
+  return (
+    byYou(o.fixStopped) ||
+    byYou(o.reviewNote) ||
+    (o.setup ? refused(o.setup) : false) ||
+    (o.checks ?? []).some(refused)
+  );
 }

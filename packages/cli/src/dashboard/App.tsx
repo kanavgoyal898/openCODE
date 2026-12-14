@@ -36,6 +36,7 @@ import {
   REFRESH_EVENTS,
   type Conn,
   type Detail,
+  type Implementation,
   type Overview,
   type ThreadView,
   type LinksView,
@@ -44,6 +45,7 @@ import {
 import {
   clean,
   detailLines,
+  implementStopped,
   line1,
   postableDraft,
   prDraft,
@@ -908,7 +910,7 @@ export function Dashboard(props: DashboardProps) {
           `Implementing ${c.ref} (this can take a while)`,
           async (conn) => {
             const r = await conn.call<{
-              output: { branch: string; commitSha: string | null; summary: string };
+              output: Implementation & { summary: string };
               costUsd: number;
               suggestions?: unknown[];
             }>('implement.run', {
@@ -920,7 +922,11 @@ export function Dashboard(props: DashboardProps) {
             usedStaged(c.itemId, c.instructions, {});
             return (
               (r.output.commitSha
-                ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}). Press v to view the changes, o to open the PR.`
+                ? `Implemented on ${r.output.branch} (${usd(r.costUsd)}).${
+                    implementStopped(r.output)
+                      ? ' Stopped by you: the checks, fix rounds and self-review after it did not run.'
+                      : ''
+                  } Press v to view the changes, o to open the PR.`
                 : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
             );
           },

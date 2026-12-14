@@ -570,7 +570,7 @@ Press `X` on an item to stop Claude's work on it: the run in progress, and anyth
 - **What is kept.** Anything it already finished stays, such as a committed change.
 - **What can't be stopped.** Opening a pull request and discarding an implementation, because stopping them halfway could leave GitHub or git half done.
 
-When a run fails or is stopped, the detail pane says so ("Last run failed" or "Last run stopped") and names the key that runs it again. Press `+` first to add instructions for the retry. The note goes once a run on the item works, or when you close the dashboard.
+When a Claude run fails or is stopped, the detail pane says so ("Last run failed" or "Last run stopped") and names the key that runs it again. A refusal before any run (the daily budget, a missing plan) shows only its message: trying again won't help until that changes. If you stop an implementation after Claude committed its change, the change is kept: the run reports it as implemented and says the checks, fix rounds and self-review after the stop did not run. Press `+` first to add instructions for the retry. The note goes once a run on the item works, or when you close the dashboard.
 
 ### Review Claude's suggested notes
 

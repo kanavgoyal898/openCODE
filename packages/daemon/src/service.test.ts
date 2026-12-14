@@ -883,6 +883,29 @@ describe('handlers', () => {
     expect(itemEvents(h.db, item!.id, 'job.cancelled')).toHaveLength(1);
   });
 
+  it('jobs.cancel drops a queued plan with the same stop a running one ends with', async () => {
+    await call('repos.add', { owner: 'octo', name: 'repo' });
+    await settle();
+    const [a, b] = listItems(h.db);
+    let started!: () => void;
+    const running = new Promise<void>((r) => (started = r));
+    let finish!: () => void;
+    const plain = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      started();
+      await new Promise<void>((r) => (finish = r));
+      return plain(o);
+    });
+    const first = call('analyze.plan', { itemId: a!.id });
+    await running;
+    const queued = call('analyze.plan', { itemId: b!.id }); // waits behind the first in the repo
+    expect(await call('jobs.cancel', { itemId: b!.id })).toEqual({ stopped: 1 });
+    // A stop, as the dashboard shows it ("Last run stopped"), not an internal error.
+    await expect(queued).rejects.toMatchObject({ name: 'ClaudeRunError', subtype: 'cancelled' });
+    finish();
+    await first;
+  });
+
   it("passes the user's one-off instructions to triage and plan, and never merges two different requests", async () => {
     await call('repos.add', { owner: 'octo', name: 'repo' });
     await settle();
