@@ -105,13 +105,23 @@ describe('dashboard state', () => {
 });
 
 describe('toasts', () => {
+  it("a refusal (not an action's failure) is not kept beside a later result", () => {
+    let s = reducer(initialState, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
+    s = reducer(s, { type: 'toast', text: 'Plan ready ($0.12).', tone: 'success', outcome: true });
+    expect(s.toast).toEqual({ text: 'Plan ready ($0.12).', tone: 'success', outcome: true });
+  });
   it('a later result never wipes an error that still shows: it keeps it beside, once', () => {
-    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error' });
-    s = reducer(s, { type: 'toast', text: 'octo/repo#2: bug', tone: 'success' });
-    expect(s.toast).toEqual({ text: 'octo/repo#2: bug', tone: 'success', also: 'Posting failed' });
+    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'octo/repo#2: bug', tone: 'success', outcome: true });
+    expect(s.toast).toEqual({
+      text: 'octo/repo#2: bug',
+      tone: 'success',
+      also: 'Posting failed',
+      outcome: true,
+    });
     // One toast later it goes: no nesting, no growing.
-    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success' });
-    expect(s.toast).toEqual({ text: 'octo/repo#3: docs', tone: 'success' });
+    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success', outcome: true });
+    expect(s.toast).toEqual({ text: 'octo/repo#3: docs', tone: 'success', outcome: true });
     s = reducer(s, { type: 'clearToast' });
     s = reducer(s, { type: 'toast', text: 'Saved', tone: 'success' });
     expect(s.toast).toEqual({ text: 'Saved', tone: 'success' });

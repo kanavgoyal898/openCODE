@@ -143,8 +143,11 @@ export interface UiState {
   /** The applied filter ('' = none). */
   filter: string;
   mode: Mode;
-  /** `also`: an error it replaced while still on screen, shown beside it (for one toast). */
-  toast: { text: string; tone: Tone; also?: string } | null;
+  /**
+   * `also`: an action's error it replaced while still on screen, shown beside it (for one toast).
+   * `outcome`: the toast reports how an action ended, not a refusal or a hint.
+   */
+  toast: { text: string; tone: Tone; also?: string; outcome?: true } | null;
   /**
    * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
    * other action (one at a time). `since` (ms) is for the elapsed time beside it.
@@ -206,7 +209,7 @@ export type Action =
   | { type: 'setFilter'; filter: string }
   | { type: 'mode'; mode: Mode }
   | { type: 'promptInput'; value: string }
-  | { type: 'toast'; text: string; tone?: Tone }
+  | { type: 'toast'; text: string; tone?: Tone; outcome?: boolean }
   | { type: 'clearToast' }
   | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
   /**
@@ -283,9 +286,11 @@ export function reducer(s: UiState, a: Action): UiState {
     case 'toast': {
       const tone = a.tone ?? 'info';
       // Actions on several items finish in any order: an error still on screen stays beside.
-      if (s.toast?.tone === 'error' && tone !== 'error')
-        return { ...s, toast: { text: a.text, tone, also: s.toast.text } };
-      return { ...s, toast: { text: a.text, tone } };
+      const toast: NonNullable<UiState['toast']> = { text: a.text, tone };
+      if (a.outcome) toast.outcome = true;
+      // Only a failed action: a refusal ("Still working on ...") is not worth keeping.
+      if (s.toast?.tone === 'error' && s.toast.outcome && tone !== 'error') toast.also = s.toast.text;
+      return { ...s, toast };
     }
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;

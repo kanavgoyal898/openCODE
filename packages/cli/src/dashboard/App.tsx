@@ -817,7 +817,7 @@ export function Dashboard(props: DashboardProps) {
       } finally {
         busy.current.delete(slot);
         dispatch({ type: 'busy', slot, text: null });
-        if (outcome) toast(...outcome);
+        if (outcome) dispatch({ type: 'toast', text: outcome[0], tone: outcome[1], outcome: true });
         refresh();
       }
     },
