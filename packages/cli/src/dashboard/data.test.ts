@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RpcError, RpcErrorCode } from '@opencode/core/rpc';
 import { loadLists } from './data.js';
 import type { WireItem } from './model.js';
 
@@ -33,5 +34,19 @@ describe('loadLists', () => {
       limit: 5000,
     });
     expect(r).toEqual({ active: top, groups: { backlog } });
+  });
+
+  it('reads list by list from an older daemon without items.lists', async () => {
+    const call = vi.fn(async (method: string, p: { status: string[] }) => {
+      if (method === 'items.lists') throw new RpcError(RpcErrorCode.MethodNotFound, 'Method not found');
+      return p.status.includes('backlog') ? [item(3, 'issue', 'backlog')] : [item(1, 'issue', 'triaged')];
+    });
+    const r = await loadLists(call as never, 1, 'issue', ['backlog']);
+    expect(r.active.map((i) => i.id)).toEqual([1]);
+    expect(r.groups.backlog!.map((i) => i.id)).toEqual([3]);
+    expect(call).toHaveBeenCalledWith(
+      'items.list',
+      expect.objectContaining({ status: ['backlog'], kind: 'issue' }),
+    );
   });
 });

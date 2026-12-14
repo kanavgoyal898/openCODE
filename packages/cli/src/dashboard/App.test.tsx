@@ -654,6 +654,35 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a list read that answers late never undoes a newer one', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let slow = true;
+    c.call = (async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'items.lists' && slow) {
+        slow = false; // only the read for opening the Backlog
+        const r = await call(method, params); // read now, answered after the newer read
+        await new Promise((res) => setTimeout(res, 400));
+        return r;
+      }
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press(KEY.down, KEY.enter); // opens the Backlog: a read that answers late
+    // Meanwhile #1 moves to the top list, and closing the Backlog reads the lists again.
+    const other = await daemon.control.connect();
+    conns.push(other);
+    const item = await other.call<{ id: number }>('items.find', { repoId: 1, number: 1 });
+    await other.call('items.update', { id: item.id, patch: { status: 'triaged' } });
+    await ui.press(KEY.enter);
+    await ui.waitFor('Crash on start');
+    await new Promise((r) => setTimeout(r, 700)); // the late answer has come in
+    expect(ui.screen()).toContain('Crash on start'); // still in the top list
+    ui.app.unmount();
+  });
+
   it('plans, then posts the draft only after showing it and getting y', async () => {
     await addRepo();
     const ui = mount();

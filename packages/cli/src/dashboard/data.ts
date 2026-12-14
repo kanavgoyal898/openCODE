@@ -260,11 +260,19 @@ export async function loadLists(
   kind: ItemKind,
   open: readonly GroupKey[],
 ): Promise<{ active: WireItem[]; groups: Partial<Record<GroupKey, WireItem[]>> }> {
-  const [active, ...groups] = await call<WireItem[][]>('items.lists', {
-    repoId,
-    lists: [{ status: [...ACTIVE_STATUSES] }, ...open.map((g) => ({ status: GROUPS[g].statuses, kind }))],
-    limit: MAX_ITEMS,
-  });
+  const [active, ...groups] =
+    (await call<WireItem[][]>('items.lists', {
+      repoId,
+      lists: [{ status: [...ACTIVE_STATUSES] }, ...open.map((g) => ({ status: GROUPS[g].statuses, kind }))],
+      limit: MAX_ITEMS,
+    }).catch(
+      // An older daemon (until restarted): list by list, as before, with the gap this closes.
+      optional(null),
+    )) ??
+    (await Promise.all([
+      loadItems(call, repoId, { statuses: ACTIVE_STATUSES }),
+      ...open.map((g) => loadItems(call, repoId, { statuses: GROUPS[g].statuses, kind })),
+    ]));
   return { active: active!, groups: Object.fromEntries(open.map((g, i) => [g, groups[i]!])) };
 }
 
