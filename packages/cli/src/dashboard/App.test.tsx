@@ -613,6 +613,83 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a busy item opens no dialog, and a late view never replaces an open dialog', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    for (const key of ['a', 'd', 'Z']) {
+      await ui.press(key); // refused before the dialog opens, not after y
+      await ui.waitFor('Still working on octo/repo#1.');
+      expect(ui.screen()).not.toMatch(/Post this|Discard draft|Undo the latest/);
+    }
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // Spend answers late: the dialog opened meanwhile stays.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'cost.summary') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('c', 'd');
+    await ui.waitFor('Discard draft #');
+    await new Promise((r) => setTimeout(r, 700));
+    expect(ui.screen()).toContain('Discard draft #');
+    expect(ui.screen()).not.toContain('Claude spend');
+    await ui.press('n');
+    await ui.waitFor('Not opened while another dialog is open: press c again.');
+    ui.app.unmount();
+  });
+
+  it('repo actions wait for a removal; a slow poll blocks neither its items nor other keys', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let slow = '';
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === slow) await new Promise((r) => setTimeout(r, 500));
+      return call(method, params);
+    }) as typeof c.call;
+    // A poll in progress: the repo can't be removed under it, but its items still take keys.
+    slow = 'repos.poll';
+    await ui.press(KEY.left, 'u');
+    await ui.waitFor('⋯ Polling octo/repo');
+    await ui.press('R');
+    await ui.waitFor('Still working on octo/repo: wait for it, or stop it (X) first.');
+    expect(ui.screen()).not.toContain('Stop watching octo/repo?');
+    await ui.press(KEY.right, KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('t');
+    await ui.waitFor('octo/repo#1: ');
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // A removal in progress: the repo takes no poll or pause meanwhile.
+    slow = 'repos.remove';
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Stop watching octo/repo?');
+    await ui.press('y', ' ');
+    await ui.waitFor('Still working on octo/repo.');
+    await ui.waitFor('Stopped watching octo/repo.');
+    const after = await daemon.control.connect();
+    expect(await after.call<unknown[]>('repos.list')).toEqual([]);
+    after.close();
+    ui.app.unmount();
+  });
+
   it('X stops the run on the item, only after y, and the detail offers to run it again', async () => {
     await addRepo();
     const ui = mount();

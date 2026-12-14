@@ -613,8 +613,6 @@ export function Dashboard(props: DashboardProps) {
     });
   }, [load, memRepoId, tick, toast]);
   /** The current mode, for async work that must not act after the user moved on. */
-  const modeRef = useRef(ui.mode);
-  modeRef.current = ui.mode;
   const memData = memory && memory.repoId === memRepoId ? memory.data : null;
   const memNotes: MemoryNote[] = useMemo(
     () => (memData && memMode ? memoryEntries(memData, memMode.itemId) : []),
@@ -775,6 +773,8 @@ export function Dashboard(props: DashboardProps) {
   // ------------------------------------------------------------ actions
 
   const busy = useRef(new Set<string>());
+  /** Repos (`owner/name`) being removed: their items take no new action meanwhile. */
+  const removing = useRef(new Set<string>());
   /**
    * Run a daemon action, report its outcome, then refresh. One at a time per item (`on.ref`), so a
    * second key on a busy item is refused (staged instructions reach one run only); other items and
@@ -791,9 +791,8 @@ export function Dashboard(props: DashboardProps) {
       const slot = on?.ref ?? '';
       if (busy.current.has(slot))
         return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
-      // A repo being removed (its slot is `owner/name`) takes no new action on its items.
       const repoOf = on?.ref.includes('#') ? on.ref.slice(0, on.ref.indexOf('#')) : undefined;
-      if (repoOf && busy.current.has(repoOf))
+      if (repoOf && removing.current.has(repoOf))
         return toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
       const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
       busy.current.add(slot);
@@ -824,8 +823,9 @@ export function Dashboard(props: DashboardProps) {
     },
     [conn, toast, refresh],
   );
-  /** An item of this repo (`owner/name`) that has an action running, if any. */
-  const busyIn = (repoRef: string) => Object.keys(ui.busy).find((slot) => slot.startsWith(`${repoRef}#`));
+  /** The repo (`owner/name`) or an item of it with an action running, if any. */
+  const busyIn = (repoRef: string) =>
+    Object.keys(ui.busy).find((slot) => slot === repoRef || slot.startsWith(`${repoRef}#`));
   const modeNow = useRef(ui.mode);
   modeNow.current = ui.mode;
   /**
@@ -1064,14 +1064,17 @@ export function Dashboard(props: DashboardProps) {
         const busyHere = busyIn(c.ref);
         if (busyHere)
           return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
+        // Its own slot waits for the repo's actions (poll, notes, profile); `removing` refuses
+        // new actions on its items meanwhile.
+        removing.current.add(c.ref);
         return act(
           `Removing ${c.ref}`,
           async (conn) => {
             await conn.call('repos.remove', { id: c.repoId, purge: false });
             return `Stopped watching ${c.ref}.`;
           },
-          { ref: c.ref }, // its own slot: its items take no new action meanwhile
-        );
+          { ref: c.ref },
+        ).finally(() => removing.current.delete(c.ref));
       }
       case 'undoRefine':
         return act(
@@ -1097,19 +1100,27 @@ export function Dashboard(props: DashboardProps) {
           { ref: c.ref },
         );
       case 'deleteNote':
-        return act('Deleting the note', async (conn) => {
-          await conn.call('notes.delete', { id: c.noteId });
-          return `Deleted note #${c.noteId}. It is no longer added to prompts.`;
-        });
+        return act(
+          'Deleting the note',
+          async (conn) => {
+            await conn.call('notes.delete', { id: c.noteId });
+            return `Deleted note #${c.noteId}. It is no longer added to prompts.`;
+          },
+          { ref: c.back.repo },
+        );
       case 'rebuildProfile':
-        return act(`Rebuilding the profile of ${c.repo} (this can take a few minutes)`, async (conn) => {
-          const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
-            'profile.rebuild',
-            // Confirmed: rebuild now, even when the profile looks current (the dialog said so).
-            { repoId: c.repoId, force: true },
-          );
-          return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
-        });
+        return act(
+          `Rebuilding the profile of ${c.repo} (this can take a few minutes)`,
+          async (conn) => {
+            const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
+              'profile.rebuild',
+              // Confirmed: rebuild now, even when the profile looks current (the dialog said so).
+              { repoId: c.repoId, force: true },
+            );
+            return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
+          },
+          { ref: c.repo },
+        );
     }
   };
 
@@ -1184,21 +1195,26 @@ export function Dashboard(props: DashboardProps) {
         const md = await editInEditor(p.profileMd, `${m.repo.replace('/', '-')}-profile.md`);
         if (md === undefined) return;
         if (!md.trim()) return toast('The profile is empty; nothing saved.', 'error');
-        await act('Saving the profile', async (c) => {
-          await c.call('profile.update', { repoId: m.repoId, profileMd: md });
-          return 'Saved your profile. Automatic refreshes will not overwrite it.';
-        });
+        await act(
+          'Saving the profile',
+          async (c) => {
+            await c.call('profile.update', { repoId: m.repoId, profileMd: md });
+            return 'Saved your profile. Automatic refreshes will not overwrite it.';
+          },
+          { ref: m.repo },
+        );
       })();
     }
     if (input === 'R') {
-      return void act('Loading the budget', async (c) => {
-        const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
-        // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
-        const now = modeRef.current;
-        if (now.type !== 'memory' || now.repoId !== m.repoId) return;
-        dispatch({
-          type: 'mode',
-          mode: {
+      return void act(
+        'Loading the budget',
+        async (c) => {
+          const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
+          // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
+          const now = modeNow.current;
+          if (now.type !== 'memory' || now.repoId !== m.repoId)
+            return `Not opened: open the Memory view of ${m.repo} and press R again.`;
+          const mode: Mode = {
             type: 'confirm',
             confirm: {
               type: 'rebuildProfile',
@@ -1208,9 +1224,12 @@ export function Dashboard(props: DashboardProps) {
               capUsd: cfg.budget.perRunUsd,
               back: m,
             },
-          },
-        });
-      });
+          };
+          modeNow.current = mode; // now, not at the next render, as in openWhenFree
+          dispatch({ type: 'mode', mode });
+        },
+        { ref: m.repo },
+      );
     }
     if (!note)
       return input === 'y' || input === 'x' || input === 'e' || input === 'd'
@@ -1219,17 +1238,25 @@ export function Dashboard(props: DashboardProps) {
     const suggested = note.status === 'suggested';
     if (input === 'y') {
       if (!suggested) return toast('Already in use. y accepts a suggested note.');
-      return void act('Accepting the note', async (c) => {
-        await c.call('notes.accept', { id: note.id });
-        return `Accepted note #${note.id}: it is used from the next run.`;
-      });
+      return void act(
+        'Accepting the note',
+        async (c) => {
+          await c.call('notes.accept', { id: note.id });
+          return `Accepted note #${note.id}: it is used from the next run.`;
+        },
+        { ref: m.repo },
+      );
     }
     if (input === 'x') {
       if (!suggested) return toast('x dismisses a suggested note; d deletes one in use.');
-      return void act('Dismissing the note', async (c) => {
-        await c.call('notes.dismiss', { id: note.id });
-        return `Dismissed note #${note.id}. It won't be suggested again.`;
-      });
+      return void act(
+        'Dismissing the note',
+        async (c) => {
+          await c.call('notes.dismiss', { id: note.id });
+          return `Dismissed note #${note.id}. It won't be suggested again.`;
+        },
+        { ref: m.repo },
+      );
     }
     if (input === 'e') {
       return void (async () => {
@@ -1237,12 +1264,16 @@ export function Dashboard(props: DashboardProps) {
         const body = text?.trim();
         if (text === undefined) return;
         if (!body) return toast('The note is empty; nothing saved.', 'error');
-        await act(suggested ? 'Accepting the note' : 'Saving the note', async (c) => {
-          await c.call(suggested ? 'notes.accept' : 'notes.update', { id: note.id, body });
-          return suggested
-            ? `Accepted your version of note #${note.id}: it is used from the next run.`
-            : `Saved note #${note.id}.`;
-        });
+        await act(
+          suggested ? 'Accepting the note' : 'Saving the note',
+          async (c) => {
+            await c.call(suggested ? 'notes.accept' : 'notes.update', { id: note.id, body });
+            return suggested
+              ? `Accepted your version of note #${note.id}: it is used from the next run.`
+              : `Saved note #${note.id}.`;
+          },
+          { ref: m.repo },
+        );
       })();
     }
     if (input === 'd') {
@@ -1272,14 +1303,18 @@ export function Dashboard(props: DashboardProps) {
     if (prompt === 'filter') return dispatch({ type: 'setFilter', filter: value });
     if (!value.trim()) return;
     if (prompt === 'note' && note) {
-      return act('Adding the note', async (c) => {
-        const n = await c.call<{ id: number }>('notes.add', {
-          repoId: note.repoId,
-          itemId: note.itemId,
-          body: value.trim(),
-        });
-        return `Added note #${n.id}. It goes into every prompt for this ${note.itemId === null ? 'repo' : 'item'}.`;
-      });
+      return act(
+        'Adding the note',
+        async (c) => {
+          const n = await c.call<{ id: number }>('notes.add', {
+            repoId: note.repoId,
+            itemId: note.itemId,
+            body: value.trim(),
+          });
+          return `Added note #${n.id}. It goes into every prompt for this ${note.itemId === null ? 'repo' : 'item'}.`;
+        },
+        { ref: note.back.repo },
+      );
     }
     if (prompt === 'addRepo') {
       const m = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(value.trim());
@@ -1310,6 +1345,11 @@ export function Dashboard(props: DashboardProps) {
   /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
   /** A busy item takes no second action: refused before an editor opens, so no edit is lost. */
   const refuseBusy = (ref: string) => {
+    const repoOf = ref.includes('#') ? ref.slice(0, ref.indexOf('#')) : undefined;
+    if (repoOf && removing.current.has(repoOf)) {
+      toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
+      return true;
+    }
     if (!busy.current.has(ref)) return false;
     toast(`Still working on ${ref}.`, 'error');
     return true;
@@ -1466,9 +1506,8 @@ export function Dashboard(props: DashboardProps) {
           budget: { spentUsd: number; limitUsd: number | null };
           claudeLimits?: WireClaudeLimits | null;
         }>('cost.summary');
-        dispatch({
-          type: 'mode',
-          mode: {
+        return openWhenFree(
+          {
             type: 'view',
             title: 'Claude spend',
             lines: [
@@ -1483,7 +1522,8 @@ export function Dashboard(props: DashboardProps) {
               'Change the budget with `opencode config set budget.dailyUsd <usd|off>`.',
             ],
           },
-        });
+          'Not opened while another dialog is open: press c again.',
+        );
       });
     }
 
@@ -1491,21 +1531,32 @@ export function Dashboard(props: DashboardProps) {
     if ((input === 'u' || input === ' ' || input === 'R') && repo && !repoUnderCursor)
       return toast("Select a repository: enter shows or hides this owner's repositories.");
     if (input === 'u' && repo) {
-      return void act(`Polling ${repo.owner}/${repo.name}`, async (c) => {
-        const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
-          id: repo.id,
-        });
-        return r.status === 'not-modified'
-          ? `${repo.owner}/${repo.name}: no changes on GitHub.`
-          : `${repo.owner}/${repo.name}: ${r.imported} new or updated, ${r.queued} queued for triage.`;
-      });
+      return void act(
+        `Polling ${repo.owner}/${repo.name}`,
+        async (c) => {
+          const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
+            id: repo.id,
+          });
+          return r.status === 'not-modified'
+            ? `${repo.owner}/${repo.name}: no changes on GitHub.`
+            : `${repo.owner}/${repo.name}: ${r.imported} new or updated, ${r.queued} queued for triage.`;
+        },
+        { ref: `${repo.owner}/${repo.name}` },
+      );
     }
     if (input === ' ' && repo) {
       const paused = !repo.settings.paused;
-      return void act(paused ? 'Pausing' : 'Resuming', async (c) => {
-        await c.call('repos.update', { id: repo.id, patch: { settings: { paused: paused ? true : null } } });
-        return `${paused ? 'Paused' : 'Resumed'} ${repo.owner}/${repo.name}.`;
-      });
+      return void act(
+        paused ? 'Pausing' : 'Resuming',
+        async (c) => {
+          await c.call('repos.update', {
+            id: repo.id,
+            patch: { settings: { paused: paused ? true : null } },
+          });
+          return `${paused ? 'Paused' : 'Resumed'} ${repo.owner}/${repo.name}.`;
+        },
+        { ref: `${repo.owner}/${repo.name}` },
+      );
     }
     if (input === 'R' && repo) {
       const busyHere = busyIn(`${repo.owner}/${repo.name}`);
@@ -1600,6 +1651,7 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       const draft = postableDraft(d);
       if (!draft) return toast('No draft to post. Press p to plan first.');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1656,6 +1708,7 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       const draft = postableDraft(d) ?? prDraft(d);
       if (!draft) return toast('No draft to discard.');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: { type: 'confirm', confirm: { type: 'discardDraft', draftId: draft.id, ref: itemRef(d.item) } },
@@ -1790,14 +1843,14 @@ export function Dashboard(props: DashboardProps) {
       if (!d.impl) return toast('Nothing implemented yet (i).');
       return void act('Loading the diff', async (c) => {
         const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
-        dispatch({
-          type: 'mode',
-          mode: {
+        return openWhenFree(
+          {
             type: 'view',
             title: `Changes on ${line1(d.impl!.branch)}`,
             lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
           },
-        });
+          `Not opened while another dialog is open: select ${itemRef(d.item)} and press v again.`,
+        );
       });
     }
     if (input === 'o') {
@@ -1807,6 +1860,7 @@ export function Dashboard(props: DashboardProps) {
       if (!workable(d)) return toast('Pull requests are opened only for open issues.');
       const draft = prDraft(d);
       if (!draft) return toast('No pull request description; re-run the implementation.', 'error');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1841,6 +1895,7 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       const latest = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!latest) return toast('No plan yet.');
+      if (refuseBusy(itemRef(d.item))) return;
       if (input === 'Z') {
         if (latest.stage !== 'refine') return toast('The latest plan is not a refinement: nothing to undo.');
         const before = d.analyses.find(
