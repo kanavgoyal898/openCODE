@@ -144,10 +144,11 @@ export interface UiState {
   filter: string;
   mode: Mode;
   toast: { text: string; tone: Tone } | null;
-  /** Something is running (an analysis, a post); shown in the status line. */
-  busy: string | null;
-  /** When `busy` started (ms), for the elapsed time beside it. */
-  busySince: number | null;
+  /**
+   * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
+   * other action (one at a time). `since` (ms) is for the elapsed time beside it.
+   */
+  busy: Record<string, { text: string; since: number }>;
   /** `+`: the user's instructions for the next Claude run on an item, by item id (ADR 0017). */
   staged: Record<number, string>;
   /** The latest run on an item that failed or was stopped, until one works (this session only). */
@@ -173,8 +174,7 @@ export const initialState: UiState = {
   filter: '',
   mode: { type: 'normal' },
   toast: null,
-  busy: null,
-  busySince: null,
+  busy: {},
   staged: {},
   lastRun: {},
 };
@@ -200,7 +200,7 @@ export type Action =
   | { type: 'promptInput'; value: string }
   | { type: 'toast'; text: string; tone?: Tone }
   | { type: 'clearToast' }
-  | { type: 'busy'; text: string | null; at?: number }
+  | { type: 'busy'; slot: string; text: string | null; at?: number }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -276,8 +276,11 @@ export function reducer(s: UiState, a: Action): UiState {
       return { ...s, toast: { text: a.text, tone: a.tone ?? 'info' } };
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;
-    case 'busy':
-      return { ...s, busy: a.text, busySince: a.text === null ? null : (a.at ?? s.busySince) };
+    case 'busy': {
+      const { [a.slot]: old, ...rest } = s.busy;
+      if (a.text === null) return old ? { ...s, busy: rest } : s;
+      return { ...s, busy: { ...rest, [a.slot]: { text: a.text, since: a.at ?? old?.since ?? 0 } } };
+    }
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
@@ -296,8 +299,14 @@ export function reducer(s: UiState, a: Action): UiState {
   }
 }
 
-/** The status line while something runs: what, and for how long. Null when nothing runs. */
-export function busyLine(s: Pick<UiState, 'busy' | 'busySince'>, now: number): string | null {
-  if (s.busy === null) return null;
-  return s.busySince === null ? `⋯ ${s.busy}…` : `⋯ ${s.busy} · ${elapsed(now - s.busySince)}…`;
+/**
+ * The status line while something runs: the newest action, for how long, and how many others run.
+ * Null when nothing runs.
+ */
+export function busyLine(s: Pick<UiState, 'busy'>, now: number): string | null {
+  const all = Object.values(s.busy).sort((a, b) => b.since - a.since);
+  const newest = all[0];
+  if (!newest) return null;
+  const more = all.length > 1 ? ` (+${all.length - 1} more running)` : '';
+  return `⋯ ${newest.text} · ${elapsed(now - newest.since)}…${more}`;
 }

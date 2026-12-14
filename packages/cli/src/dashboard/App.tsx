@@ -211,12 +211,13 @@ export function Dashboard(props: DashboardProps) {
   // While an action runs, its elapsed time in the status line counts every second. A clock of its
   // own, so the per-minute views (detail, memory) aren't rebuilt each second.
   const [busyClock, setBusyClock] = useState(() => Date.now());
+  const running = Object.keys(ui.busy).length > 0;
   useEffect(() => {
-    if (ui.busy === null) return;
+    if (!running) return;
     const t = setInterval(() => setBusyClock(Date.now()), 1_000);
     t.unref?.();
     return () => clearInterval(t);
-  }, [ui.busy]);
+  }, [running]);
 
   // ------------------------------------------------------------ connection
 
@@ -686,6 +687,11 @@ export function Dashboard(props: DashboardProps) {
   const itemsWidth = layout.items;
   const detailWidth = layout.detail;
   const detailCols = detailWidth - 4;
+  /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
+  const itemRef = (i: WireItem) => {
+    const r = repos.find((x) => x.id === i.repoId);
+    return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
+  };
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
@@ -695,6 +701,7 @@ export function Dashboard(props: DashboardProps) {
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
+              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)]!.text } : {}),
               allComments,
             }),
             detailCols,
@@ -719,6 +726,7 @@ export function Dashboard(props: DashboardProps) {
       allComments,
       ui.staged,
       ui.lastRun,
+      ui.busy,
     ],
   );
   const viewLines: Line[] = useMemo(
@@ -765,15 +773,26 @@ export function Dashboard(props: DashboardProps) {
 
   // ------------------------------------------------------------ actions
 
-  const busy = useRef(false);
-  /** Run one daemon action at a time, report its outcome, then refresh. */
+  const busy = useRef(new Set<string>());
+  /**
+   * Run a daemon action, report its outcome, then refresh. One at a time per item (`on.ref`), so a
+   * second key on a busy item is refused (staged instructions reach one run only); other items and
+   * actions that aren't about an item (one at a time among themselves) go on meanwhile.
+   */
   const act = useCallback(
-    /** `run`: a Claude run on an item; its failure is kept for the retry hint, with the key. */
-    async (label: string, fn: (c: Conn) => Promise<string | void>, run?: { itemId: number; key: string }) => {
+    /** `on.key`: a Claude run on the item; its failure is kept for the retry hint, with the key. */
+    async (
+      label: string,
+      fn: (c: Conn) => Promise<string | void>,
+      on?: { ref: string; itemId?: number; key?: string },
+    ) => {
       if (!conn) return toast('Not connected to the daemon.', 'error');
-      if (busy.current) return toast('Still working on the last action.', 'error');
-      busy.current = true;
-      dispatch({ type: 'busy', text: label, at: Date.now() });
+      const slot = on?.ref ?? '';
+      if (busy.current.has(slot))
+        return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
+      const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
+      busy.current.add(slot);
+      dispatch({ type: 'busy', slot, text: label, at: Date.now() });
       try {
         const msg = await fn(conn);
         if (msg) toast(msg, 'success');
@@ -788,8 +807,8 @@ export function Dashboard(props: DashboardProps) {
           dispatch({ type: 'lastRun', itemId: run.itemId, failed: { stopped, message, key: run.key } });
         }
       } finally {
-        busy.current = false;
-        dispatch({ type: 'busy', text: null });
+        busy.current.delete(slot);
+        dispatch({ type: 'busy', slot, text: null });
         refresh();
       }
     },
@@ -818,11 +837,6 @@ export function Dashboard(props: DashboardProps) {
     r.supersededBy
       ? ` That was an earlier ${what}: a newer one is current.${instructions ? ' Your instructions stay staged: change them (+) to run again.' : ''}`
       : '';
-  /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
-  const itemRef = (i: WireItem) => {
-    const r = repos.find((x) => x.id === i.repoId);
-    return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
-  };
   const needItem = (): WireItem | undefined => {
     if (!selected) toast('Select an issue or pull request first.');
     return selected;
@@ -839,35 +853,39 @@ export function Dashboard(props: DashboardProps) {
     dispatch({ type: 'mode', mode: 'back' in c ? c.back : { type: 'normal' } });
     switch (c.type) {
       case 'post':
-        return act(`Posting to ${c.ref}`, async (conn) => {
-          try {
-            // The hash pins the exact text shown in the dialog: if it changed, nothing is posted.
-            const r = await conn.call<{ url: string }>('drafts.post', {
-              id: c.draftId,
-              bodyHash: draftBodyHash(c.body),
-              force: c.force,
-            });
-            return `Posted to ${c.ref}: ${r.url}`;
-          } catch (err) {
-            if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
-              dispatch({
-                type: 'mode',
-                mode: {
-                  type: 'view',
-                  title: 'An earlier attempt to post may already be on GitHub',
-                  lines: [
-                    err.message,
-                    '',
-                    'Check the item on GitHub (g). If the comment is not there, run',
-                    `  opencode draft post ${c.draftId} --force`,
-                  ],
-                },
+        return act(
+          `Posting to ${c.ref}`,
+          async (conn) => {
+            try {
+              // The hash pins the exact text shown in the dialog: if it changed, nothing is posted.
+              const r = await conn.call<{ url: string }>('drafts.post', {
+                id: c.draftId,
+                bodyHash: draftBodyHash(c.body),
+                force: c.force,
               });
-              return;
+              return `Posted to ${c.ref}: ${r.url}`;
+            } catch (err) {
+              if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
+                dispatch({
+                  type: 'mode',
+                  mode: {
+                    type: 'view',
+                    title: 'An earlier attempt to post may already be on GitHub',
+                    lines: [
+                      err.message,
+                      '',
+                      'Check the item on GitHub (g). If the comment is not there, run',
+                      `  opencode draft post ${c.draftId} --force`,
+                    ],
+                  },
+                });
+                return;
+              }
+              throw err;
             }
-            throw err;
-          }
-        });
+          },
+          { ref: c.ref },
+        );
       case 'fileIssue':
         return act(`Filing an issue in ${c.repo}`, async (conn) => {
           try {
@@ -899,10 +917,14 @@ export function Dashboard(props: DashboardProps) {
           }
         });
       case 'discardDraft':
-        return act('Discarding the draft', async (conn) => {
-          await conn.call('drafts.discard', { id: c.draftId });
-          return `Discarded draft #${c.draftId}. Nothing was posted.`;
-        });
+        return act(
+          'Discarding the draft',
+          async (conn) => {
+            await conn.call('drafts.discard', { id: c.draftId });
+            return `Discarded draft #${c.draftId}. Nothing was posted.`;
+          },
+          { ref: c.ref },
+        );
       case 'implement':
         return act(
           `Implementing ${c.ref} (this can take a while)`,
@@ -928,7 +950,7 @@ export function Dashboard(props: DashboardProps) {
                 : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
             );
           },
-          { itemId: c.itemId, key: 'i' },
+          { ref: c.ref, itemId: c.itemId, key: 'i' },
         );
       case 'reproduce':
         return act(
@@ -952,31 +974,39 @@ export function Dashboard(props: DashboardProps) {
               ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction', c.instructions)} See the detail pane.${suggestedToast(r)}`
               : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
           },
-          { itemId: c.itemId, key: 'b' },
+          { ref: c.ref, itemId: c.itemId, key: 'b' },
         );
       case 'runChecks':
-        return act('Running the checks', async (conn) => {
-          const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
-            'implement.check',
-            { itemId: c.itemId, checksHash: c.checksHash },
-          );
-          const failed = failedCheckKinds(checks);
-          if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
-          const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
-          return `All checks passed (${checks
-            .filter((k) => k.exitCode === 0)
-            .map((k) => k.kind)
-            .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
-        });
+        return act(
+          'Running the checks',
+          async (conn) => {
+            const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
+              'implement.check',
+              { itemId: c.itemId, checksHash: c.checksHash },
+            );
+            const failed = failedCheckKinds(checks);
+            if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
+            const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
+            return `All checks passed (${checks
+              .filter((k) => k.exitCode === 0)
+              .map((k) => k.kind)
+              .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
+          },
+          { ref: c.ref },
+        );
       case 'openPr':
-        return act(`Opening a pull request for ${c.ref}`, async (conn) => {
-          const r = await conn.call<{ url: string; reused: boolean; warning?: string }>('pr.open', {
-            itemId: c.itemId,
-            bodyHash: draftBodyHash(c.body),
-            draft: variant === 'draft',
-          });
-          return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
-        });
+        return act(
+          `Opening a pull request for ${c.ref}`,
+          async (conn) => {
+            const r = await conn.call<{ url: string; reused: boolean; warning?: string }>('pr.open', {
+              itemId: c.itemId,
+              bodyHash: draftBodyHash(c.body),
+              draft: variant === 'draft',
+            });
+            return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
+          },
+          { ref: c.ref },
+        );
       case 'stopJob':
         // Not through act(): the run it stops is usually the action still in progress.
         if (!conn) return toast('Not connected to the daemon.', 'error');
@@ -996,12 +1026,16 @@ export function Dashboard(props: DashboardProps) {
           return `Stopped watching ${c.ref}.`;
         });
       case 'undoRefine':
-        return act('Undoing the refinement', async (conn) => {
-          const r = await conn.call<{ current: { id: number; stage: string } }>('analyses.undoRefine', {
-            id: c.analysisId,
-          });
-          return `Undone: ${r.current.stage} #${r.current.id} is the current plan again. Drafts are kept as they are.`;
-        });
+        return act(
+          'Undoing the refinement',
+          async (conn) => {
+            const r = await conn.call<{ current: { id: number; stage: string } }>('analyses.undoRefine', {
+              id: c.analysisId,
+            });
+            return `Undone: ${r.current.stage} #${r.current.id} is the current plan again. Drafts are kept as they are.`;
+          },
+          { ref: c.ref },
+        );
       case 'revertEdit':
         return act('Reverting the edit', async (conn) => {
           const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
@@ -1205,16 +1239,20 @@ export function Dashboard(props: DashboardProps) {
     }
     const i = selected;
     if (!i) return;
-    return act(`Refining the plan for ${itemRef(i)}`, async (c) => {
-      const r = await c.call<{ cached: boolean; costUsd: number; suggestions?: unknown[] }>(
-        'analyze.refine',
-        {
-          itemId: i.id,
-          message: value.trim(),
-        },
-      );
-      return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
-    });
+    return act(
+      `Refining the plan for ${itemRef(i)}`,
+      async (c) => {
+        const r = await c.call<{ cached: boolean; costUsd: number; suggestions?: unknown[] }>(
+          'analyze.refine',
+          {
+            itemId: i.id,
+            message: value.trim(),
+          },
+        );
+        return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
+      },
+      { ref: itemRef(i) },
+    );
   };
 
   /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
@@ -1265,10 +1303,14 @@ export function Dashboard(props: DashboardProps) {
     if (normalizeDraftText(body) === draft.body) return toast('No changes.');
     if (!body.trim())
       return toast('The draft is empty; nothing saved. Press d to discard it instead.', 'error');
-    await act('Saving the draft', async (c) => {
-      await c.call('drafts.update', { id: draft.id, body });
-      return `Saved draft #${draft.id}. It stays on your machine until you post it.`;
-    });
+    await act(
+      'Saving the draft',
+      async (c) => {
+        await c.call('drafts.update', { id: draft.id, body });
+        return `Saved draft #${draft.id}. It stays on your machine until you post it.`;
+      },
+      { ref: itemRef(d.item) },
+    );
   };
 
   /** `+`: write the instructions for the next Claude run on the item in $EDITOR (ADR 0017). */
@@ -1434,7 +1476,7 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(i.id, instructions, r);
           return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage', instructions)}`;
         },
-        { itemId: i.id, key: 't' },
+        { ref: itemRef(i), itemId: i.id, key: 't' },
       );
     }
     if (input === 'p' || input === 'P') {
@@ -1459,7 +1501,7 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(i.id, instructions, r);
           return `Plan ready (${cost(r)}).${supersededToast(r, 'plan', instructions)}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
-        { itemId: i.id, key: input },
+        { ref: itemRef(i), itemId: i.id, key: input },
       );
     }
     if (input === 'r') {
@@ -1663,7 +1705,7 @@ export function Dashboard(props: DashboardProps) {
           const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
           return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
         },
-        { itemId: d.item.id, key: 'w' },
+        { ref: itemRef(d.item), itemId: d.item.id, key: 'w' },
       );
     }
     if (input === 'v') {
@@ -1894,7 +1936,7 @@ export function Dashboard(props: DashboardProps) {
 
   const footer = (
     <Box flexDirection="column" width={columns}>
-      <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, ui.busy)}>
+      <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, running)}>
         {busyLine(ui, Math.max(busyClock, Date.now())) ?? (ui.toast ? ui.toast.text : ' ')}
       </Text>
       <Text dimColor wrap="truncate-end">
@@ -2165,7 +2207,7 @@ export function window<T>(list: T[], index: number, height: number): { value: T;
   return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
 }
 
-function toastStyle(tone: string | undefined, busy: string | null) {
+function toastStyle(tone: string | undefined, busy: boolean) {
   if (busy) return { color: 'cyan' };
   return tone === 'error' ? { color: 'red' } : tone === 'success' ? { color: 'green' } : {};
 }

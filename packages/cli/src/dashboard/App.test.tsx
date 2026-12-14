@@ -476,7 +476,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     });
     await ui.press('t');
     await ui.waitFor('Triaging octo/repo#1 with your instructions');
-    await ui.press('p'); // refused ("Still working on the last action", under the busy line)
+    await ui.press('p'); // refused ("Still working on octo/repo#1", under the busy line)
     await new Promise((r) => setTimeout(r, 300));
     release();
     await ui.waitFor('octo/repo#1: ');
@@ -484,6 +484,43 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
     expect(asked).toHaveLength(1);
     expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
+  it('another item can be acted on while one runs; the busy item refuses a second key', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let started!: () => void;
+    const inClaude = new Promise<void>((r) => (started = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      started();
+      await held;
+      return real(o);
+    });
+    await ui.press('p');
+    await inClaude;
+    const s = await ui.waitFor('X  stop it');
+    expect(s).toContain('Planning octo/repo#1');
+    const calls = daemon.runner.mock.calls.length;
+    await ui.press('t'); // the same item: refused (the toast is under the busy line)
+    await new Promise((r) => setTimeout(r, 300));
+    expect(daemon.runner.mock.calls.length).toBe(calls);
+    // Another item meanwhile: the dashboard takes it (the daemon queues it behind the plan, as it
+    // runs one Claude job per repo at a time), and both finish.
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#2');
+    expect(ui.screen()).toContain('(+1 more running)');
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/); // nothing runs any more
+    expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Docs typo'))).toBe(true);
     ui.app.unmount();
   });
 

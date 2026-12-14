@@ -106,11 +106,29 @@ describe('dashboard state', () => {
 
 describe('busy line', () => {
   it('names the action and how long it has run, and the start is kept until it ends', () => {
-    let s = reducer(initialState, { type: 'busy', text: 'Planning octo/repo#1', at: 1_000 });
+    let s = reducer(initialState, { type: 'busy', slot: '', text: 'Planning octo/repo#1', at: 1_000 });
     expect(busyLine(s, 1_000)).toBe('⋯ Planning octo/repo#1 · 0s…');
     expect(busyLine(s, 73_000)).toBe('⋯ Planning octo/repo#1 · 1m 12s…');
-    s = reducer(s, { type: 'busy', text: null });
+    s = reducer(s, { type: 'busy', slot: '', text: null });
     expect(busyLine(s, 73_000)).toBeNull();
+  });
+
+  it('keeps one action per slot: the newest shows, with how many others run', () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'octo/repo#1',
+      text: 'Planning octo/repo#1',
+      at: 1_000,
+    });
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: 'Triaging octo/repo#2', at: 5_000 });
+    s = reducer(s, { type: 'busy', slot: '', text: 'Saving the note', at: 6_000 });
+    expect(busyLine(s, 7_000)).toBe('⋯ Saving the note · 1s… (+2 more running)');
+    s = reducer(s, { type: 'busy', slot: '', text: null });
+    expect(busyLine(s, 7_000)).toBe('⋯ Triaging octo/repo#2 · 2s… (+1 more running)');
+    expect(s.busy['octo/repo#1']).toEqual({ text: 'Planning octo/repo#1', since: 1_000 });
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: null });
+    expect(busyLine(s, 7_000)).toBe('⋯ Planning octo/repo#1 · 6s…');
+    expect(reducer(s, { type: 'busy', slot: 'nope', text: null })).toBe(s);
   });
 
   it('stages instructions per item, and a finished run clears only the text it used', () => {

@@ -561,6 +561,12 @@ For guidance that applies once, press `+` on an item in the dashboard. Write the
 - Background analysis (`analysis.auto`) never uses them, and it keeps your latest triage and plan while the item is unchanged.
 - At most 4000 characters. For guidance every run should get, add a note instead.
 
+### Work on other items while one runs
+
+While Claude works on an item, you can go on with other items and with everything else. The line under the panes shows the newest action and how long it has run, with "(+n more running)" when there are others. The daemon still runs one Claude job per repo at a time, so a run on another item of the same repo waits for its turn.
+
+An item that is busy shows "Running" in its detail, with `X` to stop it. It takes no second action until the first ends: press a key on it meanwhile, and it says "Still working on" the item. That way instructions staged with `+` reach exactly one run.
+
 ### Stop a run, and try again
 
 Press `X` on an item to stop Claude's work on it: the run in progress, and anything queued for the item. It asks first.
