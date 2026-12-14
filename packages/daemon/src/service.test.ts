@@ -894,6 +894,15 @@ describe('handlers', () => {
       { itemId: item!.id, phase: 'starting' },
       { itemId: item!.id, phase: 'building the repo profile' },
       { itemId: item!.id, phase: 'Claude is working' },
+      { itemId: item!.id, phase: 'done' },
+    ]);
+    // A job that fails, or is stopped, ends with its own last phase.
+    events.length = 0;
+    runner.mockRejectedValueOnce(new Error('claude is down'));
+    await expect(call('analyze.triage', { itemId: item!.id, instructions: 'again' })).rejects.toThrow();
+    expect(events.filter(([m]) => m === 'job.progress').at(-1)).toEqual([
+      'job.progress',
+      { itemId: item!.id, phase: 'failed' },
     ]);
   });
 

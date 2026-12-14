@@ -526,7 +526,15 @@ export class DaemonService {
         // Each phase as it starts (`job.progress`), for the dashboard's status of the item.
         const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
         reportProgress({ onProgress }, 'starting'); // like every phase: a failed notify is ignored
-        return run({ ...this.stoppableDeps(signal), onProgress });
+        // The last phase says the job is over, so a client never shows one that has ended.
+        return run({ ...this.stoppableDeps(signal), onProgress }).then(
+          (r) => (reportProgress({ onProgress }, 'done'), r),
+          (err: unknown) => {
+            const stopped = err instanceof ClaudeRunError && err.subtype === 'cancelled';
+            reportProgress({ onProgress }, stopped ? 'stopped' : 'failed');
+            throw err;
+          },
+        );
       },
     });
   }
