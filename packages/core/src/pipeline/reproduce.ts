@@ -168,6 +168,7 @@ export async function reproduceItem(
     const env = { ...implementRunEnv(process.env, ghConfig), ...sandbox.env };
     const exec = sandbox.exec;
     // Setup first, in the same sandbox; a failure stops before any Claude spend.
+    if (setup) reportProgress(deps, 'installing dependencies');
     const setupResult = setup
       ? await runSetup(
           mirror,

@@ -13,7 +13,7 @@ import { recordEvent } from '../store/events.js';
 import type { Item } from '../store/items.js';
 import type { Repo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps } from './analyze.js';
+import { modelFor, reportProgress, type AnalysisDeps } from './analyze.js';
 
 export interface SelfReviewResult {
   analysis: Analysis;
@@ -66,6 +66,7 @@ export async function runSelfReview(
     const parsed = hit && SelfReviewOutputSchema.safeParse(hit.output);
     if (hit && parsed?.success) return { analysis: hit, output: parsed.data, cached: true, costUsd: 0 };
   }
+  reportProgress(deps, 'self-review'); // after the cache: a cached review runs no phase
   const reservation = reserveBudget(db, deps.ledger, {
     dailyUsd: deps.config.budget.dailyUsd,
     perRunUsd: Math.min(deps.config.budget.perRunUsd, c.capUsd ?? Infinity),

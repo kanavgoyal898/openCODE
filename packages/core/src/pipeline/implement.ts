@@ -638,7 +638,6 @@ export async function implementItem(
         // Optional: no failure here may cost the user the implementation.
         try {
           reviewedDiff = await mirror.worktreeDiff(worktree, baseSha);
-          reportProgress(deps, 'self-review');
           r = await runSelfReview(deps, {
             repo,
             item,

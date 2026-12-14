@@ -1447,11 +1447,15 @@ describe('self-review', () => {
     expect(r.analysis.costUsd).toBeCloseTo(0.4); // the review keeps its own record
     expect(r.analysis.outputMd).toContain('## Self-review\n- Ready: 0 must-fix findings');
 
-    // Asking again about the same change is free.
+    // Asking again about the same change is free, and runs no phase.
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
     const again = await reviewImplementation(deps, item.id);
     expect(again).toMatchObject({ cached: true, costUsd: 0 });
     expect(runner).toHaveBeenCalledTimes(2);
+    expect(phases).toEqual([]);
     const forced = await reviewImplementation(deps, item.id, { force: true });
+    expect(phases).toEqual(['self-review']); // asked on its own, it says so too
     expect(forced.cached).toBe(false);
     expect(runner).toHaveBeenCalledTimes(3);
   });

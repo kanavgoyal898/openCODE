@@ -139,6 +139,20 @@ describe('reproduceItem progress', () => {
     await reproduceItem(deps, item.id, { checksHash: checksHash([]) });
     expect(phases).toEqual(['Claude is working', 'running the reproduction']);
   });
+
+  it('reports the setup step first when the repo has one', async () => {
+    plan();
+    updateRepo(h.db, repo.id, { settings: { checks: { setup: 'npm ci' } } });
+    exec.mockImplementation(async (command) =>
+      command === 'npm ci'
+        ? { exitCode: 0, timedOut: false, output: '' }
+        : { exitCode: 1, timedOut: false, output: 'TypeError: boom\n' },
+    );
+    const phases: string[] = [];
+    deps.onProgress = (phase) => phases.push(phase);
+    await reproduceItem(deps, item.id, { checksHash: checksHash([{ kind: 'setup', command: 'npm ci' }]) });
+    expect(phases[0]).toBe('installing dependencies');
+  });
 });
 
 describe('reproduceItem setup step', () => {
