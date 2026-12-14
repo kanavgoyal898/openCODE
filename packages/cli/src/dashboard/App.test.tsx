@@ -24,7 +24,7 @@ import {
   schema,
   STOPPED_MESSAGE,
 } from '@opencode/core';
-import { checksHash } from '@opencode/core/rpc';
+import { checksHash, RpcError, RpcErrorCode } from '@opencode/core/rpc';
 
 const { items } = schema;
 import { confirmContent, Dashboard, window } from './App.js';
@@ -687,6 +687,33 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const after = await daemon.control.connect();
     expect(await after.call<unknown[]>('repos.list')).toEqual([]);
     after.close();
+    ui.app.unmount();
+  });
+
+  it('a blocked post while another dialog is open says how to recover, first, as is', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('a post reply');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method !== 'drafts.post') return call(method, params);
+      await new Promise((r) => setTimeout(r, 400));
+      throw new RpcError(RpcErrorCode.Conflict, 'An earlier attempt to post this draft did not finish.', {
+        type: 'PostBlockedError',
+      });
+    }) as typeof c.call;
+    await ui.press('a');
+    await ui.waitFor('Post this comment publicly');
+    await ui.press('y', '?'); // help is open when the answer comes
+    await new Promise((r) => setTimeout(r, 700));
+    await ui.press(KEY.esc);
+    const s = await ui.waitFor('It may already be on GitHub: check octo/repo#1 (g).');
+    expect(s).not.toContain('Unexpected error');
     ui.app.unmount();
   });
 

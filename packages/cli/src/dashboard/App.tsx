@@ -13,6 +13,7 @@ import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
 import { issueEditText, parseIssueEdit } from '../issue-draft.js';
+import { UsageError } from '../refs.js';
 import {
   limitLines,
   limitsCompact,
@@ -896,7 +897,6 @@ export function Dashboard(props: DashboardProps) {
               return `Posted to ${c.ref}: ${r.url}`;
             } catch (err) {
               if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
-                const hint = `Check the item on GitHub (g). If the comment is not there, run  opencode draft post ${c.draftId} --force`;
                 const notOpened = openWhenFree(
                   {
                     type: 'view',
@@ -908,9 +908,10 @@ export function Dashboard(props: DashboardProps) {
                       `  opencode draft post ${c.draftId} --force`,
                     ],
                   },
-                  `${err.message} ${hint}`,
+                  // The steps first: a long message is cut at the footer's width.
+                  `It may already be on GitHub: check ${c.ref} (g). If it is not, run  opencode draft post ${c.draftId} --force  (${err.message})`,
                 );
-                if (notOpened) throw new Error(notOpened, { cause: err });
+                if (notOpened) throw new UsageError(notOpened, { cause: err });
                 return;
               }
               throw err;
@@ -943,9 +944,9 @@ export function Dashboard(props: DashboardProps) {
                       `  opencode draft post ${c.draftId} --force`,
                     ],
                   },
-                  `${err.message} Check the issues of ${c.repo} on GitHub. If it is not there, run  opencode draft post ${c.draftId} --force`,
+                  `It may already be filed: check the issues of ${c.repo} on GitHub. If it is not, run  opencode draft post ${c.draftId} --force  (${err.message})`,
                 );
-                if (notOpened) throw new Error(notOpened, { cause: err });
+                if (notOpened) throw new UsageError(notOpened, { cause: err });
                 return;
               }
               throw err;

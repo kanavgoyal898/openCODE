@@ -105,6 +105,14 @@ describe('dashboard state', () => {
 });
 
 describe('toasts', () => {
+  it("an action's failure stays beside a later error or refusal, once", () => {
+    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
+    expect(s.toast).toEqual({ text: 'Still working on octo/repo#1.', tone: 'error', also: 'Posting failed' });
+    s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Triage failed', tone: 'error', outcome: true });
+    expect(s.toast).toMatchObject({ text: 'Triage failed', also: 'Posting failed' });
+  });
   it("a refusal (not an action's failure) is not kept beside a later result", () => {
     let s = reducer(initialState, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
     s = reducer(s, { type: 'toast', text: 'Plan ready ($0.12).', tone: 'success', outcome: true });

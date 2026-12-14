@@ -288,8 +288,9 @@ export function reducer(s: UiState, a: Action): UiState {
       // Actions on several items finish in any order: an error still on screen stays beside.
       const toast: NonNullable<UiState['toast']> = { text: a.text, tone };
       if (a.outcome) toast.outcome = true;
-      // Only a failed action: a refusal ("Still working on ...") is not worth keeping.
-      if (s.toast?.tone === 'error' && s.toast.outcome && tone !== 'error') toast.also = s.toast.text;
+      // Only a failed action, beside whatever comes next (another failure, a refusal, a result),
+      // so it is seen; a refusal ("Still working on ...") is not worth keeping.
+      if (s.toast?.tone === 'error' && s.toast.outcome && s.toast.text !== a.text) toast.also = s.toast.text;
       return { ...s, toast };
     }
     case 'clearToast':
