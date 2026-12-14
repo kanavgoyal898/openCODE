@@ -25,6 +25,7 @@ export const HELP_GROUPS: readonly { title: string; keys: readonly Hint[] }[] = 
       ['p  P', 'plan · plan with the deep model'],
       ['r', 'refine the plan'],
       ['+  -', 'add your instructions to the next Claude run on this item (t p b i w) · clear them'],
+      ['X', "stop Claude's running or queued work on this item (asks first)"],
       ['Z  Y', 'undo the latest refinement · revert your latest plan edit (each asks first)'],
     ],
   },

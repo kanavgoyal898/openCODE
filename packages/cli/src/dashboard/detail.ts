@@ -3,6 +3,7 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
+import type { LastRun } from './state.js';
 import {
   memoryUsed,
   planReproductionId,
@@ -160,6 +161,8 @@ export interface DetailView {
   links?: LinksView;
   /** The user's instructions staged for the next run on this item (`+`, ADR 0017). */
   staged?: string;
+  /** The latest run on the item that failed or was stopped (this session). */
+  lastRun?: LastRun;
 }
 
 const RELATION: Record<WireLinkedItem['relation'], string> = {
@@ -225,6 +228,16 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     if (d.spentUsd > 0) L.push({ text: `Spent ${usd(d.spentUsd)} on this item`, tone: 'dim' });
   } else if (saved > 0) L.push({ text: `Saved analyses cost ${usd(saved)}`, tone: 'dim' });
 
+  if (view.lastRun) {
+    const r = view.lastRun;
+    section(r.stopped ? 'Last run stopped' : 'Last run failed');
+    L.push({ text: line1(r.message), tone: r.stopped ? 'warn' : 'danger' });
+    L.push({
+      text: r.stopped ? `${r.key}  run it again` : `${r.key}  try again (+ to add instructions first)`,
+      tone: 'accent',
+      own: true,
+    });
+  }
   if (view.staged) {
     section('Your instructions for the next run', '+ edit  ·  - clear');
     for (const raw of clean(view.staged).split('\n')) L.push({ text: raw, tone: 'accent' });

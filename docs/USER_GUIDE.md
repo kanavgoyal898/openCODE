@@ -298,6 +298,7 @@ Press **?** at any time for this list.
 | `p` `P`       | Plan; plan with the deep model                                                                                                                   |
 | `r`           | Refine the plan with your instructions                                                                                                           |
 | `+` `-`       | Add your instructions to the next Claude run on this item (`t` `p` `b` `i` `w`); clear them                                                      |
+| `X`           | Stop Claude's running or queued work on this item (asks first)                                                                                   |
 | `e`           | Edit the draft in `$EDITOR`                                                                                                                      |
 | `a`           | Review and post the draft (shows the exact text, posts on **y**)                                                                                 |
 | `d`           | Discard the draft                                                                                                                                |
@@ -559,6 +560,17 @@ For guidance that applies once, press `+` on an item in the dashboard. Write the
 - Asking the same thing again is answered from the cache, for free. If a newer result has replaced that one since, the message says so, and your instructions stay staged: the current result never had them. Change them (`+`) to run again.
 - Background analysis (`analysis.auto`) never uses them, and it keeps your latest triage and plan while the item is unchanged.
 - At most 4000 characters. For guidance every run should get, add a note instead.
+
+### Stop a run, and try again
+
+Press `X` on an item to stop Claude's work on it: the run in progress, and anything queued for the item. It asks first.
+
+- **What stops.** The run ends, and nothing after it starts: no further Claude run, check or fix round.
+- **What it costs.** A run that had started counts at its cost cap, because what it used is unknown.
+- **What is kept.** Anything it already finished stays, such as a committed change.
+- **What can't be stopped.** Opening a pull request and discarding an implementation, because stopping them halfway could leave GitHub or git half done.
+
+When a run fails or is stopped, the detail pane says so ("Last run failed" or "Last run stopped") and names the key that runs it again. Press `+` first to add instructions for the retry. The note goes once a run on the item works, or when you close the dashboard.
 
 ### Review Claude's suggested notes
 

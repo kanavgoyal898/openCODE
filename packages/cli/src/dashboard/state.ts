@@ -81,6 +81,8 @@ export type Confirm =
     }
   | { type: 'openPr'; itemId: number; ref: string; branch: string; body: string }
   | { type: 'removeRepo'; repoId: number; ref: string }
+  /** `X`: stop the item's running or queued Claude work (`jobs.cancel`). */
+  | { type: 'stopJob'; itemId: number; ref: string }
   /** Undo the latest refinement; `current` is what the plan goes back to. */
   | { type: 'undoRefine'; analysisId: number; ref: string; removedMd: string; current: string }
   /** Undo the latest edit of a plan; `to` names the text that comes back, shown in `md`. */
@@ -148,6 +150,15 @@ export interface UiState {
   busySince: number | null;
   /** `+`: the user's instructions for the next Claude run on an item, by item id (ADR 0017). */
   staged: Record<number, string>;
+  /** The latest run on an item that failed or was stopped, until one works (this session only). */
+  lastRun: Record<number, LastRun>;
+}
+
+/** A run that didn't finish: what went wrong, and the key that runs it again. */
+export interface LastRun {
+  stopped: boolean;
+  message: string;
+  key: string;
 }
 
 export const initialState: UiState = {
@@ -165,6 +176,7 @@ export const initialState: UiState = {
   busy: null,
   busySince: null,
   staged: {},
+  lastRun: {},
 };
 
 export type Action =
@@ -194,6 +206,8 @@ export type Action =
    * still that text (a run used them; the user may have staged new ones meanwhile).
    */
   | { type: 'stage'; itemId: number; text: string | null; ifText?: string }
+  /** A run on the item ended: `failed` keeps it for the retry hint, null clears it. */
+  | { type: 'lastRun'; itemId: number; failed: LastRun | null }
   /** The data changed underneath: keep the cursor inside the lists. */
   | { type: 'clamp'; repos: number; rows: number };
 
@@ -268,6 +282,11 @@ export function reducer(s: UiState, a: Action): UiState {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
       return { ...s, staged: a.text ? { ...rest, [a.itemId]: a.text } : rest };
+    }
+    case 'lastRun': {
+      const { [a.itemId]: _old, ...rest } = s.lastRun;
+      if (!a.failed && !_old) return s;
+      return { ...s, lastRun: a.failed ? { ...rest, [a.itemId]: a.failed } : rest };
     }
     case 'clamp': {
       const repoIndex = clamp(s.repoIndex, a.repos);

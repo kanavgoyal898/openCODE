@@ -16,7 +16,13 @@ import {
   timelineEvents,
   type FakeDaemon,
 } from '../testing/fake-daemon.js';
-import { PlanOutputSchema, ProfileOutputSchema, schema } from '@opencode/core';
+import {
+  ClaudeRunError,
+  PlanOutputSchema,
+  ProfileOutputSchema,
+  schema,
+  STOPPED_MESSAGE,
+} from '@opencode/core';
 import { checksHash } from '@opencode/core/rpc';
 
 const { items } = schema;
@@ -477,6 +483,57 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
     expect(asked).toHaveLength(1);
     expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
+  it('X stops the run on the item, only after y, and the detail offers to run it again', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    let started!: () => void;
+    const inClaude = new Promise<void>((r) => (started = r));
+    // Like the real runner: runs until stopped, then fails as stopped.
+    daemon.runner.mockImplementationOnce(
+      (o) =>
+        new Promise((_, rej) => {
+          started();
+          o.signal?.addEventListener('abort', () =>
+            rej(new ClaudeRunError(STOPPED_MESSAGE, 'cancelled', 0.3, null)),
+          );
+        }),
+    );
+    await ui.press('p');
+    await inClaude;
+    await ui.press('X');
+    let s = await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    expect(s).toContain('counts at what it was allowed to spend');
+    await ui.press('n'); // cancelled: still running
+    await new Promise((r) => setTimeout(r, 200));
+    expect(ui.screen()).toContain('Planning octo/repo#1');
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await ui.press('y');
+    await ui.waitFor('Stopped by you before Claude finished');
+    s = await ui.waitFor('Last run stopped');
+    expect(s).toContain('p  run it again');
+    ui.app.unmount();
+  });
+
+  it('after a failed run, the detail says so with the key that tries again, until a run works', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    daemon.runner.mockRejectedValueOnce(new Error('claude is down'));
+    await ui.press('t');
+    const s = await ui.waitFor('Last run failed');
+    expect(s).toContain('t  try again (+ to add instructions first)');
+    await ui.press('t');
+    await ui.waitFor('octo/repo#1: ');
+    await ui.waitFor(/^(?![\s\S]*Last run failed)/);
     ui.app.unmount();
   });
 
