@@ -86,6 +86,18 @@ export interface AnalysisDeps {
   onProgress?: (phase: string) => void;
 }
 
+/**
+ * Tell `deps.onProgress` a phase has started. Only for display: a listener that throws (a client
+ * gone) never fails the run, nor leaves a budget reservation held.
+ */
+export function reportProgress(deps: Pick<AnalysisDeps, 'onProgress'>, phase: string): void {
+  try {
+    deps.onProgress?.(phase);
+  } catch {
+    // Nothing to do: the run goes on without it.
+  }
+}
+
 export type ModelTier = 'triage' | 'plan' | 'deep';
 
 export interface AnalysisResult<T> {
@@ -195,7 +207,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   // Done before ANY stage so cache keys (which include the profile) are stable from the start.
   let profile = getProfile(deps.db, repo.id);
   if (!profile) {
-    deps.onProgress?.('building the repo profile');
+    reportProgress(deps, 'building the repo profile');
     profile = (
       await ensureProfile({
         db: deps.db,
@@ -284,7 +296,7 @@ async function runStage<T>(
   },
 ): Promise<AnalysisResult<T>> {
   const reservation = reserveBudget(deps.db, deps.ledger, deps.config.budget);
-  deps.onProgress?.('Claude is working');
+  reportProgress(deps, 'Claude is working');
   try {
     const cwd = await p.mirror.worktree(p.label, p.rev);
     let result: ClaudeRunResult<T>;

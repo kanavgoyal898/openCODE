@@ -23,7 +23,7 @@ import { keepSuggestions, listNotes, type Note } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
 import { getRepo } from '../store/repos.js';
 import { sha256 } from '../util/hash.js';
-import { modelFor, type AnalysisDeps, type RunInstructions } from './analyze.js';
+import { modelFor, reportProgress, type AnalysisDeps, type RunInstructions } from './analyze.js';
 import {
   assertChecksConfirmed,
   CHECK_TIMEOUT_MS,
@@ -181,7 +181,7 @@ export async function reproduceItem(
     // before openCODE runs the reproduction's command.
     const beforeRun = await scanExcludedOf(mirror, worktree);
     let result;
-    deps.onProgress?.('Claude is working');
+    reportProgress(deps, 'Claude is working');
     try {
       result = await (deps.runner ?? runClaude)({
         prompt: buildReproducePrompt({
@@ -243,7 +243,7 @@ export async function reproduceItem(
     let run: ReproduceRecord['run'] = null;
     let verdict = reproductionVerdict(output, null);
     if (output.command?.trim()) {
-      deps.onProgress?.('running the reproduction');
+      reportProgress(deps, 'running the reproduction');
       const started = Date.now();
       const r = await Promise.resolve()
         .then(() => exec(output.command!, { cwd: worktree, env, timeoutMs: CHECK_TIMEOUT_MS }))

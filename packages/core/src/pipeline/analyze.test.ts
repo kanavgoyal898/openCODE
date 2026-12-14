@@ -188,6 +188,15 @@ describe('triageItem', () => {
     expect(callsFor(TriageOutputSchema)[1]![0].prompt).toContain('Here are logs');
   });
 
+  it('a progress listener that throws never fails the run nor keeps its budget reserved', async () => {
+    const item = addIssue({ number: 1, title: 'Crash' });
+    deps.onProgress = () => {
+      throw new Error('the socket closed');
+    };
+    expect(await triageItem(deps, item.id)).toMatchObject({ cached: false, output: { relevant: true } });
+    expect(deps.ledger.reservedUsd).toBe(0);
+  });
+
   it('refuses to run when the daily budget is spent, without calling Claude', async () => {
     const item = addIssue({ number: 1 });
     recordEvent(h.db, { type: 'claude.run', costUsd: 1 });
