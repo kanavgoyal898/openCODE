@@ -35,6 +35,7 @@ import {
   deleteItem,
   findItem,
   getItem,
+  listItemLists,
   listItems,
   similarOpenIssues,
   titleSimilarity,
@@ -143,6 +144,41 @@ describe('items', () => {
     expect(listItems(h.db, { status: 'backlog' }).map((i) => i.number)).toEqual([1]);
     expect(() => listItems(h.db, { status: [] })).toThrow();
     expect(() => listItems(h.db, { status: 'bogus' as never })).toThrow();
+  });
+
+  it('reads several lists of a repo in one go, each with its own statuses, kind and limit, without bodies', () => {
+    const repo = createRepo(h.db, { owner: 'o', name: 'r' });
+    const other = createRepo(h.db, { owner: 'o', name: 'other' });
+    for (let n = 1; n <= 4; n++) {
+      upsertItem(
+        h.db,
+        repo.id,
+        item({
+          number: n,
+          body: 'long text',
+          updated_at: `2026-12-0${n}T00:00:00Z`,
+          pull_request: n === 4 ? {} : undefined,
+        }),
+      );
+    }
+    upsertItem(h.db, other.id, item({ number: 9 }));
+    updateItem(h.db, findItem(h.db, repo.id, 1)!.id, { status: 'backlog' });
+    updateItem(h.db, findItem(h.db, repo.id, 4)!.id, { status: 'backlog' });
+    const [top, backlog] = listItemLists(h.db, {
+      repoId: repo.id,
+      lists: [{ status: ['new', 'triaged'] }, { status: ['backlog'], kind: 'issue' }],
+    });
+    expect(top!.map((i) => i.number)).toEqual([3, 2]); // newest first, this repo only
+    expect(backlog!.map((i) => i.number)).toEqual([1]); // issues only
+    expect(top![0]).not.toHaveProperty('body'); // the lists don't need it, and it can be long
+    // Each list has its own limit: a long one never crowds out another.
+    const [one, rest] = listItemLists(h.db, {
+      repoId: repo.id,
+      lists: [{ status: ['backlog'] }, { status: ['new'] }],
+      limit: 1,
+    });
+    expect([one!.length, rest!.length]).toEqual([1, 1]);
+    expect(() => listItemLists(h.db, { repoId: repo.id, lists: [] })).toThrow();
   });
 
   it('deletes with cascade to analyses, drafts and item notes', () => {

@@ -249,10 +249,32 @@ export async function loadItems(
   return out;
 }
 
-export const loadActive = (call: Call, repoId: number) =>
-  loadItems(call, repoId, { statuses: ACTIVE_STATUSES });
-export const loadGroup = (call: Call, repoId: number, kind: ItemKind, group: GroupKey) =>
-  loadItems(call, repoId, { statuses: GROUPS[group].statuses, kind });
+/**
+ * The top list and the open groups, read by the daemon in one transaction (`items.lists`), each
+ * up to MAX_ITEMS: an item moving between them (Backlog to the top after a plan) is then never in
+ * neither, nor in both.
+ */
+export async function loadLists(
+  call: Call,
+  repoId: number,
+  kind: ItemKind,
+  open: readonly GroupKey[],
+): Promise<{ active: WireItem[]; groups: Partial<Record<GroupKey, WireItem[]>> }> {
+  const [active, ...groups] =
+    (await call<WireItem[][]>('items.lists', {
+      repoId,
+      lists: [{ status: [...ACTIVE_STATUSES] }, ...open.map((g) => ({ status: GROUPS[g].statuses, kind }))],
+      limit: MAX_ITEMS,
+    }).catch(
+      // An older daemon (until restarted): list by list, as before, with the gap this closes.
+      optional(null),
+    )) ??
+    (await Promise.all([
+      loadItems(call, repoId, { statuses: ACTIVE_STATUSES }),
+      ...open.map((g) => loadItems(call, repoId, { statuses: GROUPS[g].statuses, kind })),
+    ]));
+  return { active: active!, groups: Object.fromEntries(open.map((g, i) => [g, groups[i]!])) };
+}
 
 /** Latest triage per item, for the list's markers and the filter. */
 export async function loadTriage(call: Call, itemIds: number[]): Promise<Record<number, TriageSummary>> {

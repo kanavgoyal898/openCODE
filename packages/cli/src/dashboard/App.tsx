@@ -24,10 +24,9 @@ import {
   type WireClaudeLimits,
 } from '../format.js';
 import {
-  loadActive,
   loadDetail,
-  loadGroup,
   loadItems,
+  loadLists,
   loadOverview,
   loadRepoDetails,
   loadLinks,
@@ -354,29 +353,28 @@ export function Dashboard(props: DashboardProps) {
 
   useEffect(() => load(async (c) => setOverview(await loadOverview(c.call.bind(c)))), [load, tick]);
 
+  const openGroups = ui.open[ui.kind];
+  const listsRead = useRef(0);
   useEffect(() => {
     if (repoId === undefined) return;
+    const read = ++listsRead.current;
     load(async (c) => {
       const call = c.call.bind(c);
-      const items = await loadActive(call, repoId);
+      // One read for the top list and the open groups: two reads apart could miss an item that
+      // moved between them (Backlog to the top after a plan), and the cursor lost it.
+      const { active: items, groups: grouped } = await loadLists(call, repoId, ui.kind, openGroups);
+      if (read !== listsRead.current) return; // a newer read is coming: this one is older
       setActive((a) => ({ ...a, [repoId]: items }));
+      setGroups((cur) => ({
+        ...cur,
+        ...Object.fromEntries(Object.entries(grouped).map(([g, v]) => [`${repoId}:${ui.kind}:${g}`, v])),
+      }));
       const t = await loadTriage(
         call,
         items.map((i) => i.id),
       );
       setTriage((cur) => ({ ...cur, ...t }));
     });
-  }, [load, tick, repoId]);
-
-  const openGroups = ui.open[ui.kind];
-  useEffect(() => {
-    if (repoId === undefined) return;
-    for (const g of openGroups) {
-      load(async (c) => {
-        const items = await loadGroup(c.call.bind(c), repoId, ui.kind, g);
-        setGroups((cur) => ({ ...cur, [`${repoId}:${ui.kind}:${g}`]: items }));
-      });
-    }
   }, [load, tick, repoId, ui.kind, openGroups]);
 
   const filterKey = `${repoId}:${ui.filter}`;
