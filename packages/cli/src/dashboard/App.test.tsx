@@ -690,6 +690,42 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('while a profile rebuilds, the Memory view opens no note prompt, editor or dialog', async () => {
+    await addRepo();
+    const edit = vi.fn(async (t: string) => `${t} edited`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.left, 'm');
+    await ui.waitFor('Memory · octo/repo');
+    await ui.press('a', ...'Tests need NODE_ENV=test', KEY.enter);
+    await ui.waitFor(/Repo notes \(1\)/);
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'profile.rebuild') await held;
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('R');
+    await ui.waitFor('Rebuild the repo profile of octo/repo with Claude?');
+    await ui.press('y');
+    await ui.waitFor('⋯ Rebuilding the profile of octo/repo');
+    for (const key of ['a', 'e']) {
+      await ui.press(key); // refused before anything is typed, so nothing is lost
+      await ui.waitFor('Still working on octo/repo.');
+      const s = ui.screen();
+      expect(s).toContain('Memory · octo/repo');
+      expect(s).not.toContain('New note');
+      await ui.press(KEY.esc, 'm'); // a fresh screen, so the next refusal is seen anew
+      await ui.waitFor(/^(?![\s\S]*Still working on octo\/repo\.)/);
+    }
+    expect(edit).not.toHaveBeenCalled();
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    ui.app.unmount();
+  });
+
   it('X stops the run on the item, only after y, and the detail offers to run it again', async () => {
     await addRepo();
     const ui = mount();

@@ -826,8 +826,6 @@ export function Dashboard(props: DashboardProps) {
   /** The repo (`owner/name`) or an item of it with an action running, if any. */
   const busyIn = (repoRef: string) =>
     [...busy.current].find((slot) => slot === repoRef || slot.startsWith(`${repoRef}#`));
-  const modeNow = useRef(ui.mode);
-  modeNow.current = ui.mode;
   /**
    * Open the dialog an action prepared, unless another dialog or prompt is open now (actions on
    * other items run meanwhile): never swap one under the user's y. Otherwise say how to see it.
@@ -842,8 +840,8 @@ export function Dashboard(props: DashboardProps) {
    * return `notOpened` for the toast.
    */
   const openWhenFree = (mode: Mode, notOpened: string): string | void => {
-    if (modeNow.current.type !== 'normal') return notOpened;
-    modeNow.current = mode; // now, not at the next render: another may finish in the same tick
+    // `latest`, not `ui`: a key or another action may have opened one since the last render.
+    if (latest.current.mode.type !== 'normal') return notOpened;
     dispatch({ type: 'mode', mode });
   };
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
@@ -1183,6 +1181,7 @@ export function Dashboard(props: DashboardProps) {
     if (input === 'a' || input === 'A') {
       if (input === 'A' && m.itemId === null)
         return toast('Open the Memory view from an item to add a note for it.');
+      if (refuseBusy(m.repo)) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1196,6 +1195,7 @@ export function Dashboard(props: DashboardProps) {
     if (input === 'E') {
       const p = memData?.profile;
       if (!p) return toast('No profile yet: press R to build it.');
+      if (refuseBusy(m.repo)) return;
       return void (async () => {
         const md = await editInEditor(p.profileMd, `${m.repo.replace('/', '-')}-profile.md`);
         if (md === undefined) return;
@@ -1216,7 +1216,7 @@ export function Dashboard(props: DashboardProps) {
         async (c) => {
           const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
           // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
-          const now = modeNow.current;
+          const now = latest.current.mode;
           if (now.type !== 'memory' || now.repoId !== m.repoId)
             return `Not opened: open the Memory view of ${m.repo} and press R again.`;
           const mode: Mode = {
@@ -1230,7 +1230,6 @@ export function Dashboard(props: DashboardProps) {
               back: m,
             },
           };
-          modeNow.current = mode; // now, not at the next render, as in openWhenFree
           dispatch({ type: 'mode', mode });
         },
         { ref: m.repo },
@@ -1264,6 +1263,7 @@ export function Dashboard(props: DashboardProps) {
       );
     }
     if (input === 'e') {
+      if (refuseBusy(m.repo)) return;
       return void (async () => {
         const text = await editInEditor(`${note.body}\n`, `note-${note.id}.md`);
         const body = text?.trim();
@@ -1283,6 +1283,7 @@ export function Dashboard(props: DashboardProps) {
     }
     if (input === 'd') {
       if (suggested) return toast('Press x to dismiss a suggestion (so it is not suggested again).');
+      if (refuseBusy(m.repo)) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1348,10 +1349,13 @@ export function Dashboard(props: DashboardProps) {
   };
 
   /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
-  /** A busy item takes no second action: refused before an editor opens, so no edit is lost. */
+  /**
+   * A busy item or repo (`owner/name`) takes no second action: refused before an editor or
+   * prompt opens, so no edit is lost.
+   */
   const refuseBusy = (ref: string) => {
-    const repoOf = ref.includes('#') ? ref.slice(0, ref.indexOf('#')) : undefined;
-    if (repoOf && removing.current.has(repoOf)) {
+    const repoOf = ref.includes('#') ? ref.slice(0, ref.indexOf('#')) : ref;
+    if (removing.current.has(repoOf)) {
       toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
       return true;
     }
