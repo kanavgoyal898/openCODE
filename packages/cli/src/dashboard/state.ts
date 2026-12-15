@@ -167,8 +167,8 @@ export interface UiState {
    */
   phases: Record<number, string>;
   /**
-   * Items whose job the daemon runs now (`queue.changed`); null until it says (just connected, or
-   * a daemon that doesn't): only then can "waiting for its turn" be claimed.
+   * Items whose running job is the user's (`queue.changed`); null until the daemon says (just
+   * connected, or an older daemon): only then can "waiting for its turn" be claimed.
    */
   activeItems: number[] | null;
 }
@@ -248,11 +248,12 @@ export type Action =
   | { type: 'clearToast' }
   | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean; itemId?: number }
   /** `job.progress` from the daemon: a job on the item started a phase. */
-  | { type: 'phase'; itemId: number; phase: string }
+  /** `user`: false for background work (not this dashboard's action); absent from older daemons. */
+  | { type: 'phase'; itemId: number; phase: string; user?: boolean }
   /** The daemon connection closed: a daemon that stopped mid-job never sends its end phase. */
   | { type: 'disconnected' }
-  /** `queue.changed`: the keys of the jobs the daemon runs now. */
-  | { type: 'queue'; active: string[] }
+  /** `queue.changed`: the items whose running job is the user's; absent from older daemons. */
+  | { type: 'queue'; userItems?: number[] }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -346,6 +347,7 @@ export function reducer(s: UiState, a: Action): UiState {
       return { ...s, busy: { ...rest, [a.slot]: entry } };
     }
     case 'phase': {
+      if (a.user === false) return s; // background work: the user's action on the item still waits
       const { [a.itemId]: _old, ...rest } = s.phases;
       const phases = END_PHASES.has(a.phase) ? rest : { ...rest, [a.itemId]: a.phase };
       return { ...s, phases };
@@ -353,14 +355,7 @@ export function reducer(s: UiState, a: Action): UiState {
     case 'disconnected':
       return { ...s, phases: {}, activeItems: null };
     case 'queue':
-      // Job keys end in `:<itemId>` (the daemon's analysisJob); others are ignored.
-      return {
-        ...s,
-        activeItems: a.active.flatMap((k) => {
-          const id = Number(k.slice(k.lastIndexOf(':') + 1));
-          return k.includes(':') && Number.isInteger(id) && id > 0 ? [id] : [];
-        }),
-      };
+      return { ...s, activeItems: a.userItems ?? null };
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;

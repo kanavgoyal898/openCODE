@@ -241,15 +241,20 @@ export function Dashboard(props: DashboardProps) {
         c.onNotification((method, params) => {
           if (method === 'job.progress') {
             // Only for display, and not a reason to refresh: a phase changes nothing stored.
-            const p = params as { itemId?: unknown; phase?: unknown };
+            const p = params as { itemId?: unknown; phase?: unknown; user?: unknown };
             if (typeof p.itemId === 'number' && typeof p.phase === 'string')
-              dispatch({ type: 'phase', itemId: p.itemId, phase: p.phase });
+              dispatch({
+                type: 'phase',
+                itemId: p.itemId,
+                phase: p.phase,
+                ...(typeof p.user === 'boolean' ? { user: p.user } : {}),
+              });
             return;
           }
           if (method === 'queue.changed') {
-            const p = params as { active?: unknown };
-            if (Array.isArray(p.active) && p.active.every((k) => typeof k === 'string'))
-              dispatch({ type: 'queue', active: p.active as string[] });
+            const p = params as { userItems?: unknown };
+            const items = Array.isArray(p.userItems) && p.userItems.every((i) => typeof i === 'number');
+            dispatch({ type: 'queue', ...(items ? { userItems: p.userItems as number[] } : {}) });
           }
           if (!REFRESH_EVENTS.has(method)) return;
           if (method === 'item.new') {

@@ -163,6 +163,32 @@ describe('JobQueue', () => {
     expect(q.stats).toMatchObject({ running: 0, pending: 0 });
   });
 
+  it("userItems lists the items whose running job is the user's, and a join that makes one theirs is reported", async () => {
+    const changes: number[][] = [];
+    const q = new JobQueue(2, () => changes.push(q.userItems));
+    const bg = gate('x');
+    const user = gate('y');
+    void q.enqueue({
+      key: 'process-plan:3',
+      group: 'repo:1',
+      priority: 'background',
+      itemId: 3,
+      run: bg.run,
+    });
+    void q.enqueue({ key: 'plan:4', group: 'repo:2', priority: 'user', itemId: 4, run: user.run });
+    void q.enqueue({ key: 'poll:3', group: 'poll:3', lane: 'io', priority: 'user', run: gate(1).run });
+    await tick();
+    expect(q.userItems).toEqual([4]); // not a background job's item, nor a poll's repo id
+    const before = changes.length;
+    void q.enqueue({ key: 'process-plan:3', group: 'repo:1', priority: 'user', itemId: 3, run: bg.run });
+    expect(q.userItems).toEqual([3, 4]);
+    expect(changes.length).toBe(before + 1); // the join is reported, so clients see it
+    void q.enqueue({ key: 'process-plan:3', group: 'repo:1', priority: 'user', itemId: 3, run: bg.run });
+    expect(changes.length).toBe(before + 1); // already the user's: nothing changed
+    bg.release();
+    user.release();
+  });
+
   it('keysFor lists only the jobs tagged with that item', async () => {
     const q = new JobQueue(1);
     const g = gate('x');

@@ -124,7 +124,7 @@ import {
 import { z } from 'zod';
 import type { Notifier } from './notify.js';
 import { stopGuard } from './stop.js';
-import { JobQueue, type Priority } from './queue.js';
+import { JobQueue, type JobSpec, type Priority } from './queue.js';
 import type { Handler } from './rpc/server.js';
 
 export interface DaemonServiceOptions {
@@ -329,7 +329,7 @@ export class DaemonService {
     this.config = o.config;
     this.log = o.log ?? (() => {});
     this.queue = new JobQueue(o.config.analysis.concurrency, (stats) =>
-      this.emitter.notify('queue.changed', stats),
+      this.emitter.notify('queue.changed', { ...stats, userItems: this.queue.userItems }),
     );
   }
 
@@ -517,14 +517,16 @@ export class DaemonService {
   ) {
     const item = getItem(this.o.db, itemId);
     this.assertNotRemoving(item.repoId);
-    return this.queue.enqueue({
+    const spec: JobSpec<T> = {
       key: `${kind}:${itemId}`,
       group: `repo:${item.repoId}`,
       priority,
       itemId,
       run: (signal) => {
         // Each phase as it starts (`job.progress`), for the dashboard's status of the item.
-        const onProgress = (phase: string) => this.emitter.notify('job.progress', { itemId, phase });
+        // `user`: read when sent, as a user's request can join background work (and make it theirs).
+        const onProgress = (phase: string) =>
+          this.emitter.notify('job.progress', { itemId, phase, user: spec.priority === 'user' });
         reportProgress({ onProgress }, 'starting'); // like every phase: a failed notify is ignored
         // The last phase says the job is over, so a client never shows one that has ended.
         // A stop the job handled itself (it keeps what was done and returns) is still a stop.
@@ -537,7 +539,8 @@ export class DaemonService {
           },
         );
       },
-    });
+    };
+    return this.queue.enqueue(spec);
   }
 
   private stoppableDeps(signal: AbortSignal): AnalysisDeps {
