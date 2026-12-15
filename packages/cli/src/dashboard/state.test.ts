@@ -105,36 +105,29 @@ describe('dashboard state', () => {
 });
 
 describe('toasts', () => {
-  it("an action's failure stays beside a later error or refusal, once", () => {
+  it("an action's failures stick, in order, whatever comes later, and only a key dismisses one", () => {
     let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
-    s = reducer(s, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
-    expect(s.toast).toEqual({ text: 'Still working on octo/repo#1.', tone: 'error', also: 'Posting failed' });
-    s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
     s = reducer(s, { type: 'toast', text: 'Triage failed', tone: 'error', outcome: true });
-    expect(s.toast).toMatchObject({ text: 'Triage failed', also: 'Posting failed' });
+    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
+    s = reducer(s, { type: 'clearToast' }); // the toast fades; the failures don't
+    expect(s.toast).toBeNull();
+    expect(s.failures).toEqual(['Posting failed', 'Triage failed']);
+    // A key with the oldest on screen dismisses it; the next one shows.
+    s = reducer(s, { type: 'dismissFailure', text: 'Posting failed' });
+    expect(s.failures).toEqual(['Triage failed']);
+    // A key pressed before a failure was drawn dismisses nothing.
+    expect(reducer(s, { type: 'dismissFailure', text: 'Posting failed' })).toBe(s);
+    s = reducer(s, { type: 'dismissFailure', text: 'Triage failed' });
+    expect(s.failures).toEqual([]);
   });
-  it("a refusal (not an action's failure) is not kept beside a later result", () => {
+  it('anything but a failed action is a toast: a newer one replaces it', () => {
     let s = reducer(initialState, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
     s = reducer(s, { type: 'toast', text: 'Plan ready ($0.12).', tone: 'success', outcome: true });
-    expect(s.toast).toEqual({ text: 'Plan ready ($0.12).', tone: 'success', outcome: true });
-  });
-  it('a later result never wipes an error that still shows: it keeps it beside, once', () => {
-    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
-    s = reducer(s, { type: 'toast', text: 'octo/repo#2: bug', tone: 'success', outcome: true });
-    expect(s.toast).toEqual({
-      text: 'octo/repo#2: bug',
-      tone: 'success',
-      also: 'Posting failed',
-      outcome: true,
-    });
-    // One toast later it goes: no nesting, no growing.
-    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success', outcome: true });
-    expect(s.toast).toEqual({ text: 'octo/repo#3: docs', tone: 'success', outcome: true });
-    s = reducer(s, { type: 'clearToast' });
-    s = reducer(s, { type: 'toast', text: 'Saved', tone: 'success' });
-    expect(s.toast).toEqual({ text: 'Saved', tone: 'success' });
+    expect(s.toast).toEqual({ text: 'Plan ready ($0.12).', tone: 'success' });
     s = reducer(s, { type: 'toast', text: 'Gone wrong', tone: 'error' });
-    expect(s.toast).toEqual({ text: 'Gone wrong', tone: 'error' }); // a newer error replaces it
+    expect(s.toast).toEqual({ text: 'Gone wrong', tone: 'error' });
+    expect(s.failures).toEqual([]);
   });
 });
 

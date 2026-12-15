@@ -690,6 +690,43 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a failed action stays first in the footer past later results, until a key', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    // #1's triage takes a moment; #2's fails at once.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let triages = 0;
+    c.call = (async (method: string, params?: unknown) => {
+      const n = method === 'analyze.triage' ? ++triages : 0;
+      if (n === 1) await held;
+      if (n === 2) throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('t'); // #1: held
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t'); // #2: fails
+    await ui.waitFor('Triage refused for this test.');
+    // #1 finishes with no key pressed: its result shows, and the failure stays, first on the line.
+    release();
+    const s = await ui.waitFor('octo/repo#1: ');
+    const footer = s.split('\n').find((l) => l.includes('octo/repo#1: '))!;
+    expect(footer).toMatch(/^Triage refused for this test\. \(any key\)/);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).toContain('Triage refused for this test.');
+    // A key dismisses it and still does its job (here: nothing, esc in the list).
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    ui.app.unmount();
+  });
+
   it('a blocked post while another dialog is open says how to recover, first, as is', async () => {
     await addRepo();
     const ui = mount();
@@ -710,9 +747,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('a');
     await ui.waitFor('Post this comment publicly');
     await ui.press('y', '?'); // help is open when the answer comes
-    await new Promise((r) => setTimeout(r, 700));
-    await ui.press(KEY.esc);
     const s = await ui.waitFor('It may already be on GitHub: check octo/repo#1 (g).');
+    expect(s).toContain('Move around'); // in the footer, under the help that stays open
     expect(s).not.toContain('Unexpected error');
     ui.app.unmount();
   });

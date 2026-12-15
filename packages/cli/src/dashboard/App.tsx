@@ -1980,18 +1980,20 @@ export function Dashboard(props: DashboardProps) {
   };
   useInput((input, key) => {
     const behind = !rendered.current || ui !== latest.current || typeAhead.current.length > 0;
+    // A key dismisses the failure drawn on screen (`ui`, not one that just came in), after
+    // the key is handled as usual: dismissing must not make the key itself count as typed ahead.
+    const shown = ui.failures[0];
     // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
     // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
     // dropped (at worst one scroll step), never replayed.
     if (latest.current.mode.type === 'confirm') {
       if (!behind) handleKey(input, key);
-      return;
-    }
-    if (behind) {
+    } else if (behind) {
       typeAhead.current.push([input, key]);
-      return;
+    } else {
+      handleKey(input, key);
     }
-    handleKey(input, key);
+    if (shown !== undefined) dispatch({ type: 'dismissFailure', text: shown });
   });
   useEffect(() => {
     rendered.current = true;
@@ -2084,18 +2086,29 @@ export function Dashboard(props: DashboardProps) {
     </Box>
   );
 
+  const failure = ui.failures[0];
   const footer = (
     <Box flexDirection="column" width={columns}>
-      {/* While something runs, a toast shares the line (actions on other items finish meanwhile):
-          the busy part first and short, so a long toast never hides that work still runs. */}
+      {/* A failed action first, so nothing cuts it off; then, while something runs, the busy part
+          (short when it shares the line), so a long toast never hides that work still runs. */}
       <Text wrap="truncate-end">
+        {failure ? (
+          <Text color="red">
+            {failure}
+            <Text
+              dimColor
+            >{` (any key${ui.failures.length > 1 ? `: ${ui.failures.length - 1} more` : ''})`}</Text>
+          </Text>
+        ) : null}
+        {failure && (running || ui.toast) ? '   ' : null}
         {running ? (
-          <Text color="cyan">{busyLine(ui, Math.max(busyClock, Date.now()), Boolean(ui.toast))}</Text>
+          <Text color="cyan">
+            {busyLine(ui, Math.max(busyClock, Date.now()), Boolean(ui.toast || failure))}
+          </Text>
         ) : null}
         {ui.toast && running ? '   ' : null}
         {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
-        {ui.toast?.also ? <Text color="red">{`   (also: ${ui.toast.also})`}</Text> : null}
-        {!ui.toast && !running ? ' ' : null}
+        {!ui.toast && !running && !failure ? ' ' : null}
       </Text>
       <Text dimColor wrap="truncate-end">
         {ui.mode.type === 'memory'
