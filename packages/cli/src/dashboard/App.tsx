@@ -343,7 +343,28 @@ export function Dashboard(props: DashboardProps) {
   const repos = overview?.repos ?? [];
   const collapsedOwners = useMemo(() => new Set(ui.collapsedOwners), [ui.collapsedOwners]);
   const tree = useMemo(() => repoTree(repos, collapsedOwners), [repos, collapsedOwners]);
-  const repoRow = tree[Math.min(ui.repoIndex, Math.max(0, tree.length - 1))];
+  // A repo added or removed elsewhere must not move the cursor to another repo (the next space
+  // or R would act on it). The cursor's target is the repo or the owner's row it is on, so a
+  // refresh or a fold keeps it there. Found while rendering the new tree, not in an effect after:
+  // for that one render the old index held another row, whose lists began to load.
+  const followingRepo = useRef<{ repoId: number } | { owner: string } | undefined>(undefined);
+  const followedTree = useRef(tree);
+  let repoIndex = ui.repoIndex;
+  if (tree !== followedTree.current && followingRepo.current !== undefined) {
+    const f = followingRepo.current;
+    let index: number;
+    if ('repoId' in f) {
+      const r = repos.find((x) => x.id === f.repoId);
+      index = r ? repoRowIndex(tree, r) : -1;
+    } else {
+      const o = f.owner.toLowerCase();
+      index = tree.findIndex((t) => t.type === 'owner' && t.owner.toLowerCase() === o);
+      // The owner may be down to one repo, now a row of its own.
+      if (index < 0) index = tree.findIndex((t) => t.type === 'repo' && t.repo.owner.toLowerCase() === o);
+    }
+    if (index >= 0) repoIndex = index;
+  }
+  const repoRow = tree[Math.min(repoIndex, Math.max(0, tree.length - 1))];
   // On an owner's row the items pane keeps the repo the cursor was last on.
   const lastRepoId = useRef<number | undefined>(undefined);
   const ownerRepos = (owner: string) =>
@@ -458,24 +479,10 @@ export function Dashboard(props: DashboardProps) {
   useEffect(() => {
     following.current = selectedId;
   }, [selectedId]);
-  // Same for repos: a repo added or removed elsewhere must not move the cursor to another repo
-  // (the next space or R would act on it).
-  // The cursor's target is the repo or the owner's row it is on, so a refresh or a fold keeps it there.
-  const followingRepo = useRef<{ repoId: number } | { owner: string } | undefined>(undefined);
+  // The repos' cursor (see followingRepo): the stored index catches up after the render.
   useEffect(() => {
-    const f = followingRepo.current;
-    if (f === undefined) return;
-    let index: number;
-    if ('repoId' in f) {
-      const r = repos.find((x) => x.id === f.repoId);
-      index = r ? repoRowIndex(tree, r) : -1;
-    } else {
-      const o = f.owner.toLowerCase();
-      index = tree.findIndex((t) => t.type === 'owner' && t.owner.toLowerCase() === o);
-      // The owner may be down to one repo, now a row of its own.
-      if (index < 0) index = tree.findIndex((t) => t.type === 'repo' && t.repo.owner.toLowerCase() === o);
-    }
-    if (index >= 0) dispatch({ type: 'selectRepo', index, max: tree.length });
+    followedTree.current = tree;
+    if (repoIndex !== ui.repoIndex) dispatch({ type: 'selectRepo', index: repoIndex, max: tree.length });
   }, [tree]);
   // Keyed on what the cursor is on (an owner's row or a repo), not on every new repo object.
   const followKey = repoRow?.type === 'owner' ? `o:${repoRow.owner}` : `r:${repoId}`;
@@ -2257,8 +2264,8 @@ export function Dashboard(props: DashboardProps) {
         {repos.length === 0 ? (
           <Text dimColor>{overview ? 'No repos yet.\nPress n to watch one.' : 'Loading…'}</Text>
         ) : (
-          window(tree, ui.repoIndex, treeHeight - 4).map(({ value: t, index }) => {
-            const sel = index === ui.repoIndex;
+          window(tree, repoIndex, treeHeight - 4).map(({ value: t, index }) => {
+            const sel = index === repoIndex;
             if (t.type === 'owner')
               return (
                 <Text key={`o:${t.owner}`} wrap="truncate-end" inverse={sel && ui.pane === 'repos'} bold>
