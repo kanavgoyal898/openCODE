@@ -260,6 +260,25 @@ describe('repos.add + polling', () => {
     );
     const details = (await call('items.get', { id: item.id })) as { drafts: { body: string }[] };
     expect(details.drafts.map((d) => d.body)).toEqual(['On it']);
+
+    // The user refines the plan; the item then changes on GitHub. Background work keeps the
+    // refinement (ADR 0018), and its alert and notification say so.
+    await call('analyze.refine', { itemId: item.id, message: 'smaller' });
+    events.length = 0;
+    notifier.mockClear();
+    etag++;
+    ghIssues[ghIssues.length - 1] = issue(3, new Date(Date.now() + 60_000).toISOString(), {
+      title: 'New crash',
+      body: 'Now with logs',
+    });
+    expect(await svc.pollOnce(repo.id)).toMatchObject({ status: 'ok', queued: 1 });
+    await settle();
+    const held = 'your refined plan is kept; re-plan or refine to update it';
+    expect(events).toContainEqual([
+      'item.analyzed',
+      expect.objectContaining({ ref: 'Octo/Repo#3', action: 'triaged', planHeld: held }),
+    ]);
+    expect(notifier).toHaveBeenCalledWith('openCODE · Octo/Repo#3', expect.stringContaining(held));
   });
 
   it('posts an approved draft once (drafts.post), and only the reviewed text', async () => {

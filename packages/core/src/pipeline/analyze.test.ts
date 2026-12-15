@@ -23,7 +23,7 @@ import { normalizeIssue } from '../github/types.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
-import { latestAnalysisOf, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
+import { latestAnalysisOf, saveAnalysis, undoRefinement, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { deleteItem, getItem, updateItem, upsertItem } from '../store/items.js';
 import { acceptNote, addNote } from '../store/notes.js';
@@ -821,10 +821,14 @@ describe('processItem', () => {
     await triageItem(deps, item.id, { instructions: 'Is it a regression?' });
     const refined = await refineItem(deps, item.id, 'smaller');
     runner.mockClear();
-    // The item hasn't changed: the earlier plain triage and plan answer, nothing is spent, and
-    // the refinement stays the plan implement follows.
+    // The item hasn't changed: the earlier plain triage answers, nothing is spent, and the
+    // refinement is held (ADR 0018), the plan implement follows.
     const again = await processItem(deps, item.id);
-    expect(again).toMatchObject({ action: 'planned', plan: { cached: true }, triage: { cached: true } });
+    expect(again).toMatchObject({
+      action: 'triaged',
+      triage: { cached: true },
+      planHeld: 'your refined plan is kept; re-plan or refine to update it',
+    });
     expect(runner).not.toHaveBeenCalled();
     expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
   });
@@ -836,12 +840,12 @@ describe('processItem', () => {
     const refined = await refineItem(deps, item.id, 'smaller');
     runner.mockClear();
     const r = await processItem(deps, item.id);
-    // Nothing spent, and the steered, refined plan stays the one implement follows.
+    // Nothing spent, and the steered, refined plan is held: the one implement follows.
     expect(runner).not.toHaveBeenCalled();
     expect(r).toMatchObject({
-      action: 'planned',
+      action: 'triaged',
       triage: { cached: true, analysis: { id: triaged.analysis.id } },
-      plan: { cached: true, analysis: { id: refined.analysis.id } },
+      planHeld: 'your refined plan is kept; re-plan or refine to update it',
     });
     expect(latestAnalysisOf(h.db, item.id, ['plan', 'refine'])!.id).toBe(refined.analysis.id);
     expect(steered.analysis.id).toBeLessThan(refined.analysis.id);
@@ -858,16 +862,58 @@ describe('processItem', () => {
     expect(getItem(h.db, item.id).status).toBe('triaged');
   });
 
-  it('triages and plans again once the item changed since the steered run', async () => {
+  it('triages again once the item changed since the steered run, but keeps the steered plan', async () => {
     const item = addIssue({ number: 1 });
     await triageItem(deps, item.id, { instructions: 'Focus on docs' });
-    await planItem(deps, item.id, { instructions: 'No new dependencies' });
+    const steered = await planItem(deps, item.id, { instructions: 'No new dependencies' });
     ghComments = [comment(10, 'It is a real crash, here are logs')];
     runner.mockClear();
     const r = await processItem(deps, item.id);
-    expect(r).toMatchObject({ action: 'planned', triage: { cached: false }, plan: { cached: false } });
-    // Plain runs: one-off instructions are not carried into automatic work.
+    expect(r).toMatchObject({
+      action: 'triaged',
+      triage: { cached: false },
+      planHeld: 'your plan made with your instructions is kept; re-plan or refine to update it',
+    });
+    expect(latestAnalysisOf(h.db, item.id, ['refine', 'plan'])!.id).toBe(steered.analysis.id);
+    // Only the triage ran, plain: one-off instructions are not carried into automatic work.
+    expect(runner).toHaveBeenCalledTimes(1);
     for (const [o] of runner.mock.calls) expect(o.prompt).not.toContain('contributor_instructions');
+  });
+
+  it('keeps a refined plan once the item changed, and plans a plain one again', async () => {
+    const item = addIssue({ number: 1 });
+    await processItem(deps, item.id);
+    const refined = await refineItem(deps, item.id, 'smaller');
+    ghComments = [comment(10, 'More detail')];
+    const r = await processItem(deps, item.id);
+    expect(r).toMatchObject({
+      action: 'triaged',
+      planHeld: 'your refined plan is kept; re-plan or refine to update it',
+    });
+    expect(latestAnalysisOf(h.db, item.id, ['refine', 'plan'])!.id).toBe(refined.analysis.id);
+    // A plain plan made after it is current again, and is replanned when the item changes.
+    const plain = await planItem(deps, item.id); // the item changed, so this is a new run
+    ghComments = [comment(10, 'More detail'), comment(11, 'And more')];
+    const again = await processItem(deps, item.id);
+    expect(again).toMatchObject({ action: 'planned' });
+    if (again.action === 'planned') expect(again.plan.analysis.id).not.toBe(plain.analysis.id);
+  });
+
+  it('a re-plan of an unchanged item keeps the refinement current; undoing it lifts the hold', async () => {
+    const item = addIssue({ number: 1 });
+    const first = await processItem(deps, item.id);
+    const refined = await refineItem(deps, item.id, 'smaller');
+    // Answered from the cache, and it says the refinement is current: nothing is replaced (ADR 0017).
+    const replan = await planItem(deps, item.id);
+    expect(replan).toMatchObject({ cached: true, supersededBy: refined.analysis.id });
+    expect(await processItem(deps, item.id)).toMatchObject({ planHeld: expect.any(String) });
+    // Undo (Z, `plan --undo`) makes the plan before it current, and it is no longer held.
+    undoRefinement(h.db, refined.analysis.id);
+    ghComments = [comment(10, 'More detail')];
+    const after = await processItem(deps, item.id);
+    expect(after).toMatchObject({ action: 'planned', plan: { cached: false } });
+    if (first.action !== 'planned') throw new Error('expected plan');
+    if (after.action === 'planned') expect(after.plan.analysis.id).not.toBe(first.plan.analysis.id);
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

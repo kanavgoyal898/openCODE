@@ -724,15 +724,21 @@ export async function processItem(
   const triage = await triageItem(deps, itemId, { keepCurrent: true });
   const lazy = repo.settings.lazy ?? deps.config.analysis.lazy;
   if (!triage.output.relevant || lazy || opts.through === 'triage') return { action: 'triaged', triage };
-  // Never auto re-plan over a plan the contributor edited; they can re-plan or refine explicitly.
-  if (latestAnalysisOf(deps.db, itemId, ['refine', 'plan'])?.userEdited) {
-    return {
-      action: 'triaged',
-      triage,
-      planHeld: 'your edited plan is kept; re-plan or refine to update it',
-    };
-  }
+  // Never auto re-plan over a plan the contributor shaped (ADR 0018): edited, refined, or made with
+  // their one-off instructions, which plain automatic runs don't carry. They re-plan or refine.
+  const held = heldPlan(latestAnalysisOf(deps.db, itemId, ['refine', 'plan']));
+  if (held) return { action: 'triaged', triage, planHeld: `${held}; re-plan or refine to update it` };
   return { action: 'planned', triage, plan: await planItem(deps, itemId, { keepCurrent: true }) };
+}
+
+/** Why automatic processing keeps the current plan (ADR 0018), or undefined to plan again. */
+function heldPlan(latest: Analysis | undefined): string | undefined {
+  if (!latest) return undefined;
+  if (latest.userEdited) return 'your edited plan is kept';
+  if (latest.stage === 'refine') return 'your refined plan is kept';
+  if ((latest.output as PlanProvenance | null)?.instructions)
+    return 'your plan made with your instructions is kept';
+  return undefined;
 }
 
 function toNormalized(i: Item): NormalizedItem {
