@@ -1055,6 +1055,30 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('a repo added above the cursor moves neither the repo nor the item it is on, even for a frame', async () => {
+    await addRepo();
+    daemon.notifications(); // the new repo reaches the dashboard as from a real daemon
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    const frames: string[] = [];
+    const timer = setInterval(() => frames.push(ui.screen()), 5);
+    const other = await daemon.control.connect();
+    conns.push(other);
+    await other.call('repos.add', { owner: 'alpha', name: 'x' }); // sorts above octo/repo
+    await ui.waitFor('alpha/x');
+    await new Promise((r) => setTimeout(r, 600));
+    clearInterval(timer);
+    // Every frame: the items pane on octo/repo, and #1's detail. For one render the old index held
+    // the row above (alpha/x), whose lists began to load, and the item cursor went to the top.
+    const off = frames.filter(
+      (f) => !/octo\/repo {2}· {2}polled/.test(f) || !f.includes('[bug] [good first issue]'),
+    );
+    expect(off.length).toBe(0);
+    ui.app.unmount();
+  });
+
   it('a list read that answers late never undoes a newer one', async () => {
     await addRepo();
     const ui = mount();
