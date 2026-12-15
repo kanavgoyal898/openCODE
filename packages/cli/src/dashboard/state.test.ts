@@ -193,6 +193,13 @@ describe('busy line', () => {
     expect(busyLine(s, 3_000)).toBe('⋯ Posting · 1s… (+1 more running)');
   });
 
+  it('forgets phases when the daemon connection closes: a restarted daemon sends no end', () => {
+    let s = reducer(initialState, { type: 'phase', itemId: 1, phase: 'Claude is working' });
+    s = reducer(s, { type: 'disconnected' });
+    expect(s.phases).toEqual({});
+    expect(s.progressSeen).toBe(false); // the next daemon may be an older one
+  });
+
   it('shows a phase with its escapes made visible, on one line', () => {
     let s = reducer(initialState, {
       type: 'busy',

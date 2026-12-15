@@ -282,6 +282,7 @@ export function Dashboard(props: DashboardProps) {
           current = null;
           setConn(null);
           setConnState('disconnected');
+          dispatch({ type: 'disconnected' });
           schedule();
         });
         await c.call('subscribe');

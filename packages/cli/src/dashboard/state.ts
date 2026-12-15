@@ -244,6 +244,8 @@ export type Action =
   | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean; itemId?: number }
   /** `job.progress` from the daemon: a job on the item started a phase. */
   | { type: 'phase'; itemId: number; phase: string }
+  /** The daemon connection closed: a daemon that stopped mid-job never sends its end phase. */
+  | { type: 'disconnected' }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -341,6 +343,8 @@ export function reducer(s: UiState, a: Action): UiState {
       const phases = END_PHASES.has(a.phase) ? rest : { ...rest, [a.itemId]: a.phase };
       return { ...s, phases, progressSeen: true };
     }
+    case 'disconnected':
+      return { ...s, phases: {}, progressSeen: false };
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
