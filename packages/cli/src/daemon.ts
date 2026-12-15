@@ -120,7 +120,7 @@ export class DaemonControl {
       }
       await sleep(150);
     }
-    throw new Error(
+    throw new DaemonControlError(
       `The daemon did not start within ${(this.o.startTimeoutMs ?? 15_000) / 1000}s; see ${this.outFile}`,
     );
   }
