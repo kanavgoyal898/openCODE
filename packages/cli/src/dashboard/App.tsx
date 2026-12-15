@@ -246,6 +246,11 @@ export function Dashboard(props: DashboardProps) {
               dispatch({ type: 'phase', itemId: p.itemId, phase: p.phase });
             return;
           }
+          if (method === 'queue.changed') {
+            const p = params as { active?: unknown };
+            if (Array.isArray(p.active) && p.active.every((k) => typeof k === 'string'))
+              dispatch({ type: 'queue', active: p.active as string[] });
+          }
           if (!REFRESH_EVENTS.has(method)) return;
           if (method === 'item.new') {
             const p = params as { items?: { ref?: string; title?: string }[] };
@@ -741,7 +746,7 @@ export function Dashboard(props: DashboardProps) {
       ui.lastRun,
       ui.busy,
       ui.phases,
-      ui.progressSeen,
+      ui.activeItems,
       repos, // itemRef reads them: the busy slot is `owner/name#n` only once they are loaded
     ],
   );

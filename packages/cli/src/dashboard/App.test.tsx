@@ -685,7 +685,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press(KEY.right, KEY.down, KEY.enter, KEY.down, KEY.down);
     await ui.waitFor('[bug]');
     await ui.press('t');
-    await ui.waitFor('octo/repo#1: ');
+    // In the detail, not the toast: the poll may end later and its message replace the triage's.
+    await ui.waitFor('Triage  ·  haiku');
     await ui.waitFor(/^(?![\s\S]*⋯ )/);
     // A removal in progress: the repo takes no poll or pause meanwhile.
     slow = 'repos.remove';

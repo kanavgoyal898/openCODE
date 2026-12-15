@@ -166,8 +166,11 @@ export interface UiState {
    * a request that joins a running job, or waits behind a background one, sees it too.
    */
   phases: Record<number, string>;
-  /** Whether the daemon has sent any phase: an older one sends none, so nothing waits. */
-  progressSeen: boolean;
+  /**
+   * Items whose job the daemon runs now (`queue.changed`); null until it says (just connected, or
+   * a daemon that doesn't): only then can "waiting for its turn" be claimed.
+   */
+  activeItems: number[] | null;
 }
 
 /** An action that runs; `stoppable`: a daemon job X can stop (a Claude run, the checks). */
@@ -183,10 +186,12 @@ export interface BusyEntry {
 const END_PHASES = new Set(['done', 'failed', 'stopped']);
 
 /** What a busy entry is doing now: its item's job phase, or that it is queued behind another. */
-export function busyPhase(e: BusyEntry, s: Pick<UiState, 'phases' | 'progressSeen'>): string | undefined {
+export function busyPhase(e: BusyEntry, s: Pick<UiState, 'phases' | 'activeItems'>): string | undefined {
   if (e.itemId === undefined || !e.stoppable) return undefined;
   // Queued: the daemon runs one Claude job per repo at a time.
-  return s.phases[e.itemId] ?? (s.progressSeen ? 'waiting for its turn' : undefined);
+  const phase = s.phases[e.itemId];
+  if (phase || !s.activeItems || s.activeItems.includes(e.itemId)) return phase;
+  return 'waiting for its turn';
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -214,7 +219,7 @@ export const initialState: UiState = {
   staged: {},
   lastRun: {},
   phases: {},
-  progressSeen: false,
+  activeItems: null,
 };
 
 export type Action =
@@ -246,6 +251,8 @@ export type Action =
   | { type: 'phase'; itemId: number; phase: string }
   /** The daemon connection closed: a daemon that stopped mid-job never sends its end phase. */
   | { type: 'disconnected' }
+  /** `queue.changed`: the keys of the jobs the daemon runs now. */
+  | { type: 'queue'; active: string[] }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -341,10 +348,19 @@ export function reducer(s: UiState, a: Action): UiState {
     case 'phase': {
       const { [a.itemId]: _old, ...rest } = s.phases;
       const phases = END_PHASES.has(a.phase) ? rest : { ...rest, [a.itemId]: a.phase };
-      return { ...s, phases, progressSeen: true };
+      return { ...s, phases };
     }
     case 'disconnected':
-      return { ...s, phases: {}, progressSeen: false };
+      return { ...s, phases: {}, activeItems: null };
+    case 'queue':
+      // Job keys end in `:<itemId>` (the daemon's analysisJob); others are ignored.
+      return {
+        ...s,
+        activeItems: a.active.flatMap((k) => {
+          const id = Number(k.slice(k.lastIndexOf(':') + 1));
+          return k.includes(':') && Number.isInteger(id) && id > 0 ? [id] : [];
+        }),
+      };
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
@@ -368,7 +384,7 @@ export function reducer(s: UiState, a: Action): UiState {
  * Null when nothing runs. `short`: to share the line with a toast (no hint in brackets).
  */
 export function busyLine(
-  s: Pick<UiState, 'busy' | 'phases' | 'progressSeen'>,
+  s: Pick<UiState, 'busy' | 'phases' | 'activeItems'>,
   now: number,
   short = false,
 ): string | null {
