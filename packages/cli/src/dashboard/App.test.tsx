@@ -718,10 +718,35 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     release();
     const s = await ui.waitFor('octo/repo#1: ');
     const footer = s.split('\n').find((l) => l.includes('octo/repo#1: '))!;
-    expect(footer).toMatch(/^Triage refused for this test\. \(any key\)/);
+    expect(footer).toMatch(/^Triage refused for this test\. \(esc to dismiss\)/);
+    // Scrolling (the mouse wheel sends arrows) leaves it; any other key dismisses it and still
+    // does its job (here: nothing, esc in the list).
+    await ui.press(KEY.down, KEY.up, KEY.pageDown);
     await new Promise((r) => setTimeout(r, 300));
     expect(ui.screen()).toContain('Triage refused for this test.');
-    // A key dismisses it and still does its job (here: nothing, esc in the list).
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    ui.app.unmount();
+  });
+
+  it('a failure that comes while a prompt is open waits for it to close', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method !== 'analyze.triage') return call(method, params);
+      await new Promise((r) => setTimeout(r, 300));
+      throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+    }) as typeof c.call;
+    await ui.press('t', '/'); // the filter prompt (in the footer's place) is open when it fails
+    await ui.waitFor('Filter:');
+    await new Promise((r) => setTimeout(r, 700)); // it has failed by now (after 300 ms)
+    await ui.press(...'crash', KEY.esc); // typed and closed before the failure was ever drawn
+    await ui.waitFor('Triage refused for this test. (esc to dismiss)');
     await ui.press(KEY.esc);
     await ui.waitFor(/^(?![\s\S]*Triage refused)/);
     ui.app.unmount();

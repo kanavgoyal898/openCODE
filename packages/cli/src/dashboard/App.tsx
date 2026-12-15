@@ -1982,7 +1982,10 @@ export function Dashboard(props: DashboardProps) {
     const behind = !rendered.current || ui !== latest.current || typeAhead.current.length > 0;
     // A key dismisses the failure drawn on screen (`ui`, not one that just came in), after
     // the key is handled as usual: dismissing must not make the key itself count as typed ahead.
-    const shown = ui.failures[0];
+    // Not scrolling (the mouse wheel arrives as arrow keys), and no key in a prompt, which
+    // takes the footer's place: a failure must not vanish unread.
+    const scrolling = key.upArrow || key.downArrow || key.pageUp || key.pageDown;
+    const shown = scrolling || ui.mode.type === 'prompt' ? undefined : ui.failures[0];
     // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
     // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
     // dropped (at worst one scroll step), never replayed.
@@ -2097,7 +2100,7 @@ export function Dashboard(props: DashboardProps) {
             {failure}
             <Text
               dimColor
-            >{` (any key${ui.failures.length > 1 ? `: ${ui.failures.length - 1} more` : ''})`}</Text>
+            >{` (esc to dismiss${ui.failures.length > 1 ? `; ${ui.failures.length - 1} more` : ''})`}</Text>
           </Text>
         ) : null}
         {failure && (running || ui.toast) ? '   ' : null}
