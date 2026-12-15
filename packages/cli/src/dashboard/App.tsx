@@ -238,6 +238,13 @@ export function Dashboard(props: DashboardProps) {
         c = await propsRef.current.connect();
         if (disposed) return c.close();
         c.onNotification((method, params) => {
+          if (method === 'job.progress') {
+            // Only for display, and not a reason to refresh: a phase changes nothing stored.
+            const p = params as { itemId?: unknown; phase?: unknown };
+            if (typeof p.itemId === 'number' && typeof p.phase === 'string')
+              dispatch({ type: 'phase', itemId: p.itemId, phase: p.phase });
+            return;
+          }
           if (!REFRESH_EVENTS.has(method)) return;
           if (method === 'item.new') {
             const p = params as { items?: { ref?: string; title?: string }[] };
@@ -800,7 +807,9 @@ export function Dashboard(props: DashboardProps) {
       busy.current.add(slot);
       // X can stop it: a daemon job (a Claude run, the checks), not a post or a quick update.
       const stoppable = Boolean(on?.key || on?.stoppable);
-      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable });
+      // A daemon job on the item: its `job.progress` phases show in the busy line and the detail.
+      const job = stoppable && on?.itemId !== undefined ? { itemId: on.itemId } : {};
+      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable, ...job });
       // Shown once the slot is free: a result on screen means the item takes keys again.
       let outcome: [string, 'success' | 'error'] | null = null;
       try {
@@ -1035,7 +1044,7 @@ export function Dashboard(props: DashboardProps) {
               .map((k) => k.kind)
               .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
           },
-          { ref: c.ref, stoppable: true },
+          { ref: c.ref, itemId: c.itemId, stoppable: true },
         );
       case 'openPr':
         return act(
@@ -1350,7 +1359,7 @@ export function Dashboard(props: DashboardProps) {
         );
         return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
       },
-      { ref: itemRef(i), stoppable: true },
+      { ref: itemRef(i), itemId: i.id, stoppable: true },
     );
   };
 

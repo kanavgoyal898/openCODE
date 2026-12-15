@@ -489,6 +489,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
 
   it('another item can be acted on while one runs; the busy item refuses a second key', async () => {
     await addRepo();
+    daemon.notifications(); // the daemon's phases (job.progress) reach the dashboard
     const ui = mount();
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
@@ -507,6 +508,12 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await inClaude;
     let s = await ui.waitFor('X  stop it');
     expect(s).toContain('Planning octo/repo#1');
+    // The daemon's phases (job.progress) show, in the detail and the busy line: the held run is
+    // the first Claude call, which builds the repo profile.
+    s = await ui.waitFor(
+      /⋯ Planning octo\/repo#1 \(this can take a few minutes\) · building the repo profile · \d+s…/,
+    );
+    expect(s).toContain('repo profile…'); // the detail's Running line (wrapped; the busy line ends in s…)
     const calls = daemon.runner.mock.calls.length;
     await ui.press('t'); // the same item: refused, and said beside the busy line
     s = await ui.waitFor('Still working on octo/repo#1.');
@@ -521,7 +528,10 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('#2  ·  issue');
     await ui.press('t');
     await ui.waitFor('⋯ Triaging octo/repo#2');
-    expect(ui.screen()).toMatch(/⋯ Triaging octo\/repo#2 · \d+s… \(\+1( more running)?\)/); // short beside a toast
+    // Queued behind #1's plan (one Claude job per repo at a time); short beside a toast.
+    expect(ui.screen()).toMatch(
+      /⋯ Triaging octo\/repo#2 · waiting for its turn · \d+s… \(\+1( more running)?\)/,
+    );
     release();
     await ui.waitFor(/^(?![\s\S]*⋯ )/); // nothing runs any more
     expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Docs typo'))).toBe(true);

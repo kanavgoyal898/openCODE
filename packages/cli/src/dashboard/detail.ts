@@ -3,7 +3,7 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
-import type { BusyEntry, LastRun } from './state.js';
+import { busyPhase, type BusyEntry, type LastRun } from './state.js';
 import {
   memoryUsed,
   planReproductionId,
@@ -240,7 +240,8 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
 
   if (view.running) {
     section('Running');
-    L.push({ text: `${line1(view.running.text)}…`, tone: 'accent' });
+    const phase = busyPhase(view.running);
+    L.push({ text: `${line1(view.running.text)}${phase ? ` · ${line1(phase)}` : ''}…`, tone: 'accent' });
     if (view.running.stoppable) L.push({ text: 'X  stop it', tone: 'accent', own: true });
   } else if (view.lastRun) {
     const r = view.lastRun;

@@ -167,6 +167,19 @@ export interface BusyEntry {
   text: string;
   since: number;
   stoppable?: boolean;
+  /** A daemon job on this item: its `job.progress` phases show here. */
+  itemId?: number;
+  phase?: string;
+}
+
+/** The phases that end a job: the action's own end clears its entry, so they show nothing. */
+const END_PHASES = new Set(['done', 'failed', 'stopped']);
+
+/** What a busy entry is doing now: its job's phase, or that it is queued behind another. */
+export function busyPhase(e: BusyEntry): string | undefined {
+  if (e.phase) return e.phase;
+  // Queued: the daemon runs one Claude job per repo at a time.
+  return e.stoppable && e.itemId !== undefined ? 'waiting for its turn' : undefined;
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -219,7 +232,9 @@ export type Action =
   /** A key was pressed with `text`, the oldest failure, on screen. */
   | { type: 'dismissFailure'; id: number }
   | { type: 'clearToast' }
-  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
+  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean; itemId?: number }
+  /** `job.progress` from the daemon: a job on the item started a phase. */
+  | { type: 'phase'; itemId: number; phase: string }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -309,7 +324,14 @@ export function reducer(s: UiState, a: Action): UiState {
       if (a.text === null) return old ? { ...s, busy: rest } : s;
       const entry: BusyEntry = { text: a.text, since: a.at ?? old?.since ?? 0 };
       if (a.stoppable) entry.stoppable = true;
+      if (a.itemId !== undefined) entry.itemId = a.itemId;
       return { ...s, busy: { ...rest, [a.slot]: entry } };
+    }
+    case 'phase': {
+      if (END_PHASES.has(a.phase)) return s;
+      const slot = Object.keys(s.busy).find((k) => s.busy[k]!.itemId === a.itemId);
+      if (slot === undefined) return s;
+      return { ...s, busy: { ...s.busy, [slot]: { ...s.busy[slot]!, phase: a.phase } } };
     }
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
@@ -339,6 +361,7 @@ export function busyLine(s: Pick<UiState, 'busy'>, now: number, short = false): 
   if (!newest) return null;
   const others = all.length - 1;
   const text = short ? newest.text.replace(/ \([^)]*\)$/, '') : newest.text;
+  const phase = busyPhase(newest);
   const more = others ? (short ? ` (+${others})` : ` (+${others} more running)`) : '';
-  return `⋯ ${text} · ${elapsed(now - newest.since)}…${more}`;
+  return `⋯ ${text}${phase ? ` · ${phase}` : ''} · ${elapsed(now - newest.since)}…${more}`;
 }
