@@ -890,20 +890,30 @@ describe('handlers', () => {
     events.length = 0;
     await call('analyze.plan', { itemId: item!.id });
     const progress = events.filter(([m]) => m === 'job.progress').map(([, p]) => p);
+    // `user`: the user asked for it (a client shows only its own jobs' phases).
     expect(progress).toEqual([
-      { itemId: item!.id, phase: 'starting' },
-      { itemId: item!.id, phase: 'building the repo profile' },
-      { itemId: item!.id, phase: 'Claude is working' },
-      { itemId: item!.id, phase: 'done' },
+      { itemId: item!.id, phase: 'starting', user: true },
+      { itemId: item!.id, phase: 'building the repo profile', user: true },
+      { itemId: item!.id, phase: 'Claude is working', user: true },
+      { itemId: item!.id, phase: 'done', user: true },
     ]);
+    // queue.changed says which items run a job of the user's.
+    expect(events).toContainEqual(['queue.changed', expect.objectContaining({ userItems: [item!.id] })]);
     // A job that fails, or is stopped, ends with its own last phase.
     events.length = 0;
     runner.mockRejectedValueOnce(new Error('claude is down'));
     await expect(call('analyze.triage', { itemId: item!.id, instructions: 'again' })).rejects.toThrow();
     expect(events.filter(([m]) => m === 'job.progress').at(-1)).toEqual([
       'job.progress',
-      { itemId: item!.id, phase: 'failed' },
+      { itemId: item!.id, phase: 'failed', user: true },
     ]);
+    // Background work on the item says so.
+    await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
+    events.length = 0;
+    await svc.processJob(item!.id, 'background');
+    const bg = events.filter(([m]) => m === 'job.progress').map(([, p]) => p as { user: boolean });
+    expect(bg.length).toBeGreaterThan(0);
+    expect(bg.every((p) => p.user === false)).toBe(true);
   });
 
   it('a job stopped by the user ends with stopped, even when it returns', async () => {
@@ -927,7 +937,7 @@ describe('handlers', () => {
     await plan;
     expect(events.filter(([m]) => m === 'job.progress').at(-1)).toEqual([
       'job.progress',
-      { itemId: item!.id, phase: 'stopped' },
+      { itemId: item!.id, phase: 'stopped', user: true },
     ]);
   });
 

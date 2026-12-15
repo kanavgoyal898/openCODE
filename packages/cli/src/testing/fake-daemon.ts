@@ -192,6 +192,11 @@ export interface FakeDaemon {
   svc: DaemonService;
   control: DaemonControl;
   runner: ReturnType<typeof vi.fn<typeof runClaude>>;
+  /**
+   * Send the service's notifications (`job.progress`, `item.changed`, ...) to subscribers, as
+   * the real daemon does (main.ts). Off by default: most tests refresh only after their actions.
+   */
+  notifications(): void;
   /** Wait until the job queue is idle; throws if it is still busy after `timeoutMs`. */
   settle(timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
@@ -274,6 +279,11 @@ export async function startFakeDaemon(): Promise<FakeDaemon> {
     svc,
     control,
     runner,
+    notifications: () =>
+      svc.setEmitter({
+        notify: (method, params) => server.notify(method, params),
+        subscriberCount: () => server.subscriberCount,
+      }),
     settle: async (timeoutMs = SETTLE_TIMEOUT_MS) => {
       // Fail here rather than let the test go on against a busy queue and fail somewhere
       // confusing later. Stays under vitest's default 5 s test timeout.

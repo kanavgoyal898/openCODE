@@ -85,6 +85,7 @@ import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './
 import type { MouseListener } from './mouse.js';
 import {
   busyLine,
+  busyPhase,
   initialState,
   reducer,
   type Action,
@@ -238,6 +239,23 @@ export function Dashboard(props: DashboardProps) {
         c = await propsRef.current.connect();
         if (disposed) return c.close();
         c.onNotification((method, params) => {
+          if (method === 'job.progress') {
+            // Only for display, and not a reason to refresh: a phase changes nothing stored.
+            const p = params as { itemId?: unknown; phase?: unknown; user?: unknown };
+            if (typeof p.itemId === 'number' && typeof p.phase === 'string')
+              dispatch({
+                type: 'phase',
+                itemId: p.itemId,
+                phase: p.phase,
+                ...(typeof p.user === 'boolean' ? { user: p.user } : {}),
+              });
+            return;
+          }
+          if (method === 'queue.changed') {
+            const p = params as { userItems?: unknown };
+            const items = Array.isArray(p.userItems) && p.userItems.every((i) => typeof i === 'number');
+            dispatch({ type: 'queue', ...(items ? { userItems: p.userItems as number[] } : {}) });
+          }
           if (!REFRESH_EVENTS.has(method)) return;
           if (method === 'item.new') {
             const p = params as { items?: { ref?: string; title?: string }[] };
@@ -274,6 +292,7 @@ export function Dashboard(props: DashboardProps) {
           current = null;
           setConn(null);
           setConnState('disconnected');
+          dispatch({ type: 'disconnected' });
           schedule();
         });
         await c.call('subscribe');
@@ -691,6 +710,9 @@ export function Dashboard(props: DashboardProps) {
     const r = repos.find((x) => x.id === i.repoId);
     return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
   };
+  /** What runs on the shown item, with what its job is doing now. */
+  const runningHere = detail ? ui.busy[itemRef(detail.item)] : undefined;
+  const phaseHere = runningHere && busyPhase(runningHere, ui);
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
@@ -700,7 +722,9 @@ export function Dashboard(props: DashboardProps) {
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
-              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)] } : {}),
+              ...(runningHere
+                ? { running: { ...runningHere, ...(phaseHere ? { phase: phaseHere } : {}) } }
+                : {}),
               allComments,
             }),
             detailCols,
@@ -726,6 +750,8 @@ export function Dashboard(props: DashboardProps) {
       ui.staged,
       ui.lastRun,
       ui.busy,
+      ui.phases,
+      ui.activeItems,
       repos, // itemRef reads them: the busy slot is `owner/name#n` only once they are loaded
     ],
   );
@@ -800,7 +826,9 @@ export function Dashboard(props: DashboardProps) {
       busy.current.add(slot);
       // X can stop it: a daemon job (a Claude run, the checks), not a post or a quick update.
       const stoppable = Boolean(on?.key || on?.stoppable);
-      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable });
+      // A daemon job on the item: its `job.progress` phases show in the busy line and the detail.
+      const job = stoppable && on?.itemId !== undefined ? { itemId: on.itemId } : {};
+      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable, ...job });
       // Shown once the slot is free: a result on screen means the item takes keys again.
       let outcome: [string, 'success' | 'error'] | null = null;
       try {
@@ -1035,7 +1063,7 @@ export function Dashboard(props: DashboardProps) {
               .map((k) => k.kind)
               .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
           },
-          { ref: c.ref, stoppable: true },
+          { ref: c.ref, itemId: c.itemId, stoppable: true },
         );
       case 'openPr':
         return act(
@@ -1350,7 +1378,7 @@ export function Dashboard(props: DashboardProps) {
         );
         return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
       },
-      { ref: itemRef(i), stoppable: true },
+      { ref: itemRef(i), itemId: i.id, stoppable: true },
     );
   };
 

@@ -65,8 +65,11 @@ export class JobQueue {
       (running && !running.stop.signal.aborted ? running : undefined) ??
       this.pending.find((e) => e.spec.key === spec.key);
     if (existing) {
-      // A user asking for queued background work makes it urgent.
-      if (spec.priority === 'user') existing.spec.priority = 'user';
+      // A user asking for queued background work makes it urgent, and theirs (`userItems`).
+      if (spec.priority === 'user' && existing.spec.priority !== 'user') {
+        existing.spec.priority = 'user';
+        this.onChange(this.stats);
+      }
       return existing.promise as Promise<T>;
     }
     if (this.stopped) return Promise.reject(new Error('The daemon is shutting down'));
@@ -86,6 +89,17 @@ export class JobQueue {
     });
     this.pump();
     return promise as Promise<T>;
+  }
+
+  /**
+   * Items whose running job is the user's (`queue.changed`): a client tells its own job, queued
+   * behind another, from one that runs. Background jobs and jobs without an item are left out.
+   */
+  get userItems(): number[] {
+    return [...this.running.values()]
+      .filter((e) => e.spec.priority === 'user' && e.spec.itemId !== undefined)
+      .map((e) => e.spec.itemId!)
+      .sort((a, b) => a - b);
   }
 
   get stats(): QueueStats {

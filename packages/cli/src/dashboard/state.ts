@@ -2,6 +2,7 @@
  * The dashboard's UI state (what is selected, which pane has focus, which dialog is open) and a
  * pure reducer for it. Data from the daemon lives elsewhere; actions carry the sizes they clamp to.
  */
+import { showDeceptiveChars } from '@opencode/core/rpc';
 import { elapsed } from '../format.js';
 import type { GroupKey, ItemKind } from './model.js';
 
@@ -160,6 +161,16 @@ export interface UiState {
   staged: Record<number, string>;
   /** The latest run on an item that failed or was stopped, until one works (this session only). */
   lastRun: Record<number, LastRun>;
+  /**
+   * The phase of the job running on an item (`job.progress`), by item id, whoever started it:
+   * a request that joins a running job, or waits behind a background one, sees it too.
+   */
+  phases: Record<number, string>;
+  /**
+   * Items whose running job is the user's (`queue.changed`); null until the daemon says (just
+   * connected, or an older daemon): only then can "waiting for its turn" be claimed.
+   */
+  activeItems: number[] | null;
 }
 
 /** An action that runs; `stoppable`: a daemon job X can stop (a Claude run, the checks). */
@@ -167,6 +178,20 @@ export interface BusyEntry {
   text: string;
   since: number;
   stoppable?: boolean;
+  /** A daemon job on this item: its `job.progress` phases show beside it. */
+  itemId?: number;
+}
+
+/** The phases that end a job: the item has no running job until the next one starts. */
+const END_PHASES = new Set(['done', 'failed', 'stopped']);
+
+/** What a busy entry is doing now: its item's job phase, or that it is queued behind another. */
+export function busyPhase(e: BusyEntry, s: Pick<UiState, 'phases' | 'activeItems'>): string | undefined {
+  if (e.itemId === undefined || !e.stoppable) return undefined;
+  // Queued: the daemon runs one Claude job per repo at a time.
+  const phase = s.phases[e.itemId];
+  if (phase || !s.activeItems || s.activeItems.includes(e.itemId)) return phase;
+  return 'waiting for its turn';
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -193,6 +218,8 @@ export const initialState: UiState = {
   busy: {},
   staged: {},
   lastRun: {},
+  phases: {},
+  activeItems: null,
 };
 
 export type Action =
@@ -219,7 +246,14 @@ export type Action =
   /** A key was pressed with `text`, the oldest failure, on screen. */
   | { type: 'dismissFailure'; id: number }
   | { type: 'clearToast' }
-  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
+  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean; itemId?: number }
+  /** `job.progress` from the daemon: a job on the item started a phase. */
+  /** `user`: false for background work (not this dashboard's action); absent from older daemons. */
+  | { type: 'phase'; itemId: number; phase: string; user?: boolean }
+  /** The daemon connection closed: a daemon that stopped mid-job never sends its end phase. */
+  | { type: 'disconnected' }
+  /** `queue.changed`: the items whose running job is the user's; absent from older daemons. */
+  | { type: 'queue'; userItems?: number[] }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -309,8 +343,19 @@ export function reducer(s: UiState, a: Action): UiState {
       if (a.text === null) return old ? { ...s, busy: rest } : s;
       const entry: BusyEntry = { text: a.text, since: a.at ?? old?.since ?? 0 };
       if (a.stoppable) entry.stoppable = true;
+      if (a.itemId !== undefined) entry.itemId = a.itemId;
       return { ...s, busy: { ...rest, [a.slot]: entry } };
     }
+    case 'phase': {
+      if (a.user === false) return s; // background work: the user's action on the item still waits
+      const { [a.itemId]: _old, ...rest } = s.phases;
+      const phases = END_PHASES.has(a.phase) ? rest : { ...rest, [a.itemId]: a.phase };
+      return { ...s, phases };
+    }
+    case 'disconnected':
+      return { ...s, phases: {}, activeItems: null };
+    case 'queue':
+      return { ...s, activeItems: a.userItems ?? null };
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
@@ -333,12 +378,19 @@ export function reducer(s: UiState, a: Action): UiState {
  * The status line while something runs: the newest action, for how long, and how many others run.
  * Null when nothing runs. `short`: to share the line with a toast (no hint in brackets).
  */
-export function busyLine(s: Pick<UiState, 'busy'>, now: number, short = false): string | null {
+export function busyLine(
+  s: Pick<UiState, 'busy' | 'phases' | 'activeItems'>,
+  now: number,
+  short = false,
+): string | null {
   const all = Object.values(s.busy).sort((a, b) => b.since - a.since);
   const newest = all[0];
   if (!newest) return null;
   const others = all.length - 1;
   const text = short ? newest.text.replace(/ \([^)]*\)$/, '') : newest.text;
+  const phase = busyPhase(newest, s);
   const more = others ? (short ? ` (+${others})` : ` (+${others} more running)`) : '';
-  return `⋯ ${text} · ${elapsed(now - newest.since)}…${more}`;
+  // The phase comes over the socket: shown like detail.ts's line1, escapes visible, one line.
+  const shown = phase && showDeceptiveChars(phase.replace(/\r\n?/g, '\n')).replace(/\s+/g, ' ').trim();
+  return `⋯ ${text}${shown ? ` · ${shown}` : ''} · ${elapsed(now - newest.since)}…${more}`;
 }

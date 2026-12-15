@@ -172,7 +172,8 @@ export interface DetailView {
   /** The latest run on the item that failed or was stopped (this session). */
   lastRun?: LastRun;
   /** What runs on the item now (its busy slot), if anything. */
-  running?: BusyEntry;
+  /** What runs on the item, with what it is doing now (`busyPhase`). */
+  running?: BusyEntry & { phase?: string };
 }
 
 const RELATION: Record<WireLinkedItem['relation'], string> = {
@@ -240,7 +241,8 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
 
   if (view.running) {
     section('Running');
-    L.push({ text: `${line1(view.running.text)}…`, tone: 'accent' });
+    const phase = view.running.phase;
+    L.push({ text: `${line1(view.running.text)}${phase ? ` · ${line1(phase)}` : ''}…`, tone: 'accent' });
     if (view.running.stoppable) L.push({ text: 'X  stop it', tone: 'accent', own: true });
   } else if (view.lastRun) {
     const r = view.lastRun;

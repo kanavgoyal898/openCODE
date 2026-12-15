@@ -688,4 +688,22 @@ describe('detail while an action runs on the item', () => {
     expect(run()).not.toContain('X  stop it'); // a post: X couldn't stop it
     expect(run(true)).toContain('X  stop it');
   });
+
+  it("shows what the item's job is doing, escapes made visible", () => {
+    const run = (phase?: string) =>
+      detailLines(base, NOW, {
+        running: {
+          text: 'Planning octo/repo#12',
+          since: 0,
+          stoppable: true,
+          itemId: 1,
+          ...(phase ? { phase } : {}),
+        },
+      }).map((l) => l.text);
+    expect(run()).toContain('Planning octo/repo#12…'); // nothing known: nothing claimed
+    expect(run('waiting for its turn')).toContain('Planning octo/repo#12 · waiting for its turn…');
+    expect(run('running the checks\u001b[2J')).toContain(
+      'Planning octo/repo#12 · running the checks\\u{1b}[2J…',
+    );
+  });
 });

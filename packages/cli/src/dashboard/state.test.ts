@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { busyLine, initialState, reducer, type UiState } from './state.js';
+import { busyLine, busyPhase, initialState, reducer, type UiState } from './state.js';
 
 const run = (s: UiState, ...actions: Parameters<typeof reducer>[1][]) => actions.reduce(reducer, s);
 
@@ -163,6 +163,62 @@ describe('busy line', () => {
     s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: null });
     expect(busyLine(s, 7_000)).toBe('⋯ Planning octo/repo#1 · 6s…');
     expect(reducer(s, { type: 'busy', slot: 'nope', text: null })).toBe(s);
+  });
+
+  it("shows the user's job phase, and that it waits for its turn only when the daemon says so", () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'octo/repo#1',
+      text: 'Planning octo/repo#1 (this can take a few minutes)',
+      at: 1_000,
+      stoppable: true,
+      itemId: 7,
+    });
+    // Nothing known about the queue yet (just connected, or an older daemon): nothing is claimed.
+    expect(busyLine(s, 3_000)).toBe('⋯ Planning octo/repo#1 (this can take a few minutes) · 2s…');
+    // A background job runs on the item: its phases are not this action's, and the user's job
+    // isn't running, so it waits.
+    s = reducer(s, { type: 'phase', itemId: 7, phase: 'Claude is working', user: false });
+    s = reducer(s, { type: 'queue', userItems: [9] });
+    expect(busyLine(s, 3_000)).toBe(
+      '⋯ Planning octo/repo#1 (this can take a few minutes) · waiting for its turn · 2s…',
+    );
+    // The user's job runs, but no phase is known yet (as after a reconnect): nothing is claimed.
+    s = reducer(s, { type: 'queue', userItems: [7, 9] });
+    expect(busyPhase(s.busy['octo/repo#1']!, s)).toBeUndefined();
+    s = reducer(s, { type: 'phase', itemId: 7, phase: 'Claude is working', user: true });
+    expect(busyLine(s, 3_000, true)).toBe('⋯ Planning octo/repo#1 · Claude is working · 2s…');
+    // Its end clears it.
+    s = reducer(s, { type: 'phase', itemId: 7, phase: 'done', user: true });
+    s = reducer(s, { type: 'queue', userItems: [] });
+    expect(busyPhase(s.busy['octo/repo#1']!, s)).toBe('waiting for its turn');
+    // A daemon that doesn't say whose job it is (before this change): its phases still show.
+    s = reducer(s, { type: 'phase', itemId: 7, phase: 'starting' });
+    expect(busyPhase(s.busy['octo/repo#1']!, s)).toBe('starting');
+    // An action that isn't a daemon job never waits.
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: 'Posting', at: 2_000 });
+    expect(busyLine(s, 3_000)).toBe('⋯ Posting · 1s… (+1 more running)');
+  });
+
+  it('forgets phases and the queue when the daemon connection closes', () => {
+    let s = reducer(initialState, { type: 'phase', itemId: 1, phase: 'Claude is working', user: true });
+    s = reducer(s, { type: 'queue', userItems: [1] });
+    s = reducer(s, { type: 'disconnected' });
+    expect(s.phases).toEqual({});
+    expect(s.activeItems).toBeNull(); // a restarted daemon sends no end phase; it may be older
+  });
+
+  it('shows a phase with its escapes made visible, on one line', () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'a',
+      text: 'Planning',
+      at: 0,
+      stoppable: true,
+      itemId: 1,
+    });
+    s = reducer(s, { type: 'phase', itemId: 1, phase: 'evil\u001b[2J\r\nphase' });
+    expect(busyLine(s, 0)).toBe('⋯ Planning · evil\\u{1b}[2J phase · 0s…');
   });
 
   it('has a short form to share the line with a toast', () => {
