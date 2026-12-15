@@ -1011,6 +1011,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
 
   it('keeps the cursor on an item that moves to the top, whichever list reloads first', async () => {
     await addRepo();
+    daemon.notifications(); // item.changed after the plan reloads the lists once more
     const ui = mount();
     await ui.waitFor('▸ Backlog (2)');
     await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
@@ -1031,6 +1032,26 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('p'); // acts on the item, not on a group header
     await ui.waitFor('Plan ready');
     expect(ui.screen()).not.toContain('Select an issue or pull request first');
+    ui.app.unmount();
+  });
+
+  it('the detail never blanks while its item moves to the top list', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    // Every frame from the plan until both lists have reloaded shows #1's detail: for one render
+    // the cursor's row held another row, and the detail emptied and loaded again.
+    const frames: string[] = [];
+    const timer = setInterval(() => frames.push(ui.screen()), 5);
+    await ui.press('p');
+    await ui.waitFor('Plan ready');
+    await new Promise((r) => setTimeout(r, 600));
+    clearInterval(timer);
+    expect(ui.screen()).toContain('▾ Backlog (1)'); // it did move: to the top list
+    const blank = frames.filter((f) => !f.includes('[bug] [good first issue]'));
+    expect(blank.map((f) => (/Loading…|Select an item/.exec(f) ?? ['other'])[0])).toEqual([]);
     ui.app.unmount();
   });
 

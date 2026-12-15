@@ -437,18 +437,23 @@ export function Dashboard(props: DashboardProps) {
     [tree.length, rows.length],
   );
 
-  const row = rows[ui.rowIndex];
+  // When the list changes underneath (an item moved from Backlog to the top after planning, a
+  // poll added items), keep the cursor on the same item. Found while rendering the new rows, not
+  // in an effect after: for that one render the old index held another row, and the detail
+  // emptied and loaded again.
+  const following = useRef<number | undefined>(undefined);
+  const followedRows = useRef(rows);
+  let rowIndex = ui.rowIndex;
+  if (rows !== followedRows.current && following.current !== undefined) {
+    const index = rows.findIndex((r) => r.type === 'item' && r.item.id === following.current);
+    if (index >= 0) rowIndex = index;
+  }
+  const row = rows[rowIndex];
   const selected = row?.type === 'item' ? row.item : undefined;
   const selectedId = selected?.id;
-
-  // When the list changes underneath (an item moved from Backlog to the top after planning, a
-  // poll added items), keep the cursor on the same item.
-  const following = useRef<number | undefined>(undefined);
   useEffect(() => {
-    const id = following.current;
-    if (id === undefined) return;
-    const index = rows.findIndex((r) => r.type === 'item' && r.item.id === id);
-    if (index >= 0) dispatch({ type: 'select', index, max: rows.length });
+    followedRows.current = rows;
+    if (rowIndex !== ui.rowIndex) dispatch({ type: 'select', index: rowIndex, max: rows.length });
   }, [rows]);
   useEffect(() => {
     following.current = selectedId;
@@ -2343,7 +2348,7 @@ export function Dashboard(props: DashboardProps) {
             )
           : 1,
       ),
-      ui.rowIndex,
+      rowIndex,
       innerHeight - listTop,
     );
     const itemPane = (
@@ -2365,7 +2370,7 @@ export function Dashboard(props: DashboardProps) {
             <RowView
               key={index}
               row={r}
-              selected={index === ui.rowIndex}
+              selected={index === rowIndex}
               focused={ui.pane === 'items'}
               triage={r.type === 'item' ? triage[r.item.id] : undefined}
               width={itemsWidth - 4}
