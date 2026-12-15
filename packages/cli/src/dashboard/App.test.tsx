@@ -722,7 +722,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(footer).toContain('octo/repo#1: bug'); // the result names its item already: no prefix
     // Scrolling (the mouse wheel sends arrows) leaves it; any other key dismisses it and still
     // does its job (here: nothing, esc in the list).
-    await ui.press(KEY.down, KEY.up, KEY.pageDown);
+    await ui.press(KEY.down, KEY.up, KEY.pageDown, 'j', 'k');
     await new Promise((r) => setTimeout(r, 300));
     expect(ui.screen()).toContain('Triage refused for this test.');
     await ui.press(KEY.esc);

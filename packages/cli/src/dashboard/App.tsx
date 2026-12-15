@@ -1993,7 +1993,16 @@ export function Dashboard(props: DashboardProps) {
     // the key is handled as usual: dismissing must not make the key itself count as typed ahead.
     // Not scrolling (the mouse wheel arrives as arrow keys), and no key in a prompt, which
     // takes the footer's place: a failure must not vanish unread.
-    const scrolling = key.upArrow || key.downArrow || key.pageUp || key.pageDown;
+    // j, k, space, home and end scroll too (views, dialogs, the detail); elsewhere they leave it
+    // on screen at worst, which is the safe side.
+    const scrolling =
+      key.upArrow ||
+      key.downArrow ||
+      key.pageUp ||
+      key.pageDown ||
+      key.home ||
+      key.end ||
+      ['j', 'k', ' '].includes(input);
     const shown = scrolling || ui.mode.type === 'prompt' ? undefined : ui.failures[0];
     // esc, which the hint offers, only dismisses: it must not also cancel a dialog.
     if (shown && key.escape) return dispatch({ type: 'dismissFailure', id: shown.id });
