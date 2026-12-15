@@ -563,7 +563,7 @@ For guidance that applies once, press `+` on an item in the dashboard. Write the
 
 ### Work on other items while one runs
 
-While Claude works on an item, you can go on with other items and with everything else. The line under the panes shows the newest action, what it is doing now, and how long it has run, with "(+n more running)" when there are others. The daemon still runs one Claude job per repo at a time, so a run on another item of the same repo shows "waiting for its turn" until it starts. Then it shows each phase as it begins: "starting", "building the repo profile", "installing dependencies", "Claude is working", "running the checks", "running the reproduction" or "self-review".
+While Claude works on an item, you can go on with other items and with everything else. The line under the panes shows the newest action, what it is doing now, and how long it has run, with "(+n more running)" when there are others. The daemon still runs one Claude job per repo at a time, so a run on another item of the same repo shows "waiting for its turn" until it starts. Then it shows each phase as it begins: "starting", "building the repo profile", "installing dependencies", "Claude is working", "running the checks", "running the reproduction" or "self-review". A daemon started before you updated openCODE sends no phases, so none show until you restart it (`opencode daemon restart`).
 
 An item that is busy shows "Running" in its detail, with the same phase and `X` to stop it. It takes no second action until the first ends: press a key on it meanwhile, and it says "Still working on" the item. That way instructions staged with `+` reach exactly one run.
 

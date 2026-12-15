@@ -85,6 +85,7 @@ import { memoryEntries, memoryLines, type MemoryData, type MemoryNote } from './
 import type { MouseListener } from './mouse.js';
 import {
   busyLine,
+  busyPhase,
   initialState,
   reducer,
   type Action,
@@ -698,6 +699,9 @@ export function Dashboard(props: DashboardProps) {
     const r = repos.find((x) => x.id === i.repoId);
     return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
   };
+  /** What runs on the shown item, with what its job is doing now. */
+  const runningHere = detail ? ui.busy[itemRef(detail.item)] : undefined;
+  const phaseHere = runningHere && busyPhase(runningHere, ui);
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
@@ -707,7 +711,9 @@ export function Dashboard(props: DashboardProps) {
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
-              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)] } : {}),
+              ...(runningHere
+                ? { running: { ...runningHere, ...(phaseHere ? { phase: phaseHere } : {}) } }
+                : {}),
               allComments,
             }),
             detailCols,
@@ -733,6 +739,8 @@ export function Dashboard(props: DashboardProps) {
       ui.staged,
       ui.lastRun,
       ui.busy,
+      ui.phases,
+      ui.progressSeen,
       repos, // itemRef reads them: the busy slot is `owner/name#n` only once they are loaded
     ],
   );

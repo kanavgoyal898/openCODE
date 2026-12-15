@@ -3,7 +3,7 @@
  * and Claude is untrusted: control characters and bidi overrides are shown as visible escapes, so
  * they can't restyle or overwrite the screen.
  */
-import { busyPhase, type BusyEntry, type LastRun } from './state.js';
+import type { BusyEntry, LastRun } from './state.js';
 import {
   memoryUsed,
   planReproductionId,
@@ -172,7 +172,8 @@ export interface DetailView {
   /** The latest run on the item that failed or was stopped (this session). */
   lastRun?: LastRun;
   /** What runs on the item now (its busy slot), if anything. */
-  running?: BusyEntry;
+  /** What runs on the item, with what it is doing now (`busyPhase`). */
+  running?: BusyEntry & { phase?: string };
 }
 
 const RELATION: Record<WireLinkedItem['relation'], string> = {
@@ -240,7 +241,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
 
   if (view.running) {
     section('Running');
-    const phase = busyPhase(view.running);
+    const phase = view.running.phase;
     L.push({ text: `${line1(view.running.text)}${phase ? ` · ${line1(phase)}` : ''}…`, tone: 'accent' });
     if (view.running.stoppable) L.push({ text: 'X  stop it', tone: 'accent', own: true });
   } else if (view.lastRun) {

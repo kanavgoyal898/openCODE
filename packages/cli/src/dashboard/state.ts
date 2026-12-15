@@ -2,6 +2,7 @@
  * The dashboard's UI state (what is selected, which pane has focus, which dialog is open) and a
  * pure reducer for it. Data from the daemon lives elsewhere; actions carry the sizes they clamp to.
  */
+import { showDeceptiveChars } from '@opencode/core/rpc';
 import { elapsed } from '../format.js';
 import type { GroupKey, ItemKind } from './model.js';
 
@@ -160,6 +161,13 @@ export interface UiState {
   staged: Record<number, string>;
   /** The latest run on an item that failed or was stopped, until one works (this session only). */
   lastRun: Record<number, LastRun>;
+  /**
+   * The phase of the job running on an item (`job.progress`), by item id, whoever started it:
+   * a request that joins a running job, or waits behind a background one, sees it too.
+   */
+  phases: Record<number, string>;
+  /** Whether the daemon has sent any phase: an older one sends none, so nothing waits. */
+  progressSeen: boolean;
 }
 
 /** An action that runs; `stoppable`: a daemon job X can stop (a Claude run, the checks). */
@@ -167,19 +175,18 @@ export interface BusyEntry {
   text: string;
   since: number;
   stoppable?: boolean;
-  /** A daemon job on this item: its `job.progress` phases show here. */
+  /** A daemon job on this item: its `job.progress` phases show beside it. */
   itemId?: number;
-  phase?: string;
 }
 
-/** The phases that end a job: the action's own end clears its entry, so they show nothing. */
+/** The phases that end a job: the item has no running job until the next one starts. */
 const END_PHASES = new Set(['done', 'failed', 'stopped']);
 
-/** What a busy entry is doing now: its job's phase, or that it is queued behind another. */
-export function busyPhase(e: BusyEntry): string | undefined {
-  if (e.phase) return e.phase;
+/** What a busy entry is doing now: its item's job phase, or that it is queued behind another. */
+export function busyPhase(e: BusyEntry, s: Pick<UiState, 'phases' | 'progressSeen'>): string | undefined {
+  if (e.itemId === undefined || !e.stoppable) return undefined;
   // Queued: the daemon runs one Claude job per repo at a time.
-  return e.stoppable && e.itemId !== undefined ? 'waiting for its turn' : undefined;
+  return s.phases[e.itemId] ?? (s.progressSeen ? 'waiting for its turn' : undefined);
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -206,6 +213,8 @@ export const initialState: UiState = {
   busy: {},
   staged: {},
   lastRun: {},
+  phases: {},
+  progressSeen: false,
 };
 
 export type Action =
@@ -328,10 +337,9 @@ export function reducer(s: UiState, a: Action): UiState {
       return { ...s, busy: { ...rest, [a.slot]: entry } };
     }
     case 'phase': {
-      if (END_PHASES.has(a.phase)) return s;
-      const slot = Object.keys(s.busy).find((k) => s.busy[k]!.itemId === a.itemId);
-      if (slot === undefined) return s;
-      return { ...s, busy: { ...s.busy, [slot]: { ...s.busy[slot]!, phase: a.phase } } };
+      const { [a.itemId]: _old, ...rest } = s.phases;
+      const phases = END_PHASES.has(a.phase) ? rest : { ...rest, [a.itemId]: a.phase };
+      return { ...s, phases, progressSeen: true };
     }
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
@@ -355,13 +363,19 @@ export function reducer(s: UiState, a: Action): UiState {
  * The status line while something runs: the newest action, for how long, and how many others run.
  * Null when nothing runs. `short`: to share the line with a toast (no hint in brackets).
  */
-export function busyLine(s: Pick<UiState, 'busy'>, now: number, short = false): string | null {
+export function busyLine(
+  s: Pick<UiState, 'busy' | 'phases' | 'progressSeen'>,
+  now: number,
+  short = false,
+): string | null {
   const all = Object.values(s.busy).sort((a, b) => b.since - a.since);
   const newest = all[0];
   if (!newest) return null;
   const others = all.length - 1;
   const text = short ? newest.text.replace(/ \([^)]*\)$/, '') : newest.text;
-  const phase = busyPhase(newest);
+  const phase = busyPhase(newest, s);
   const more = others ? (short ? ` (+${others})` : ` (+${others} more running)`) : '';
-  return `⋯ ${text}${phase ? ` · ${phase}` : ''} · ${elapsed(now - newest.since)}…${more}`;
+  // The phase comes over the socket: shown like detail.ts's line1, escapes visible, one line.
+  const shown = phase && showDeceptiveChars(phase.replace(/\r\n?/g, '\n')).replace(/\s+/g, ' ').trim();
+  return `⋯ ${text}${shown ? ` · ${shown}` : ''} · ${elapsed(now - newest.since)}…${more}`;
 }

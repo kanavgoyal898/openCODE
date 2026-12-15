@@ -689,7 +689,7 @@ describe('detail while an action runs on the item', () => {
     expect(run(true)).toContain('X  stop it');
   });
 
-  it("shows a daemon job's phase, or that it waits for its turn", () => {
+  it("shows what the item's job is doing, escapes made visible", () => {
     const run = (phase?: string) =>
       detailLines(base, NOW, {
         running: {
@@ -700,7 +700,8 @@ describe('detail while an action runs on the item', () => {
           ...(phase ? { phase } : {}),
         },
       }).map((l) => l.text);
-    expect(run()).toContain('Planning octo/repo#12 · waiting for its turn…');
+    expect(run()).toContain('Planning octo/repo#12…'); // nothing known: nothing claimed
+    expect(run('waiting for its turn')).toContain('Planning octo/repo#12 · waiting for its turn…');
     expect(run('running the checks\u001b[2J')).toContain(
       'Planning octo/repo#12 · running the checks\\u{1b}[2J…',
     );
