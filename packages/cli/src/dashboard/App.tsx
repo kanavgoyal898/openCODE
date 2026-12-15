@@ -274,10 +274,11 @@ export function Dashboard(props: DashboardProps) {
             }
           }
           if (method === 'item.analyzed') {
-            const p = params as { ref?: string; title?: string; summary?: string };
+            const p = params as { ref?: string; title?: string; summary?: string; planHeld?: unknown };
+            const held = typeof p.planHeld === 'string' ? ` (${line1(p.planHeld)})` : '';
             dispatch({
               type: 'toast',
-              text: `Analysed ${p.ref ?? ''}: ${line1(p.summary ?? p.title ?? '')}`,
+              text: `Analysed ${p.ref ?? ''}: ${line1(p.summary ?? p.title ?? '')}${held}`,
               tone: 'info',
             });
             propsRef.current.bell?.();

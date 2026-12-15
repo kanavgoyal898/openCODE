@@ -1079,6 +1079,24 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('an alert for background analysis says when the plan the user shaped was kept', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    daemon.server.notify('item.analyzed', {
+      itemId: 1,
+      repoId: 1,
+      ref: 'octo/repo#1',
+      title: 'Crash',
+      action: 'triaged',
+      summary: 'Crash on start',
+      planHeld: 'your refined plan is kept\u001b[2J; re-plan or refine to update it',
+    });
+    const s = await ui.waitFor('your refined plan is kept');
+    expect(s).toContain('Analysed octo/repo#1: Crash on start (your refined plan is kept\\u{1b}[2J; re-plan');
+    ui.app.unmount();
+  });
+
   it('a list read that answers late never undoes a newer one', async () => {
     await addRepo();
     const ui = mount();

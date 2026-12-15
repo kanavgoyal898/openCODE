@@ -704,6 +704,8 @@ export class DaemonService {
     this.emitter.notify('item.changed', { itemId, repoId: item.repoId });
     if (outcome.action === 'filtered' || !outcome.triage.output.relevant) return;
     const repo = getRepo(this.o.db, item.repoId);
+    // A plan the user shaped is kept (ADR 0018): say so, or the alert reads as a fresh plan.
+    const planHeld = outcome.action === 'triaged' ? outcome.planHeld : undefined;
     this.emitter.notify('item.analyzed', {
       itemId,
       repoId: repo.id,
@@ -711,6 +713,7 @@ export class DaemonService {
       title: item.title,
       action: outcome.action,
       summary: outcome.triage.output.summary,
+      ...(planHeld ? { planHeld } : {}),
     });
     // An open dashboard shows its own alert; fall back to the OS when no client is listening.
     if (
@@ -721,7 +724,7 @@ export class DaemonService {
     ) {
       void this.o.notifier(
         `openCODE · ${repo.owner}/${repo.name}#${item.number}`,
-        `${item.title}\n${outcome.triage.output.summary}`,
+        `${item.title}\n${outcome.triage.output.summary}${planHeld ? `\n${planHeld}` : ''}`,
       );
     }
   }
