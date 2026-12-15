@@ -1068,7 +1068,8 @@ export function Dashboard(props: DashboardProps) {
               { itemId: c.itemId, checksHash: c.checksHash },
             );
             const failed = failedCheckKinds(checks);
-            if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
+            if (failed.length)
+              throw new UsageError(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
             const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
             return `All checks passed (${checks
               .filter((k) => k.exitCode === 0)
@@ -1853,7 +1854,7 @@ export function Dashboard(props: DashboardProps) {
             fixRounds: number;
           }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
           if (!checks.some((k) => k.kind !== 'setup')) {
-            throw new Error(
+            throw new UsageError(
               `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
             );
           }

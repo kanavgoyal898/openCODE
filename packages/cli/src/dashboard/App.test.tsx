@@ -1345,6 +1345,14 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('lint failed: echo 2 style');
     expect(ui.screen()).toContain('test passed: test -f');
     expect(ui.screen()).toContain('2 style problems'); // the end of the failing output
+    // Rerunning them while lint still fails says so plainly: an expected outcome, not a crash.
+    await ui.press('T');
+    await ui.waitFor('Run these checks on the implementation of octo/repo#1?');
+    await ui.press('y');
+    await ui.waitFor('Checks failed: lint. See the detail pane.');
+    expect(ui.screen()).not.toContain('Unexpected error');
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Checks failed: lint)/);
 
     // Fix the lint command, then rerun the checks: no Claude call, just the commands.
     await c.call('repos.update', { id: repo!.id, patch: { settings: { checks: { lint: '' } } } });
@@ -1366,6 +1374,13 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.waitFor('Self-review: ready (cached, no cost). See the detail pane.');
     // The detail refreshes when the daemon reports the change: the lint result goes away.
     await ui.waitFor(/^(?![\s\S]*lint failed)[\s\S]*test passed: test -f/);
+    // With no check left but the install, T says how to set one, not that something crashed.
+    const c2 = await daemon.control.connect();
+    conns.push(c2);
+    await c2.call('repos.update', { id: repo!.id, patch: { settings: { checks: { test: '' } } } });
+    await ui.press('T');
+    await ui.waitFor('No test, lint or reproduction check is known');
+    expect(ui.screen()).not.toContain('Unexpected error');
     ui.app.unmount();
   });
 
