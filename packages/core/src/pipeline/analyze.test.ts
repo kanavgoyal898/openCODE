@@ -23,7 +23,7 @@ import { normalizeIssue } from '../github/types.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
-import { latestAnalysisOf, saveAnalysis, updateAnalysisByUser } from '../store/analyses.js';
+import { latestAnalysisOf, saveAnalysis, undoRefinement, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { deleteItem, getItem, updateItem, upsertItem } from '../store/items.js';
 import { acceptNote, addNote } from '../store/notes.js';
@@ -897,6 +897,23 @@ describe('processItem', () => {
     const again = await processItem(deps, item.id);
     expect(again).toMatchObject({ action: 'planned' });
     if (again.action === 'planned') expect(again.plan.analysis.id).not.toBe(plain.analysis.id);
+  });
+
+  it('a re-plan of an unchanged item keeps the refinement current; undoing it lifts the hold', async () => {
+    const item = addIssue({ number: 1 });
+    const first = await processItem(deps, item.id);
+    const refined = await refineItem(deps, item.id, 'smaller');
+    // Answered from the cache, and it says the refinement is current: nothing is replaced (ADR 0017).
+    const replan = await planItem(deps, item.id);
+    expect(replan).toMatchObject({ cached: true, supersededBy: refined.analysis.id });
+    expect(await processItem(deps, item.id)).toMatchObject({ planHeld: expect.any(String) });
+    // Undo (Z, `plan --undo`) makes the plan before it current, and it is no longer held.
+    undoRefinement(h.db, refined.analysis.id);
+    ghComments = [comment(10, 'More detail')];
+    const after = await processItem(deps, item.id);
+    expect(after).toMatchObject({ action: 'planned', plan: { cached: false } });
+    if (first.action !== 'planned') throw new Error('expected plan');
+    if (after.action === 'planned') expect(after.plan.analysis.id).not.toBe(first.plan.analysis.id);
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

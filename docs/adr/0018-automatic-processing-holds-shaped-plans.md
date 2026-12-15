@@ -23,6 +23,6 @@ A steered triage is not held: triage is cheap, and a plain one is what the filte
 
 ## Consequences
 
-- A plan the user shaped is never replaced without them. To update it they re-plan (`p`, `opencode plan`) or refine (`r`, `opencode refine`); a plain plan made that way is replanned automatically again.
+- A plan the user shaped is never replaced without them. To update it they re-plan (`p`, `opencode plan`) or refine (`r`, `opencode refine`); a plain plan made that way is replanned automatically again. A re-plan of an item that hasn't changed is answered from the cache and leaves the shaped plan current (ADR 0017: an older answer never becomes current again), and says so; undoing a refinement (`Z`, `opencode plan --undo`) or reverting an edit (`Y`, `opencode plan --revert`) goes back to the plan before it.
 - An item whose plan is held does not get a fresh plan after new comments or pushes. `opencode process`, the `item.analyzed` event (`planHeld`), the dashboard alert and the OS notification say the plan was kept.
 - For an unchanged item, `processItem` now answers `triaged` with `planHeld` where it answered `planned` with the cached plan. Nothing is spent either way.
