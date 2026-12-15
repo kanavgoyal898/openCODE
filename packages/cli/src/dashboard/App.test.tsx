@@ -730,6 +730,46 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('esc only dismisses a failure, even under a dialog; a star goes on while the item runs', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'analyze.triage') {
+        await new Promise((r) => setTimeout(r, 300));
+        throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+      }
+      if (method === 'analyze.plan') await held;
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t', KEY.down); // #2 fails in a moment; meanwhile #1 opens a dialog
+    await ui.waitFor('#1  ·  issue');
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await ui.waitFor('octo/repo#2: Triage refused for this test.');
+    await ui.press(KEY.esc); // the failure goes; the dialog stays
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    expect(ui.screen()).toContain('Stop the Claude work on octo/repo#1?');
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Stop the Claude work)/);
+    // A plan runs on #1 for a while: starring it is not refused meanwhile.
+    await ui.press('p');
+    await ui.waitFor('⋯ Planning octo/repo#1');
+    await ui.press('s');
+    await ui.waitFor('Starred octo/repo#1.');
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    ui.app.unmount();
+  });
+
   it('a failure that comes while a prompt is open waits for it to close', async () => {
     await addRepo();
     const ui = mount();
@@ -1923,6 +1963,15 @@ describe('withRef', () => {
       'octo/repo#1: Marked octo/repo#12 seen.',
     );
     expect(withRef('Paused octo/repo.', 'octo/repo')).toBe('Paused octo/repo.');
+    // Only the whole name: not a longer one it starts, nor a bare #n (a draft's number, say).
+    expect(withRef('Cannot read octo/repo-docs.', 'octo/repo')).toBe(
+      'octo/repo: Cannot read octo/repo-docs.',
+    );
+    expect(withRef('See octo/repo.js', 'octo/repo')).toBe('octo/repo: See octo/repo.js');
+    expect(withRef('Draft #12 is gone.', '#12')).toBe('#12: Draft #12 is gone.');
+    expect(withRef('octo/repo-docs and octo/repo differ', 'octo/repo')).toBe(
+      'octo/repo-docs and octo/repo differ',
+    );
   });
 });
 

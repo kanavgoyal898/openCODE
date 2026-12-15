@@ -613,7 +613,6 @@ export function Dashboard(props: DashboardProps) {
       }
     });
   }, [load, memRepoId, tick, toast]);
-  /** The current mode, for async work that must not act after the user moved on. */
   const memData = memory && memory.repoId === memRepoId ? memory.data : null;
   const memNotes: MemoryNote[] = useMemo(
     () => (memData && memMode ? memoryEntries(memData, memMode.itemId) : []),
@@ -727,6 +726,7 @@ export function Dashboard(props: DashboardProps) {
       ui.staged,
       ui.lastRun,
       ui.busy,
+      repos, // itemRef reads them: the busy slot is `owner/name#n` only once they are loaded
     ],
   );
   const viewLines: Line[] = useMemo(
@@ -786,10 +786,11 @@ export function Dashboard(props: DashboardProps) {
     async (
       label: string,
       fn: (c: Conn) => Promise<string | void>,
-      on?: { ref: string; itemId?: number; key?: string; stoppable?: boolean },
+      on?: { ref: string; itemId?: number; key?: string; stoppable?: boolean; slot?: string },
     ) => {
       if (!conn) return toast('Not connected to the daemon.', 'error');
-      const slot = on?.ref ?? '';
+      // `on.slot`: a quick action beside the item's long ones (a star while a plan runs).
+      const slot = on?.slot ?? on?.ref ?? '';
       if (busy.current.has(slot))
         return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
       const repoOf = on?.ref.includes('#') ? on.ref.slice(0, on.ref.indexOf('#')) : undefined;
@@ -1353,7 +1354,6 @@ export function Dashboard(props: DashboardProps) {
     );
   };
 
-  /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
   /**
    * A busy item or repo (`owner/name`) takes no second action: refused before an editor or
    * prompt opens, so no edit is lost.
@@ -1368,6 +1368,7 @@ export function Dashboard(props: DashboardProps) {
     toast(`Still working on ${ref}.`, 'error');
     return true;
   };
+  /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
   const editProposal = async (c: Extract<Confirm, { type: 'fileIssue' }>) => {
     if (refuseBusy(c.ref)) return;
     dispatch({ type: 'mode', mode: { type: 'normal' } });
@@ -1856,17 +1857,21 @@ export function Dashboard(props: DashboardProps) {
       const d = needDetail();
       if (!d) return;
       if (!d.impl) return toast('Nothing implemented yet (i).');
-      return void act('Loading the diff', async (c) => {
-        const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
-        return openWhenFree(
-          {
-            type: 'view',
-            title: `Changes on ${line1(d.impl!.branch)}`,
-            lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
-          },
-          `Not opened while another dialog is open: select ${itemRef(d.item)} and press v again.`,
-        );
-      });
+      return void act(
+        'Loading the diff',
+        async (c) => {
+          const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
+          return openWhenFree(
+            {
+              type: 'view',
+              title: `Changes on ${line1(d.impl!.branch)}`,
+              lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
+            },
+            `Not opened while another dialog is open: select ${itemRef(d.item)} and press v again.`,
+          );
+        },
+        { ref: itemRef(d.item), slot: `${itemRef(d.item)}:view` },
+      );
     }
     if (input === 'o') {
       const d = needDetail();
@@ -1902,7 +1907,7 @@ export function Dashboard(props: DashboardProps) {
           await c.call('items.update', { id: i.id, patch: { seen } });
           return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
         },
-        { ref: itemRef(i) },
+        { ref: itemRef(i), slot: `${itemRef(i)}:update` },
       );
     }
     if (input === 'Z' || input === 'Y') {
@@ -1969,7 +1974,7 @@ export function Dashboard(props: DashboardProps) {
           await c.call('items.update', { id: i.id, patch: patch[0] });
           return `${patch[1]} ${itemRef(i)}.`;
         },
-        { ref: itemRef(i) },
+        { ref: itemRef(i), slot: `${itemRef(i)}:update` },
       );
     }
   };
@@ -1990,17 +1995,21 @@ export function Dashboard(props: DashboardProps) {
     // takes the footer's place: a failure must not vanish unread.
     const scrolling = key.upArrow || key.downArrow || key.pageUp || key.pageDown;
     const shown = scrolling || ui.mode.type === 'prompt' ? undefined : ui.failures[0];
+    // esc, which the hint offers, only dismisses: it must not also cancel a dialog.
+    if (shown && key.escape) return dispatch({ type: 'dismissFailure', id: shown.id });
+    let taken = true;
     // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
     // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
     // dropped (at worst one scroll step), never replayed.
     if (latest.current.mode.type === 'confirm') {
       if (!behind) handleKey(input, key);
+      else taken = false; // dropped: it dismisses nothing either
     } else if (behind) {
       typeAhead.current.push([input, key]);
     } else {
       handleKey(input, key);
     }
-    if (shown !== undefined) dispatch({ type: 'dismissFailure', id: shown.id });
+    if (shown && taken) dispatch({ type: 'dismissFailure', id: shown.id });
   });
   useEffect(() => {
     rendered.current = true;
@@ -2385,11 +2394,25 @@ export function window<T>(list: T[], index: number, height: number): { value: T;
   return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
 }
 
-/** `text`, led by `ref` (`owner/name` or `owner/name#12`) unless it names it already. */
+/**
+ * `text`, led by `ref` (`owner/name` or `owner/name#12`) unless it names it already: as a whole
+ * name (`#1` is not `#12`, `octo/api` not `octo/api-v2`), and never a bare `#12`, which could be
+ * a draft's number.
+ */
 export function withRef(text: string, ref: string): string {
-  const at = text.indexOf(ref);
-  const named = at >= 0 && !/\d/.test(text.charAt(at + ref.length)); // #1 is not #12
-  return named ? text : `${ref}: ${text}`;
+  let at = ref.startsWith('#') ? -1 : text.indexOf(ref);
+  while (at >= 0) {
+    const before = text.charAt(at - 1);
+    const after = text.charAt(at + ref.length);
+    if (
+      !/[\w./-]/.test(before) &&
+      !/[\w-]/.test(after) &&
+      !/\.\w/.test(text.slice(at + ref.length, at + ref.length + 2))
+    )
+      return text;
+    at = text.indexOf(ref, at + 1);
+  }
+  return `${ref}: ${text}`;
 }
 
 function toastStyle(tone: string | undefined) {
