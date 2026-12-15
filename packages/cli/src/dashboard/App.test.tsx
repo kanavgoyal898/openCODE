@@ -24,10 +24,10 @@ import {
   schema,
   STOPPED_MESSAGE,
 } from '@opencode/core';
-import { checksHash } from '@opencode/core/rpc';
+import { checksHash, RpcError, RpcErrorCode } from '@opencode/core/rpc';
 
 const { items } = schema;
-import { confirmContent, Dashboard, window } from './App.js';
+import { confirmContent, Dashboard, window, withRef } from './App.js';
 import type { Confirm } from './state.js';
 import type { Conn } from './data.js';
 import type { MouseEvent, MouseListener } from './mouse.js';
@@ -476,7 +476,7 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     });
     await ui.press('t');
     await ui.waitFor('Triaging octo/repo#1 with your instructions');
-    await ui.press('p'); // refused ("Still working on the last action", under the busy line)
+    await ui.press('p'); // refused ("Still working on octo/repo#1", under the busy line)
     await new Promise((r) => setTimeout(r, 300));
     release();
     await ui.waitFor('octo/repo#1: ');
@@ -484,6 +484,374 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
     expect(asked).toHaveLength(1);
     expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
+  it('another item can be acted on while one runs; the busy item refuses a second key', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let started!: () => void;
+    const inClaude = new Promise<void>((r) => (started = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      started();
+      await held;
+      return real(o);
+    });
+    await ui.press('p');
+    await inClaude;
+    let s = await ui.waitFor('X  stop it');
+    expect(s).toContain('Planning octo/repo#1');
+    const calls = daemon.runner.mock.calls.length;
+    await ui.press('t'); // the same item: refused, and said beside the busy line
+    s = await ui.waitFor('Still working on octo/repo#1.');
+    expect(s).toContain('⋯ Planning octo/repo#1');
+    await ui.press('i'); // nor can a dialog open on a plan that is changing
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).not.toContain('y  implement');
+    expect(daemon.runner.mock.calls.length).toBe(calls);
+    // Another item meanwhile: the dashboard takes it (the daemon queues it behind the plan, as it
+    // runs one Claude job per repo at a time), and both finish.
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#2');
+    expect(ui.screen()).toMatch(/⋯ Triaging octo\/repo#2 · \d+s… \(\+1( more running)?\)/); // short beside a toast
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/); // nothing runs any more
+    expect(daemon.runner.mock.calls.some(([o]) => o.prompt.includes('Docs typo'))).toBe(true);
+    ui.app.unmount();
+  });
+
+  it('while an item runs, a dialog it prepares never replaces an open one, and its repo is not removed', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    // Preparing the implement dialog of #1 answers late: meanwhile #2's stop dialog opens.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'implement.checks') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('i');
+    await ui.press(KEY.down, KEY.down); // #1 is at the top now; #2 is still in the Backlog
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#2?');
+    await new Promise((r) => setTimeout(r, 700)); // #1's dialog is ready now
+    const s = ui.screen();
+    expect(s).toContain('Stop the Claude work on octo/repo#2?'); // still the dialog the user reads
+    expect(s).not.toContain('y  implement');
+    await ui.press('n');
+    await ui.waitFor('Not opened while another dialog is open: select octo/repo#1 and press i again.');
+    // A run on #1: its repo can't be removed under it.
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press(KEY.up, KEY.up);
+    await ui.waitFor('#1  ·  issue');
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Still working on octo/repo#1: wait for it, or stop it (X) first.');
+    expect(ui.screen()).not.toContain('Stop watching octo/repo?');
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    ui.app.unmount();
+  });
+
+  it('e on a busy item refuses before the editor opens; a repo being removed takes no new run', async () => {
+    await addRepo();
+    const edit = vi.fn(async (t: string) => `${t} edited`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press('e'); // the draft of a busy item: no editor, so no edit is lost
+    await ui.waitFor('Still working on octo/repo#1.');
+    expect(edit).not.toHaveBeenCalled();
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // Removing the repo takes a moment: an item of it takes no new run meanwhile.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'repos.remove') await new Promise((r) => setTimeout(r, 500));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Stop watching octo/repo?');
+    const calls = daemon.runner.mock.calls.length;
+    await ui.press('y', KEY.right, 't');
+    await ui.waitFor('Removing octo/repo: wait for it to finish.');
+    expect(daemon.runner.mock.calls.length).toBe(calls);
+    ui.app.unmount();
+  });
+
+  it('a busy item opens no dialog, and a late view never replaces an open dialog', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => {
+      await held;
+      return real(o);
+    });
+    await ui.press('t');
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    for (const key of ['a', 'd', 'Z', 'r']) {
+      await ui.press(key); // refused before the dialog or prompt opens, not after y or enter
+      await ui.waitFor('Still working on octo/repo#1.');
+      expect(ui.screen()).not.toMatch(/Post this|Discard draft|Undo the latest|How should the plan change/);
+    }
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // Spend answers late: the dialog opened meanwhile stays.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'cost.summary') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('c', 'd');
+    await ui.waitFor('Discard draft #');
+    await new Promise((r) => setTimeout(r, 700));
+    expect(ui.screen()).toContain('Discard draft #');
+    expect(ui.screen()).not.toContain('Claude spend');
+    await ui.press('n');
+    await ui.waitFor('Not opened while another dialog is open: press c again.');
+    ui.app.unmount();
+  });
+
+  it('repo actions wait for a removal; a slow poll blocks neither its items nor other keys', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let slow = '';
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === slow) await new Promise((r) => setTimeout(r, 500));
+      return call(method, params);
+    }) as typeof c.call;
+    // A poll in progress: the repo can't be removed under it, but its items still take keys.
+    slow = 'repos.poll';
+    await ui.press(KEY.left, 'u');
+    await ui.waitFor('⋯ Polling octo/repo');
+    await ui.press('R');
+    await ui.waitFor('Still working on octo/repo: wait for it, or stop it (X) first.');
+    expect(ui.screen()).not.toContain('Stop watching octo/repo?');
+    await ui.press(KEY.right, KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('t');
+    await ui.waitFor('octo/repo#1: ');
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    // A removal in progress: the repo takes no poll or pause meanwhile.
+    slow = 'repos.remove';
+    await ui.press(KEY.left, 'R');
+    await ui.waitFor('Stop watching octo/repo?');
+    await ui.press('y', ' ');
+    await ui.waitFor('Still working on octo/repo.');
+    await ui.waitFor('Stopped watching octo/repo.');
+    const after = await daemon.control.connect();
+    expect(await after.call<unknown[]>('repos.list')).toEqual([]);
+    after.close();
+    ui.app.unmount();
+  });
+
+  it('a failed action stays first in the footer past later results, until a key', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    // #1's triage takes a moment; #2's fails at once.
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let triages = 0;
+    c.call = (async (method: string, params?: unknown) => {
+      const n = method === 'analyze.triage' ? ++triages : 0;
+      if (n === 1) await held;
+      if (n === 2) throw new RpcError(RpcErrorCode.Conflict, 'Triage refused\nfor this test.');
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('t'); // #1: held
+    await ui.waitFor('⋯ Triaging octo/repo#1');
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t'); // #2: fails, with a message of two lines
+    await ui.waitFor('octo/repo#2: Triage refused for this test.'); // on one line, naming its item
+    // #1 finishes with no key pressed: its result shows, and the failure stays, first on the line.
+    release();
+    const s = await ui.waitFor('octo/repo#1: ');
+    const footer = s.split('\n').find((l) => l.includes('octo/repo#1: '))!;
+    expect(footer).toMatch(/^octo\/repo#2: Triage refused for this test\. \(esc to dismiss\)/);
+    expect(footer).toContain('octo/repo#1: bug'); // the result names its item already: no prefix
+    // Scrolling (the mouse wheel sends arrows) leaves it; any other key dismisses it and still
+    // does its job (here: nothing, esc in the list).
+    await ui.press(KEY.down, KEY.up, KEY.pageDown, 'j', 'k');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ui.screen()).toContain('Triage refused for this test.');
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    ui.app.unmount();
+  });
+
+  it('esc only dismisses a failure, even under a dialog; a star goes on while the item runs', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'analyze.triage') {
+        await new Promise((r) => setTimeout(r, 300));
+        throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+      }
+      if (method === 'analyze.plan') await held;
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press(KEY.up);
+    await ui.waitFor('#2  ·  issue');
+    await ui.press('t', KEY.down); // #2 fails in a moment; meanwhile #1 opens a dialog
+    await ui.waitFor('#1  ·  issue');
+    await ui.press('X');
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await ui.waitFor('octo/repo#2: Triage refused for this test.');
+    await ui.press(KEY.esc); // the failure goes; the dialog stays
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    expect(ui.screen()).toContain('Stop the Claude work on octo/repo#1?');
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Stop the Claude work)/);
+    // A plan runs on #1 for a while: starring it is not refused meanwhile.
+    await ui.press('p');
+    await ui.waitFor('⋯ Planning octo/repo#1');
+    await ui.press('s');
+    await ui.waitFor('Starred octo/repo#1.');
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
+    ui.app.unmount();
+  });
+
+  it('a failure that comes while a prompt is open waits for it to close', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method !== 'analyze.triage') return call(method, params);
+      await new Promise((r) => setTimeout(r, 300));
+      throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+    }) as typeof c.call;
+    await ui.press('t', '/'); // the filter prompt (in the footer's place) is open when it fails
+    await ui.waitFor('Filter:');
+    await new Promise((r) => setTimeout(r, 700)); // it has failed by now (after 300 ms)
+    await ui.press(...'crash', KEY.esc); // typed and closed before the failure was ever drawn
+    await ui.waitFor('Triage refused for this test. (esc to dismiss)');
+    await ui.press(KEY.esc);
+    await ui.waitFor(/^(?![\s\S]*Triage refused)/);
+    ui.app.unmount();
+  });
+
+  it('a blocked post while another dialog is open says how to recover, first, as is', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('a post reply');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method !== 'drafts.post') return call(method, params);
+      await new Promise((r) => setTimeout(r, 400));
+      throw new RpcError(RpcErrorCode.Conflict, 'An earlier attempt to post this draft did not finish.', {
+        type: 'PostBlockedError',
+      });
+    }) as typeof c.call;
+    await ui.press('a');
+    await ui.waitFor('Post this comment publicly');
+    await ui.press('y', '?'); // help is open when the answer comes
+    const s = await ui.waitFor('It may already be on GitHub: check octo/repo#1 (g).');
+    expect(s).toContain('Move around'); // in the footer, under the help that stays open
+    expect(s).not.toContain('Unexpected error');
+    ui.app.unmount();
+  });
+
+  it('while a profile rebuilds, the Memory view opens no note prompt, editor or dialog', async () => {
+    await addRepo();
+    const edit = vi.fn(async (t: string) => `${t} edited`);
+    const ui = mount({ edit });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.left, 'm');
+    await ui.waitFor('Memory · octo/repo');
+    await ui.press('a', ...'Tests need NODE_ENV=test', KEY.enter);
+    await ui.waitFor(/Repo notes \(1\)/);
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'profile.rebuild') await held;
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('R');
+    await ui.waitFor('Rebuild the repo profile of octo/repo with Claude?');
+    await ui.press('y');
+    await ui.waitFor('⋯ Rebuilding the profile of octo/repo');
+    for (const key of ['a', 'e']) {
+      await ui.press(key); // refused before anything is typed, so nothing is lost
+      await ui.waitFor('Still working on octo/repo.');
+      const s = ui.screen();
+      expect(s).toContain('Memory · octo/repo');
+      expect(s).not.toContain('New note');
+      await ui.press(KEY.esc, 'm'); // a fresh screen, so the next refusal is seen anew
+      await ui.waitFor(/^(?![\s\S]*Still working on octo\/repo\.)/);
+    }
+    expect(edit).not.toHaveBeenCalled();
+    release();
+    await ui.waitFor(/^(?![\s\S]*⋯ )/);
     ui.app.unmount();
   });
 
@@ -614,7 +982,8 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     await ui.press('b');
     await ui.waitFor('F  run Claude again');
     await ui.press('F'); // a newer, plain reproduction
-    await ui.waitFor(/Reproduced \(\$0\.05\)\. See/);
+    // Its own result: the first one's toast can still show beside the busy line meanwhile.
+    await ui.waitFor(/^(?![\s\S]*⋯ )[\s\S]*Reproduced \(\$0\.05\)\. See/);
     // The same instructions again: the cache answers, and says a newer one is current.
     await ui.press('+', 'b');
     const dialog = await ui.waitFor('  Try it on Windows paths');
@@ -738,6 +1107,37 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     expect(daemon.h.db.select().from(drafts).where(eq(drafts.type, 'issue')).get()!.body).toBe(
       'token abc\nThanks!',
     );
+    ui.app.unmount();
+  });
+
+  it('a proposed issue saved after its dialog was closed never covers a dialog opened meanwhile', async () => {
+    outputs.plan.proposedIssues = [
+      { title: 'Broken link in README', body: 'It 404s.', evidence: 'README.md' },
+    ];
+    await addRepo();
+    const ui = mount({ edit: async () => 'Broken link in the README\n\nIt 404s on the home page.\n' });
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug] [good first issue]');
+    await ui.press('p');
+    await ui.waitFor('Proposed issue #');
+    const c = conns[0]!;
+    const call = c.call.bind(c);
+    c.call = (async (method: string, params?: unknown) => {
+      if (method === 'drafts.update') await new Promise((r) => setTimeout(r, 400));
+      return call(method, params);
+    }) as typeof c.call;
+    await ui.press('I');
+    await ui.waitFor('File this as a new issue in octo/repo on GitHub?');
+    await ui.press('e'); // the dialog closes for the editor; saving takes a moment
+    await new Promise((r) => setTimeout(r, 100)); // the editor has given the terminal back
+    await ui.press('X'); // meanwhile the user opens another dialog
+    await ui.waitFor('Stop the Claude work on octo/repo#1?');
+    await new Promise((r) => setTimeout(r, 700)); // saved now
+    expect(ui.screen()).toContain('Stop the Claude work on octo/repo#1?');
+    expect(ui.screen()).not.toContain('File this as a new issue');
+    await ui.press('n');
+    await ui.waitFor(/Press I on octo\/repo#1 to see it again/);
     ui.app.unmount();
   });
 
@@ -1550,6 +1950,28 @@ describe('list window', () => {
     expect(window(list, 5, 4).map((x) => x.value)).toEqual([3, 4, 5, 6]);
     expect(window(list, 9, 4).map((x) => x.value)).toEqual([6, 7, 8, 9]);
     expect(window([1], 0, 10).map((x) => x.value)).toEqual([1]);
+  });
+});
+
+describe('withRef', () => {
+  it('leads with the ref unless the text names it already', () => {
+    expect(withRef('Plan ready ($0.05).', 'octo/repo#1')).toBe('octo/repo#1: Plan ready ($0.05).');
+    expect(withRef('Posted to octo/repo#1: https://x', 'octo/repo#1')).toBe(
+      'Posted to octo/repo#1: https://x',
+    );
+    expect(withRef('Marked octo/repo#12 seen.', 'octo/repo#1')).toBe(
+      'octo/repo#1: Marked octo/repo#12 seen.',
+    );
+    expect(withRef('Paused octo/repo.', 'octo/repo')).toBe('Paused octo/repo.');
+    // Only the whole name: not a longer one it starts, nor a bare #n (a draft's number, say).
+    expect(withRef('Cannot read octo/repo-docs.', 'octo/repo')).toBe(
+      'octo/repo: Cannot read octo/repo-docs.',
+    );
+    expect(withRef('See octo/repo.js', 'octo/repo')).toBe('octo/repo: See octo/repo.js');
+    expect(withRef('Draft #12 is gone.', '#12')).toBe('#12: Draft #12 is gone.');
+    expect(withRef('octo/repo-docs and octo/repo differ', 'octo/repo')).toBe(
+      'octo/repo-docs and octo/repo differ',
+    );
   });
 });
 

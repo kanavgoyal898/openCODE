@@ -144,14 +144,29 @@ export interface UiState {
   filter: string;
   mode: Mode;
   toast: { text: string; tone: Tone } | null;
-  /** Something is running (an analysis, a post); shown in the status line. */
-  busy: string | null;
-  /** When `busy` started (ms), for the elapsed time beside it. */
-  busySince: number | null;
+  /**
+   * Actions that failed, oldest first. They stay, beside any later toast, until a key is pressed
+   * with one on screen: actions on several items finish in any order, and none goes unseen.
+   */
+  failures: { id: number; text: string }[];
+  /** The last failure's id: ids keep counting, so a key never dismisses a newer failure. */
+  failureSeq: number;
+  /**
+   * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
+   * other action (one at a time). `since` (ms) is for the elapsed time beside it.
+   */
+  busy: Record<string, BusyEntry>;
   /** `+`: the user's instructions for the next Claude run on an item, by item id (ADR 0017). */
   staged: Record<number, string>;
   /** The latest run on an item that failed or was stopped, until one works (this session only). */
   lastRun: Record<number, LastRun>;
+}
+
+/** An action that runs; `stoppable`: a daemon job X can stop (a Claude run, the checks). */
+export interface BusyEntry {
+  text: string;
+  since: number;
+  stoppable?: boolean;
 }
 
 /** A run that didn't finish: what went wrong, and the key that runs it again. */
@@ -173,8 +188,9 @@ export const initialState: UiState = {
   filter: '',
   mode: { type: 'normal' },
   toast: null,
-  busy: null,
-  busySince: null,
+  failures: [],
+  failureSeq: 0,
+  busy: {},
   staged: {},
   lastRun: {},
 };
@@ -198,9 +214,12 @@ export type Action =
   | { type: 'setFilter'; filter: string }
   | { type: 'mode'; mode: Mode }
   | { type: 'promptInput'; value: string }
-  | { type: 'toast'; text: string; tone?: Tone }
+  /** `outcome`: how an action ended (an error then sticks), not a refusal or a hint. */
+  | { type: 'toast'; text: string; tone?: Tone; outcome?: boolean }
+  /** A key was pressed with `text`, the oldest failure, on screen. */
+  | { type: 'dismissFailure'; id: number }
   | { type: 'clearToast' }
-  | { type: 'busy'; text: string | null; at?: number }
+  | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
   /**
    * Stage (`text`) or clear (null) an item's instructions. `ifText`: clear only while they are
    * still that text (a run used them; the user may have staged new ones meanwhile).
@@ -272,12 +291,26 @@ export function reducer(s: UiState, a: Action): UiState {
       return { ...s, mode: a.mode, dialogScroll: 0 };
     case 'promptInput':
       return s.mode.type === 'prompt' ? { ...s, mode: { ...s.mode, value: a.value } } : s;
-    case 'toast':
-      return { ...s, toast: { text: a.text, tone: a.tone ?? 'info' } };
+    case 'toast': {
+      const tone = a.tone ?? 'info';
+      // A failed action sticks (see `failures`); everything else is a toast that fades.
+      if (a.outcome && tone === 'error') {
+        const id = s.failureSeq + 1;
+        return { ...s, failures: [...s.failures, { id, text: a.text }], failureSeq: id };
+      }
+      return { ...s, toast: { text: a.text, tone } };
+    }
+    case 'dismissFailure':
+      return s.failures[0]?.id === a.id ? { ...s, failures: s.failures.slice(1) } : s;
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;
-    case 'busy':
-      return { ...s, busy: a.text, busySince: a.text === null ? null : (a.at ?? s.busySince) };
+    case 'busy': {
+      const { [a.slot]: old, ...rest } = s.busy;
+      if (a.text === null) return old ? { ...s, busy: rest } : s;
+      const entry: BusyEntry = { text: a.text, since: a.at ?? old?.since ?? 0 };
+      if (a.stoppable) entry.stoppable = true;
+      return { ...s, busy: { ...rest, [a.slot]: entry } };
+    }
     case 'stage': {
       if (a.ifText !== undefined && s.staged[a.itemId] !== a.ifText) return s;
       const { [a.itemId]: _old, ...rest } = s.staged;
@@ -296,8 +329,16 @@ export function reducer(s: UiState, a: Action): UiState {
   }
 }
 
-/** The status line while something runs: what, and for how long. Null when nothing runs. */
-export function busyLine(s: Pick<UiState, 'busy' | 'busySince'>, now: number): string | null {
-  if (s.busy === null) return null;
-  return s.busySince === null ? `⋯ ${s.busy}…` : `⋯ ${s.busy} · ${elapsed(now - s.busySince)}…`;
+/**
+ * The status line while something runs: the newest action, for how long, and how many others run.
+ * Null when nothing runs. `short`: to share the line with a toast (no hint in brackets).
+ */
+export function busyLine(s: Pick<UiState, 'busy'>, now: number, short = false): string | null {
+  const all = Object.values(s.busy).sort((a, b) => b.since - a.since);
+  const newest = all[0];
+  if (!newest) return null;
+  const others = all.length - 1;
+  const text = short ? newest.text.replace(/ \([^)]*\)$/, '') : newest.text;
+  const more = others ? (short ? ` (+${others})` : ` (+${others} more running)`) : '';
+  return `⋯ ${text} · ${elapsed(now - newest.since)}…${more}`;
 }

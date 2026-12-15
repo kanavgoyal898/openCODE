@@ -104,13 +104,77 @@ describe('dashboard state', () => {
   });
 });
 
+describe('toasts', () => {
+  it("an action's failures stick, in order, whatever comes later, and only a key dismisses one", () => {
+    let s = reducer(initialState, { type: 'toast', text: 'Checks failed', tone: 'error', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Checks failed', tone: 'error', outcome: true }); // same text
+    s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
+    s = reducer(s, { type: 'clearToast' }); // the toast fades; the failures don't
+    expect(s.toast).toBeNull();
+    expect(s.failures).toEqual([
+      { id: 1, text: 'Checks failed' },
+      { id: 2, text: 'Checks failed' },
+    ]);
+    // A key with the oldest on screen dismisses it, by id; the next one shows.
+    s = reducer(s, { type: 'dismissFailure', id: 1 });
+    expect(s.failures).toEqual([{ id: 2, text: 'Checks failed' }]);
+    // A key judged against an older screen (the one just dismissed) dismisses nothing, even
+    // though the next failure has the same text.
+    expect(reducer(s, { type: 'dismissFailure', id: 1 })).toBe(s);
+    s = reducer(s, { type: 'dismissFailure', id: 2 });
+    expect(s.failures).toEqual([]);
+    // Ids keep counting, so an old one never matches a new failure.
+    s = reducer(s, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
+    expect(s.failures).toEqual([{ id: 3, text: 'Posting failed' }]);
+  });
+  it('anything but a failed action is a toast: a newer one replaces it', () => {
+    let s = reducer(initialState, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
+    s = reducer(s, { type: 'toast', text: 'Plan ready ($0.12).', tone: 'success', outcome: true });
+    expect(s.toast).toEqual({ text: 'Plan ready ($0.12).', tone: 'success' });
+    s = reducer(s, { type: 'toast', text: 'Gone wrong', tone: 'error' });
+    expect(s.toast).toEqual({ text: 'Gone wrong', tone: 'error' });
+    expect(s.failures).toEqual([]);
+  });
+});
+
 describe('busy line', () => {
   it('names the action and how long it has run, and the start is kept until it ends', () => {
-    let s = reducer(initialState, { type: 'busy', text: 'Planning octo/repo#1', at: 1_000 });
+    let s = reducer(initialState, { type: 'busy', slot: '', text: 'Planning octo/repo#1', at: 1_000 });
     expect(busyLine(s, 1_000)).toBe('⋯ Planning octo/repo#1 · 0s…');
     expect(busyLine(s, 73_000)).toBe('⋯ Planning octo/repo#1 · 1m 12s…');
-    s = reducer(s, { type: 'busy', text: null });
+    s = reducer(s, { type: 'busy', slot: '', text: null });
     expect(busyLine(s, 73_000)).toBeNull();
+  });
+
+  it('keeps one action per slot: the newest shows, with how many others run', () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'octo/repo#1',
+      text: 'Planning octo/repo#1',
+      at: 1_000,
+    });
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: 'Triaging octo/repo#2', at: 5_000 });
+    s = reducer(s, { type: 'busy', slot: '', text: 'Saving the note', at: 6_000 });
+    expect(busyLine(s, 7_000)).toBe('⋯ Saving the note · 1s… (+2 more running)');
+    s = reducer(s, { type: 'busy', slot: '', text: null });
+    expect(busyLine(s, 7_000)).toBe('⋯ Triaging octo/repo#2 · 2s… (+1 more running)');
+    expect(s.busy['octo/repo#1']).toEqual({ text: 'Planning octo/repo#1', since: 1_000 });
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: null });
+    expect(busyLine(s, 7_000)).toBe('⋯ Planning octo/repo#1 · 6s…');
+    expect(reducer(s, { type: 'busy', slot: 'nope', text: null })).toBe(s);
+  });
+
+  it('has a short form to share the line with a toast', () => {
+    let s = reducer(initialState, {
+      type: 'busy',
+      slot: 'octo/repo#1',
+      text: 'Planning octo/repo#1 (this can take a few minutes)',
+      at: 1_000,
+    });
+    expect(busyLine(s, 6_000, true)).toBe('⋯ Planning octo/repo#1 · 5s…');
+    s = reducer(s, { type: 'busy', slot: 'octo/repo#2', text: 'Triaging octo/repo#2', at: 2_000 });
+    expect(busyLine(s, 6_000, true)).toBe('⋯ Triaging octo/repo#2 · 4s… (+1)');
   });
 
   it('stages instructions per item, and a finished run clears only the text it used', () => {

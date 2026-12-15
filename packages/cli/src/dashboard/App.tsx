@@ -13,6 +13,7 @@ import { Box, Text, useApp, useInput, useWindowSize, type Key } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeError } from '../errors.js';
 import { issueEditText, parseIssueEdit } from '../issue-draft.js';
+import { UsageError } from '../refs.js';
 import {
   limitLines,
   limitsCompact,
@@ -89,6 +90,7 @@ import {
   type Action,
   type Confirm,
   type MemoryMode,
+  type Mode,
   type Pane,
   type PromptKind,
 } from './state.js';
@@ -211,12 +213,13 @@ export function Dashboard(props: DashboardProps) {
   // While an action runs, its elapsed time in the status line counts every second. A clock of its
   // own, so the per-minute views (detail, memory) aren't rebuilt each second.
   const [busyClock, setBusyClock] = useState(() => Date.now());
+  const running = Object.keys(ui.busy).length > 0;
   useEffect(() => {
-    if (ui.busy === null) return;
+    if (!running) return;
     const t = setInterval(() => setBusyClock(Date.now()), 1_000);
     t.unref?.();
     return () => clearInterval(t);
-  }, [ui.busy]);
+  }, [running]);
 
   // ------------------------------------------------------------ connection
 
@@ -610,9 +613,6 @@ export function Dashboard(props: DashboardProps) {
       }
     });
   }, [load, memRepoId, tick, toast]);
-  /** The current mode, for async work that must not act after the user moved on. */
-  const modeRef = useRef(ui.mode);
-  modeRef.current = ui.mode;
   const memData = memory && memory.repoId === memRepoId ? memory.data : null;
   const memNotes: MemoryNote[] = useMemo(
     () => (memData && memMode ? memoryEntries(memData, memMode.itemId) : []),
@@ -686,6 +686,11 @@ export function Dashboard(props: DashboardProps) {
   const itemsWidth = layout.items;
   const detailWidth = layout.detail;
   const detailCols = detailWidth - 4;
+  /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
+  const itemRef = (i: WireItem) => {
+    const r = repos.find((x) => x.id === i.repoId);
+    return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
+  };
   const lines: Line[] = useMemo(
     () =>
       detail && detail.item.id === selectedId
@@ -695,6 +700,7 @@ export function Dashboard(props: DashboardProps) {
               ...(linksView ? { links: linksView } : {}),
               ...(ui.staged[detail.item.id] ? { staged: ui.staged[detail.item.id] } : {}),
               ...(ui.lastRun[detail.item.id] ? { lastRun: ui.lastRun[detail.item.id] } : {}),
+              ...(ui.busy[itemRef(detail.item)] ? { running: ui.busy[itemRef(detail.item)] } : {}),
               allComments,
             }),
             detailCols,
@@ -719,6 +725,8 @@ export function Dashboard(props: DashboardProps) {
       allComments,
       ui.staged,
       ui.lastRun,
+      ui.busy,
+      repos, // itemRef reads them: the busy slot is `owner/name#n` only once they are loaded
     ],
   );
   const viewLines: Line[] = useMemo(
@@ -765,22 +773,43 @@ export function Dashboard(props: DashboardProps) {
 
   // ------------------------------------------------------------ actions
 
-  const busy = useRef(false);
-  /** Run one daemon action at a time, report its outcome, then refresh. */
+  const busy = useRef(new Set<string>());
+  /** Repos (`owner/name`) being removed: their items take no new action meanwhile. */
+  const removing = useRef(new Set<string>());
+  /**
+   * Run a daemon action, report its outcome, then refresh. One at a time per item (`on.ref`), so a
+   * second key on a busy item is refused (staged instructions reach one run only); other items and
+   * actions that aren't about an item (one at a time among themselves) go on meanwhile.
+   */
   const act = useCallback(
-    /** `run`: a Claude run on an item; its failure is kept for the retry hint, with the key. */
-    async (label: string, fn: (c: Conn) => Promise<string | void>, run?: { itemId: number; key: string }) => {
+    /** `on.key`: a Claude run on the item; its failure is kept for the retry hint, with the key. */
+    async (
+      label: string,
+      fn: (c: Conn) => Promise<string | void>,
+      on?: { ref: string; itemId?: number; key?: string; stoppable?: boolean; slot?: string },
+    ) => {
       if (!conn) return toast('Not connected to the daemon.', 'error');
-      if (busy.current) return toast('Still working on the last action.', 'error');
-      busy.current = true;
-      dispatch({ type: 'busy', text: label, at: Date.now() });
+      // `on.slot`: a quick action beside the item's long ones (a star while a plan runs).
+      const slot = on?.slot ?? on?.ref ?? '';
+      if (busy.current.has(slot))
+        return toast(on ? `Still working on ${on.ref}.` : 'Still working on the last action.', 'error');
+      const repoOf = on?.ref.includes('#') ? on.ref.slice(0, on.ref.indexOf('#')) : undefined;
+      if (repoOf && removing.current.has(repoOf))
+        return toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
+      const run = on?.itemId !== undefined && on.key ? { itemId: on.itemId, key: on.key } : undefined;
+      busy.current.add(slot);
+      // X can stop it: a daemon job (a Claude run, the checks), not a post or a quick update.
+      const stoppable = Boolean(on?.key || on?.stoppable);
+      dispatch({ type: 'busy', slot, text: label, at: Date.now(), stoppable });
+      // Shown once the slot is free: a result on screen means the item takes keys again.
+      let outcome: [string, 'success' | 'error'] | null = null;
       try {
         const msg = await fn(conn);
-        if (msg) toast(msg, 'success');
+        if (msg) outcome = [msg, 'success'];
         if (run) dispatch({ type: 'lastRun', itemId: run.itemId, failed: null });
       } catch (err) {
         const message = describeError(err);
-        toast(message, 'error');
+        outcome = [message, 'error'];
         // Only a Claude run that started and failed or was stopped: a refusal before any run
         // (budget, a missing plan, an old daemon) is not helped by trying again.
         if (run && err instanceof RpcError && err.data?.type === 'ClaudeRunError') {
@@ -788,13 +817,39 @@ export function Dashboard(props: DashboardProps) {
           dispatch({ type: 'lastRun', itemId: run.itemId, failed: { stopped, message, key: run.key } });
         }
       } finally {
-        busy.current = false;
-        dispatch({ type: 'busy', text: null });
+        busy.current.delete(slot);
+        dispatch({ type: 'busy', slot, text: null });
+        // Actions on several items finish in any order: each result says which item it is about.
+        if (outcome) {
+          const [text, tone] = outcome;
+          dispatch({ type: 'toast', text: on ? withRef(text, on.ref) : text, tone, outcome: true });
+        }
         refresh();
       }
     },
     [conn, toast, refresh],
   );
+  /** The repo (`owner/name`) or an item of it with an action running, if any. */
+  const busyIn = (repoRef: string) =>
+    [...busy.current].find((slot) => slot === repoRef || slot.startsWith(`${repoRef}#`));
+  /**
+   * Open the dialog an action prepared, unless another dialog or prompt is open now (actions on
+   * other items run meanwhile): never swap one under the user's y. Otherwise say how to see it.
+   */
+  const openPrepared = (confirm: Confirm & { ref: string }, key: string): string | void =>
+    openWhenFree(
+      { type: 'confirm', confirm },
+      `Not opened while another dialog is open: select ${confirm.ref} and press ${key} again.`,
+    );
+  /**
+   * Open a dialog or view once an action finishes, only when nothing is open now; otherwise
+   * return `notOpened` for the toast.
+   */
+  const openWhenFree = (mode: Mode, notOpened: string): string | void => {
+    // `latest`, not `ui`: a key or another action may have opened one since the last render.
+    if (latest.current.mode.type !== 'normal') return notOpened;
+    dispatch({ type: 'mode', mode });
+  };
   const cost = (r: { cached?: boolean; costUsd: number }) => (r.cached ? 'from cache, $0' : usd(r.costUsd));
   /** After a run: Claude's new suggested notes wait in the Memory view. */
   const suggestedToast = (r: { suggestions?: unknown[] }) => {
@@ -818,11 +873,6 @@ export function Dashboard(props: DashboardProps) {
     r.supersededBy
       ? ` That was an earlier ${what}: a newer one is current.${instructions ? ' Your instructions stay staged: change them (+) to run again.' : ''}`
       : '';
-  /** Always from the item's own repo, never the selected one: dialogs must name the real target. */
-  const itemRef = (i: WireItem) => {
-    const r = repos.find((x) => x.id === i.repoId);
-    return r ? `${r.owner}/${r.name}#${i.number}` : `#${i.number}`;
-  };
   const needItem = (): WireItem | undefined => {
     if (!selected) toast('Select an issue or pull request first.');
     return selected;
@@ -839,70 +889,85 @@ export function Dashboard(props: DashboardProps) {
     dispatch({ type: 'mode', mode: 'back' in c ? c.back : { type: 'normal' } });
     switch (c.type) {
       case 'post':
-        return act(`Posting to ${c.ref}`, async (conn) => {
-          try {
-            // The hash pins the exact text shown in the dialog: if it changed, nothing is posted.
-            const r = await conn.call<{ url: string }>('drafts.post', {
-              id: c.draftId,
-              bodyHash: draftBodyHash(c.body),
-              force: c.force,
-            });
-            return `Posted to ${c.ref}: ${r.url}`;
-          } catch (err) {
-            if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
-              dispatch({
-                type: 'mode',
-                mode: {
-                  type: 'view',
-                  title: 'An earlier attempt to post may already be on GitHub',
-                  lines: [
-                    err.message,
-                    '',
-                    'Check the item on GitHub (g). If the comment is not there, run',
-                    `  opencode draft post ${c.draftId} --force`,
-                  ],
-                },
+        return act(
+          `Posting to ${c.ref}`,
+          async (conn) => {
+            try {
+              // The hash pins the exact text shown in the dialog: if it changed, nothing is posted.
+              const r = await conn.call<{ url: string }>('drafts.post', {
+                id: c.draftId,
+                bodyHash: draftBodyHash(c.body),
+                force: c.force,
               });
-              return;
+              return `Posted to ${c.ref}: ${r.url}`;
+            } catch (err) {
+              if (err instanceof RpcError && err.data?.type === 'PostBlockedError' && !c.force) {
+                const notOpened = openWhenFree(
+                  {
+                    type: 'view',
+                    title: 'An earlier attempt to post may already be on GitHub',
+                    lines: [
+                      err.message,
+                      '',
+                      'Check the item on GitHub (g). If the comment is not there, run',
+                      `  opencode draft post ${c.draftId} --force`,
+                    ],
+                  },
+                  // The steps first: a long message is cut at the footer's width.
+                  `It may already be on GitHub: check ${c.ref} (g). If it is not, run  opencode draft post ${c.draftId} --force  (${err.message})`,
+                );
+                if (notOpened) throw new UsageError(notOpened, { cause: err });
+                return;
+              }
+              throw err;
             }
-            throw err;
-          }
-        });
+          },
+          { ref: c.ref },
+        );
       case 'fileIssue':
-        return act(`Filing an issue in ${c.repo}`, async (conn) => {
-          try {
-            // The hash pins the title and body shown in the dialog: if either changed, nothing is filed.
-            const r = await conn.call<{ url: string }>('drafts.post', {
-              id: c.draftId,
-              bodyHash: draftBodyHash(draftText({ type: 'issue', title: c.title, body: c.body })),
-              force: false,
-            });
-            return `Filed in ${c.repo}: ${r.url}`;
-          } catch (err) {
-            if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
-              dispatch({
-                type: 'mode',
-                mode: {
-                  type: 'view',
-                  title: 'An earlier attempt to file this issue may have worked',
-                  lines: [
-                    err.message,
-                    '',
-                    `Check the issues of ${c.repo} on GitHub. If it is not there, run`,
-                    `  opencode draft post ${c.draftId} --force`,
-                  ],
-                },
+        return act(
+          `Filing an issue in ${c.repo}`,
+          async (conn) => {
+            try {
+              // The hash pins the title and body shown in the dialog: if either changed, nothing is filed.
+              const r = await conn.call<{ url: string }>('drafts.post', {
+                id: c.draftId,
+                bodyHash: draftBodyHash(draftText({ type: 'issue', title: c.title, body: c.body })),
+                force: false,
               });
-              return;
+              return `Filed in ${c.repo}: ${r.url}`;
+            } catch (err) {
+              if (err instanceof RpcError && err.data?.type === 'PostBlockedError') {
+                const notOpened = openWhenFree(
+                  {
+                    type: 'view',
+                    title: 'An earlier attempt to file this issue may have worked',
+                    lines: [
+                      err.message,
+                      '',
+                      `Check the issues of ${c.repo} on GitHub. If it is not there, run`,
+                      `  opencode draft post ${c.draftId} --force`,
+                    ],
+                  },
+                  `It may already be filed: check the issues of ${c.repo} on GitHub. If it is not, run  opencode draft post ${c.draftId} --force  (${err.message})`,
+                );
+                if (notOpened) throw new UsageError(notOpened, { cause: err });
+                return;
+              }
+              throw err;
             }
-            throw err;
-          }
-        });
+          },
+          { ref: c.ref },
+        );
       case 'discardDraft':
-        return act('Discarding the draft', async (conn) => {
-          await conn.call('drafts.discard', { id: c.draftId });
-          return `Discarded draft #${c.draftId}. Nothing was posted.`;
-        });
+        return act(
+          'Discarding the draft',
+          async (conn) => {
+            await conn.call('drafts.discard', { id: c.draftId });
+            return `Discarded draft #${c.draftId}. Nothing was posted.`;
+          },
+          { ref: c.ref },
+        );
       case 'implement':
         return act(
           `Implementing ${c.ref} (this can take a while)`,
@@ -928,7 +993,7 @@ export function Dashboard(props: DashboardProps) {
                 : `No changes were made (${usd(r.costUsd)}): ${line1(r.output.summary)}`) + suggestedToast(r)
             );
           },
-          { itemId: c.itemId, key: 'i' },
+          { ref: c.ref, itemId: c.itemId, key: 'i' },
         );
       case 'reproduce':
         return act(
@@ -952,31 +1017,39 @@ export function Dashboard(props: DashboardProps) {
               ? `${verdict} (${cost(r)}).${supersededToast(r, 'reproduction', c.instructions)} See the detail pane.${suggestedToast(r)}`
               : `Done (${cost(r)}), but this dashboard can't read the result. Update openCODE.`;
           },
-          { itemId: c.itemId, key: 'b' },
+          { ref: c.ref, itemId: c.itemId, key: 'b' },
         );
       case 'runChecks':
-        return act('Running the checks', async (conn) => {
-          const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
-            'implement.check',
-            { itemId: c.itemId, checksHash: c.checksHash },
-          );
-          const failed = failedCheckKinds(checks);
-          if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
-          const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
-          return `All checks passed (${checks
-            .filter((k) => k.exitCode === 0)
-            .map((k) => k.kind)
-            .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
-        });
+        return act(
+          'Running the checks',
+          async (conn) => {
+            const { checks } = await conn.call<{ checks: { kind: string; exitCode: number | null }[] }>(
+              'implement.check',
+              { itemId: c.itemId, checksHash: c.checksHash },
+            );
+            const failed = failedCheckKinds(checks);
+            if (failed.length) throw new Error(`Checks failed: ${failed.join(', ')}. See the detail pane.`);
+            const setupFailed = checks.some((k) => k.kind === 'setup' && k.exitCode !== 0);
+            return `All checks passed (${checks
+              .filter((k) => k.exitCode === 0)
+              .map((k) => k.kind)
+              .join(', ')})${setupFailed ? '; setup failed, so they ran without it' : ''}.`;
+          },
+          { ref: c.ref, stoppable: true },
+        );
       case 'openPr':
-        return act(`Opening a pull request for ${c.ref}`, async (conn) => {
-          const r = await conn.call<{ url: string; reused: boolean; warning?: string }>('pr.open', {
-            itemId: c.itemId,
-            bodyHash: draftBodyHash(c.body),
-            draft: variant === 'draft',
-          });
-          return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
-        });
+        return act(
+          `Opening a pull request for ${c.ref}`,
+          async (conn) => {
+            const r = await conn.call<{ url: string; reused: boolean; warning?: string }>('pr.open', {
+              itemId: c.itemId,
+              bodyHash: draftBodyHash(c.body),
+              draft: variant === 'draft',
+            });
+            return `${r.reused ? 'Updated the open pull request' : 'Opened a pull request'}: ${r.url}${r.warning ? ` (${line1(r.warning)})` : ''}`;
+          },
+          { ref: c.ref },
+        );
       case 'stopJob':
         // Not through act(): the run it stops is usually the action still in progress.
         if (!conn) return toast('Not connected to the daemon.', 'error');
@@ -990,40 +1063,73 @@ export function Dashboard(props: DashboardProps) {
             ),
           )
           .catch((err: unknown) => toast(describeError(err), 'error'));
-      case 'removeRepo':
-        return act(`Removing ${c.ref}`, async (conn) => {
-          await conn.call('repos.remove', { id: c.repoId, purge: false });
-          return `Stopped watching ${c.ref}.`;
-        });
+      case 'removeRepo': {
+        // Something started on one of its items while the dialog was open.
+        const busyHere = busyIn(c.ref);
+        if (busyHere)
+          return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
+        // Its own slot waits for the repo's actions (poll, notes, profile); `removing` refuses
+        // new actions on its items meanwhile. Marked only once act() runs it: a refused second
+        // removal must not clear the mark of the one in progress.
+        return act(
+          `Removing ${c.ref}`,
+          async (conn) => {
+            removing.current.add(c.ref);
+            try {
+              await conn.call('repos.remove', { id: c.repoId, purge: false });
+            } finally {
+              removing.current.delete(c.ref);
+            }
+            return `Stopped watching ${c.ref}.`;
+          },
+          { ref: c.ref },
+        );
+      }
       case 'undoRefine':
-        return act('Undoing the refinement', async (conn) => {
-          const r = await conn.call<{ current: { id: number; stage: string } }>('analyses.undoRefine', {
-            id: c.analysisId,
-          });
-          return `Undone: ${r.current.stage} #${r.current.id} is the current plan again. Drafts are kept as they are.`;
-        });
+        return act(
+          'Undoing the refinement',
+          async (conn) => {
+            const r = await conn.call<{ current: { id: number; stage: string } }>('analyses.undoRefine', {
+              id: c.analysisId,
+            });
+            return `Undone: ${r.current.stage} #${r.current.id} is the current plan again. Drafts are kept as they are.`;
+          },
+          { ref: c.ref },
+        );
       case 'revertEdit':
-        return act('Reverting the edit', async (conn) => {
-          const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
-            id: c.analysisId,
-            currentHash: c.currentHash,
-          });
-          return `Reverted: ${revertMessage(r, 'Y')}`;
-        });
+        return act(
+          'Reverting the edit',
+          async (conn) => {
+            const r = await conn.call<{ userEdited: boolean; versions?: unknown[] }>('analyses.revert', {
+              id: c.analysisId,
+              currentHash: c.currentHash,
+            });
+            return `Reverted: ${revertMessage(r, 'Y')}`;
+          },
+          { ref: c.ref },
+        );
       case 'deleteNote':
-        return act('Deleting the note', async (conn) => {
-          await conn.call('notes.delete', { id: c.noteId });
-          return `Deleted note #${c.noteId}. It is no longer added to prompts.`;
-        });
+        return act(
+          'Deleting the note',
+          async (conn) => {
+            await conn.call('notes.delete', { id: c.noteId });
+            return `Deleted note #${c.noteId}. It is no longer added to prompts.`;
+          },
+          { ref: c.back.repo },
+        );
       case 'rebuildProfile':
-        return act(`Rebuilding the profile of ${c.repo} (this can take a few minutes)`, async (conn) => {
-          const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
-            'profile.rebuild',
-            // Confirmed: rebuild now, even when the profile looks current (the dialog said so).
-            { repoId: c.repoId, force: true },
-          );
-          return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
-        });
+        return act(
+          `Rebuilding the profile of ${c.repo} (this can take a few minutes)`,
+          async (conn) => {
+            const r = await conn.call<{ decision: { action: string; reason?: string }; costUsd: number }>(
+              'profile.rebuild',
+              // Confirmed: rebuild now, even when the profile looks current (the dialog said so).
+              { repoId: c.repoId, force: true },
+            );
+            return `Profile ${line1(r.decision.action)}${r.decision.reason ? `: ${line1(r.decision.reason)}` : ''} (${usd(r.costUsd)}).`;
+          },
+          { ref: c.repo },
+        );
     }
   };
 
@@ -1081,6 +1187,7 @@ export function Dashboard(props: DashboardProps) {
     if (input === 'a' || input === 'A') {
       if (input === 'A' && m.itemId === null)
         return toast('Open the Memory view from an item to add a note for it.');
+      if (refuseBusy(m.repo)) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1094,25 +1201,31 @@ export function Dashboard(props: DashboardProps) {
     if (input === 'E') {
       const p = memData?.profile;
       if (!p) return toast('No profile yet: press R to build it.');
+      if (refuseBusy(m.repo)) return;
       return void (async () => {
         const md = await editInEditor(p.profileMd, `${m.repo.replace('/', '-')}-profile.md`);
         if (md === undefined) return;
         if (!md.trim()) return toast('The profile is empty; nothing saved.', 'error');
-        await act('Saving the profile', async (c) => {
-          await c.call('profile.update', { repoId: m.repoId, profileMd: md });
-          return 'Saved your profile. Automatic refreshes will not overwrite it.';
-        });
+        await act(
+          'Saving the profile',
+          async (c) => {
+            await c.call('profile.update', { repoId: m.repoId, profileMd: md });
+            return 'Saved your profile. Automatic refreshes will not overwrite it.';
+          },
+          { ref: m.repo },
+        );
       })();
     }
     if (input === 'R') {
-      return void act('Loading the budget', async (c) => {
-        const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
-        // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
-        const now = modeRef.current;
-        if (now.type !== 'memory' || now.repoId !== m.repoId) return;
-        dispatch({
-          type: 'mode',
-          mode: {
+      return void act(
+        'Loading the budget',
+        async (c) => {
+          const cfg = await c.call<{ budget: { perRunUsd: number } }>('config.get');
+          // Only if the same Memory view is still open (the user may have pressed esc meanwhile).
+          const now = latest.current.mode;
+          if (now.type !== 'memory' || now.repoId !== m.repoId)
+            return `Not opened: open the Memory view of ${m.repo} and press R again.`;
+          const mode: Mode = {
             type: 'confirm',
             confirm: {
               type: 'rebuildProfile',
@@ -1122,9 +1235,11 @@ export function Dashboard(props: DashboardProps) {
               capUsd: cfg.budget.perRunUsd,
               back: m,
             },
-          },
-        });
-      });
+          };
+          dispatch({ type: 'mode', mode });
+        },
+        { ref: m.repo },
+      );
     }
     if (!note)
       return input === 'y' || input === 'x' || input === 'e' || input === 'd'
@@ -1133,34 +1248,48 @@ export function Dashboard(props: DashboardProps) {
     const suggested = note.status === 'suggested';
     if (input === 'y') {
       if (!suggested) return toast('Already in use. y accepts a suggested note.');
-      return void act('Accepting the note', async (c) => {
-        await c.call('notes.accept', { id: note.id });
-        return `Accepted note #${note.id}: it is used from the next run.`;
-      });
+      return void act(
+        'Accepting the note',
+        async (c) => {
+          await c.call('notes.accept', { id: note.id });
+          return `Accepted note #${note.id}: it is used from the next run.`;
+        },
+        { ref: m.repo },
+      );
     }
     if (input === 'x') {
       if (!suggested) return toast('x dismisses a suggested note; d deletes one in use.');
-      return void act('Dismissing the note', async (c) => {
-        await c.call('notes.dismiss', { id: note.id });
-        return `Dismissed note #${note.id}. It won't be suggested again.`;
-      });
+      return void act(
+        'Dismissing the note',
+        async (c) => {
+          await c.call('notes.dismiss', { id: note.id });
+          return `Dismissed note #${note.id}. It won't be suggested again.`;
+        },
+        { ref: m.repo },
+      );
     }
     if (input === 'e') {
+      if (refuseBusy(m.repo)) return;
       return void (async () => {
         const text = await editInEditor(`${note.body}\n`, `note-${note.id}.md`);
         const body = text?.trim();
         if (text === undefined) return;
         if (!body) return toast('The note is empty; nothing saved.', 'error');
-        await act(suggested ? 'Accepting the note' : 'Saving the note', async (c) => {
-          await c.call(suggested ? 'notes.accept' : 'notes.update', { id: note.id, body });
-          return suggested
-            ? `Accepted your version of note #${note.id}: it is used from the next run.`
-            : `Saved note #${note.id}.`;
-        });
+        await act(
+          suggested ? 'Accepting the note' : 'Saving the note',
+          async (c) => {
+            await c.call(suggested ? 'notes.accept' : 'notes.update', { id: note.id, body });
+            return suggested
+              ? `Accepted your version of note #${note.id}: it is used from the next run.`
+              : `Saved note #${note.id}.`;
+          },
+          { ref: m.repo },
+        );
       })();
     }
     if (input === 'd') {
       if (suggested) return toast('Press x to dismiss a suggestion (so it is not suggested again).');
+      if (refuseBusy(m.repo)) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1186,14 +1315,18 @@ export function Dashboard(props: DashboardProps) {
     if (prompt === 'filter') return dispatch({ type: 'setFilter', filter: value });
     if (!value.trim()) return;
     if (prompt === 'note' && note) {
-      return act('Adding the note', async (c) => {
-        const n = await c.call<{ id: number }>('notes.add', {
-          repoId: note.repoId,
-          itemId: note.itemId,
-          body: value.trim(),
-        });
-        return `Added note #${n.id}. It goes into every prompt for this ${note.itemId === null ? 'repo' : 'item'}.`;
-      });
+      return act(
+        'Adding the note',
+        async (c) => {
+          const n = await c.call<{ id: number }>('notes.add', {
+            repoId: note.repoId,
+            itemId: note.itemId,
+            body: value.trim(),
+          });
+          return `Added note #${n.id}. It goes into every prompt for this ${note.itemId === null ? 'repo' : 'item'}.`;
+        },
+        { ref: note.back.repo },
+      );
     }
     if (prompt === 'addRepo') {
       const m = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(value.trim());
@@ -1205,20 +1338,39 @@ export function Dashboard(props: DashboardProps) {
     }
     const i = selected;
     if (!i) return;
-    return act(`Refining the plan for ${itemRef(i)}`, async (c) => {
-      const r = await c.call<{ cached: boolean; costUsd: number; suggestions?: unknown[] }>(
-        'analyze.refine',
-        {
-          itemId: i.id,
-          message: value.trim(),
-        },
-      );
-      return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
-    });
+    return act(
+      `Refining the plan for ${itemRef(i)}`,
+      async (c) => {
+        const r = await c.call<{ cached: boolean; costUsd: number; suggestions?: unknown[] }>(
+          'analyze.refine',
+          {
+            itemId: i.id,
+            message: value.trim(),
+          },
+        );
+        return `Plan refined (${cost(r)}).${suggestedToast(r)}`;
+      },
+      { ref: itemRef(i), stoppable: true },
+    );
   };
 
+  /**
+   * A busy item or repo (`owner/name`) takes no second action: refused before an editor or
+   * prompt opens, so no edit is lost.
+   */
+  const refuseBusy = (ref: string) => {
+    const repoOf = ref.includes('#') ? ref.slice(0, ref.indexOf('#')) : ref;
+    if (removing.current.has(repoOf)) {
+      toast(`Removing ${repoOf}: wait for it to finish.`, 'error');
+      return true;
+    }
+    if (!busy.current.has(ref)) return false;
+    toast(`Still working on ${ref}.`, 'error');
+    return true;
+  };
   /** Edit a proposed issue's title (first line) and body, then show the filing dialog again. */
   const editProposal = async (c: Extract<Confirm, { type: 'fileIssue' }>) => {
+    if (refuseBusy(c.ref)) return;
     dispatch({ type: 'mode', mode: { type: 'normal' } });
     const before = issueEditText(c.title, c.body);
     let text = before;
@@ -1235,17 +1387,25 @@ export function Dashboard(props: DashboardProps) {
     if (next.title === c.title && next.body === c.body) return toast('No changes.');
     if (!next.title || !next.body)
       return toast('A proposed issue needs a title (the first line) and a body; nothing saved.', 'error');
-    await act('Saving the proposed issue', async (conn) => {
-      await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
-      // Look-alikes again: they depend on the title, which may have changed.
-      const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
-        id: c.draftId,
-      });
-      const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
-      // Back to the dialog with the saved text: that is what y files.
-      dispatch({ type: 'mode', mode: { type: 'confirm', confirm: { ...c, ...next, duplicates } } });
-      return `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
-    });
+    await act(
+      'Saving the proposed issue',
+      async (conn) => {
+        await conn.call('drafts.update', { id: c.draftId, body: next.body, title: next.title });
+        // Look-alikes again: they depend on the title, which may have changed.
+        const dups = await conn.call<{ number: number; title: string }[]>('drafts.duplicates', {
+          id: c.draftId,
+        });
+        const duplicates = dups.map((i) => `#${i.number} ${line1(i.title)}`);
+        // Back to the dialog with the saved text: that is what y files. It closed for the editor,
+        // so it never covers a dialog opened meanwhile.
+        const notOpened = openWhenFree(
+          { type: 'confirm', confirm: { ...c, ...next, duplicates } },
+          `Saved proposed issue #${c.draftId}. Press I on ${c.ref} to see it again: nothing is filed until you press y.`,
+        );
+        return notOpened ?? `Saved proposed issue #${c.draftId}. Nothing is filed until you press y.`;
+      },
+      { ref: c.ref },
+    );
   };
 
   const editDraft = async () => {
@@ -1253,6 +1413,7 @@ export function Dashboard(props: DashboardProps) {
     if (!d) return;
     const draft = postableDraft(d) ?? prDraft(d);
     if (!draft) return toast('No draft for this item. Press p to plan first.');
+    if (refuseBusy(itemRef(d.item))) return;
     let body = draft.body;
     try {
       // Hand the terminal to the editor, then redraw.
@@ -1265,10 +1426,14 @@ export function Dashboard(props: DashboardProps) {
     if (normalizeDraftText(body) === draft.body) return toast('No changes.');
     if (!body.trim())
       return toast('The draft is empty; nothing saved. Press d to discard it instead.', 'error');
-    await act('Saving the draft', async (c) => {
-      await c.call('drafts.update', { id: draft.id, body });
-      return `Saved draft #${draft.id}. It stays on your machine until you post it.`;
-    });
+    await act(
+      'Saving the draft',
+      async (c) => {
+        await c.call('drafts.update', { id: draft.id, body });
+        return `Saved draft #${draft.id}. It stays on your machine until you post it.`;
+      },
+      { ref: itemRef(d.item) },
+    );
   };
 
   /** `+`: write the instructions for the next Claude run on the item in $EDITOR (ADR 0017). */
@@ -1356,9 +1521,8 @@ export function Dashboard(props: DashboardProps) {
           budget: { spentUsd: number; limitUsd: number | null };
           claudeLimits?: WireClaudeLimits | null;
         }>('cost.summary');
-        dispatch({
-          type: 'mode',
-          mode: {
+        return openWhenFree(
+          {
             type: 'view',
             title: 'Claude spend',
             lines: [
@@ -1373,7 +1537,8 @@ export function Dashboard(props: DashboardProps) {
               'Change the budget with `opencode config set budget.dailyUsd <usd|off>`.',
             ],
           },
-        });
+          'Not opened while another dialog is open: press c again.',
+        );
       });
     }
 
@@ -1381,23 +1546,36 @@ export function Dashboard(props: DashboardProps) {
     if ((input === 'u' || input === ' ' || input === 'R') && repo && !repoUnderCursor)
       return toast("Select a repository: enter shows or hides this owner's repositories.");
     if (input === 'u' && repo) {
-      return void act(`Polling ${repo.owner}/${repo.name}`, async (c) => {
-        const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
-          id: repo.id,
-        });
-        return r.status === 'not-modified'
-          ? `${repo.owner}/${repo.name}: no changes on GitHub.`
-          : `${repo.owner}/${repo.name}: ${r.imported} new or updated, ${r.queued} queued for triage.`;
-      });
+      return void act(
+        `Polling ${repo.owner}/${repo.name}`,
+        async (c) => {
+          const r = await c.call<{ status: string; imported: number; queued: number }>('repos.poll', {
+            id: repo.id,
+          });
+          return r.status === 'not-modified'
+            ? `${repo.owner}/${repo.name}: no changes on GitHub.`
+            : `${repo.owner}/${repo.name}: ${r.imported} new or updated, ${r.queued} queued for triage.`;
+        },
+        { ref: `${repo.owner}/${repo.name}` },
+      );
     }
     if (input === ' ' && repo) {
       const paused = !repo.settings.paused;
-      return void act(paused ? 'Pausing' : 'Resuming', async (c) => {
-        await c.call('repos.update', { id: repo.id, patch: { settings: { paused: paused ? true : null } } });
-        return `${paused ? 'Paused' : 'Resumed'} ${repo.owner}/${repo.name}.`;
-      });
+      return void act(
+        paused ? 'Pausing' : 'Resuming',
+        async (c) => {
+          await c.call('repos.update', {
+            id: repo.id,
+            patch: { settings: { paused: paused ? true : null } },
+          });
+          return `${paused ? 'Paused' : 'Resumed'} ${repo.owner}/${repo.name}.`;
+        },
+        { ref: `${repo.owner}/${repo.name}` },
+      );
     }
     if (input === 'R' && repo) {
+      const busyHere = busyIn(`${repo.owner}/${repo.name}`);
+      if (busyHere) return toast(`Still working on ${busyHere}: wait for it, or stop it (X) first.`, 'error');
       return dispatch({
         type: 'mode',
         mode: {
@@ -1434,7 +1612,7 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(i.id, instructions, r);
           return `${itemRef(i)}: ${r.output.relevant ? '' : 'not relevant · '}${line1(r.output.category)}, ${line1(r.output.difficulty)} (${cost(r)}).${supersededToast(r, 'triage', instructions)}`;
         },
-        { itemId: i.id, key: 't' },
+        { ref: itemRef(i), itemId: i.id, key: 't' },
       );
     }
     if (input === 'p' || input === 'P') {
@@ -1459,11 +1637,12 @@ export function Dashboard(props: DashboardProps) {
           usedStaged(i.id, instructions, r);
           return `Plan ready (${cost(r)}).${supersededToast(r, 'plan', instructions)}${suggestedToast(r)}${r.drafts.length ? ' A draft reply is waiting (a to review).' : ''}`;
         },
-        { itemId: i.id, key: input },
+        { ref: itemRef(i), itemId: i.id, key: input },
       );
     }
     if (input === 'r') {
-      if (!needItem()) return;
+      const i = needItem();
+      if (!i || refuseBusy(itemRef(i))) return; // before the prompt, so no typed text is lost
       return dispatch({ type: 'mode', mode: { type: 'prompt', prompt: 'refine', value: '' } });
     }
     if (input === 'e') return void editDraft();
@@ -1488,6 +1667,7 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       const draft = postableDraft(d);
       if (!draft) return toast('No draft to post. Press p to plan first.');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1508,20 +1688,21 @@ export function Dashboard(props: DashboardProps) {
       if (!d) return;
       if (!proposedIssues(d).length) return toast('No proposed issues for this item.');
       const repo = `${d.repo.owner}/${d.repo.name}`;
-      return void act('Checking for similar open issues', async (c) => {
-        // Ask the daemon, not the cached detail: one may have just been filed or discarded.
-        const open = (
-          await c.call<WireDraft[]>('drafts.list', { itemId: d.item.id, type: 'issue', status: 'draft' })
-        ).sort((a, b) => a.id - b.id);
-        const first = open[0];
-        if (!first) return 'No proposed issues left for this item.';
-        // Look-alike open issues (local, free), so the dialog can show them.
-        const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', { id: first.id });
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
+      return void act(
+        'Checking for similar open issues',
+        async (c) => {
+          // Ask the daemon, not the cached detail: one may have just been filed or discarded.
+          const open = (
+            await c.call<WireDraft[]>('drafts.list', { itemId: d.item.id, type: 'issue', status: 'draft' })
+          ).sort((a, b) => a.id - b.id);
+          const first = open[0];
+          if (!first) return 'No proposed issues left for this item.';
+          // Look-alike open issues (local, free), so the dialog can show them.
+          const dups = await c.call<{ number: number; title: string }[]>('drafts.duplicates', {
+            id: first.id,
+          });
+          return openPrepared(
+            {
               type: 'fileIssue',
               draftId: first.id,
               ref: itemRef(d.item),
@@ -1532,15 +1713,18 @@ export function Dashboard(props: DashboardProps) {
               index: 1,
               count: open.length,
             },
-          },
-        });
-      });
+            'I',
+          );
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'd') {
       const d = needDetail();
       if (!d) return;
       const draft = postableDraft(d) ?? prDraft(d);
       if (!draft) return toast('No draft to discard.');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: { type: 'confirm', confirm: { type: 'discardDraft', draftId: draft.id, ref: itemRef(d.item) } },
@@ -1553,18 +1737,17 @@ export function Dashboard(props: DashboardProps) {
       const plan = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!plan?.outputMd?.trim()) return toast('Plan this issue first (p).');
       // The dialog says which checks will run afterwards, so fetch them first.
-      return void act('Preparing', async (c) => {
-        // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
-        const { commands: checks, fixRounds } = await c.call<{
-          commands: { kind: string; command: string }[];
-          fixRounds: number;
-        }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
-        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
+      return void act(
+        'Preparing',
+        async (c) => {
+          // Exactly what the daemon will run afterwards, including a confirmed reproduction's test.
+          const { commands: checks, fixRounds } = await c.call<{
+            commands: { kind: string; command: string }[];
+            fixRounds: number;
+          }>('implement.checks', { itemId: d.item.id, purpose: 'implement' });
+          const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
+          return openPrepared(
+            {
               type: 'implement',
               itemId: d.item.id,
               ref: itemRef(d.item),
@@ -1577,9 +1760,11 @@ export function Dashboard(props: DashboardProps) {
               sandboxed: config.sandbox.enabled,
               ...asked(ui.staged[d.item.id]),
             },
-          },
-        });
-      });
+            'i',
+          );
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'b') {
       const d = needDetail();
@@ -1589,17 +1774,16 @@ export function Dashboard(props: DashboardProps) {
       if (!plan?.outputMd?.trim())
         return toast('Plan this issue first (p): the reproduction follows the plan.');
       // The dialog shows the setup step that runs first, so fetch it (and pin it) first.
-      return void act('Preparing', async (c) => {
-        const { commands: setup } = await c.call<{ commands: { kind: string; command: string }[] }>(
-          'implement.checks',
-          { itemId: d.item.id, purpose: 'reproduce' },
-        );
-        const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
+      return void act(
+        'Preparing',
+        async (c) => {
+          const { commands: setup } = await c.call<{ commands: { kind: string; command: string }[] }>(
+            'implement.checks',
+            { itemId: d.item.id, purpose: 'reproduce' },
+          );
+          const config = await c.call<{ sandbox: { enabled: boolean } }>('config.get');
+          return openPrepared(
+            {
               type: 'reproduce',
               itemId: d.item.id,
               ref: itemRef(d.item),
@@ -1610,30 +1794,31 @@ export function Dashboard(props: DashboardProps) {
               sandboxed: config.sandbox.enabled,
               ...asked(ui.staged[d.item.id]),
             },
-          },
-        });
-      });
+            'b',
+          );
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'T') {
       const d = needDetail();
       if (!d) return;
       if (!d.impl) return toast('Nothing implemented yet (i).');
       // Show exactly what will run first: the commands can change after the implementation.
-      return void act('Preparing', async (c) => {
-        const { commands: checks } = await c.call<{
-          commands: { kind: string; command: string }[];
-          fixRounds: number;
-        }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
-        if (!checks.some((k) => k.kind !== 'setup')) {
-          throw new Error(
-            `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
-          );
-        }
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'confirm',
-            confirm: {
+      return void act(
+        'Preparing',
+        async (c) => {
+          const { commands: checks } = await c.call<{
+            commands: { kind: string; command: string }[];
+            fixRounds: number;
+          }>('implement.checks', { itemId: d.item.id, purpose: 'check' });
+          if (!checks.some((k) => k.kind !== 'setup')) {
+            throw new Error(
+              `No test, lint or reproduction check is known. Set one with: opencode repo set ${d.repo.owner}/${d.repo.name} --test-cmd "<command>"`,
+            );
+          }
+          return openPrepared(
+            {
               type: 'runChecks',
               itemId: d.item.id,
               ref: itemRef(d.item),
@@ -1641,9 +1826,11 @@ export function Dashboard(props: DashboardProps) {
               checksHash: checksHash(checks),
               sandboxed: (await c.call<{ sandbox: { enabled: boolean } }>('config.get')).sandbox.enabled,
             },
-          },
-        });
-      });
+            'T',
+          );
+        },
+        { ref: itemRef(d.item) },
+      );
     }
     if (input === 'w') {
       const d = needDetail();
@@ -1663,24 +1850,28 @@ export function Dashboard(props: DashboardProps) {
           const verdict = r.output.verdict === 'ready' ? 'ready' : `needs changes, ${must} must-fix`;
           return `Self-review: ${verdict} (${r.cached ? 'cached, no cost' : usd(r.costUsd)}). See the detail pane.`;
         },
-        { itemId: d.item.id, key: 'w' },
+        { ref: itemRef(d.item), itemId: d.item.id, key: 'w' },
       );
     }
     if (input === 'v') {
       const d = needDetail();
       if (!d) return;
       if (!d.impl) return toast('Nothing implemented yet (i).');
-      return void act('Loading the diff', async (c) => {
-        const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
-        dispatch({
-          type: 'mode',
-          mode: {
-            type: 'view',
-            title: `Changes on ${line1(d.impl!.branch)}`,
-            lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
-          },
-        });
-      });
+      return void act(
+        'Loading the diff',
+        async (c) => {
+          const { diff } = await c.call<{ diff: string }>('implement.diff', { itemId: d.item.id });
+          return openWhenFree(
+            {
+              type: 'view',
+              title: `Changes on ${line1(d.impl!.branch)}`,
+              lines: (diff.trimEnd() ? showDiff(diff.trimEnd()) : '(no changes)').split('\n'),
+            },
+            `Not opened while another dialog is open: select ${itemRef(d.item)} and press v again.`,
+          );
+        },
+        { ref: itemRef(d.item), slot: `${itemRef(d.item)}:view` },
+      );
     }
     if (input === 'o') {
       const d = needDetail();
@@ -1689,6 +1880,7 @@ export function Dashboard(props: DashboardProps) {
       if (!workable(d)) return toast('Pull requests are opened only for open issues.');
       const draft = prDraft(d);
       if (!draft) return toast('No pull request description; re-run the implementation.', 'error');
+      if (refuseBusy(itemRef(d.item))) return;
       return dispatch({
         type: 'mode',
         mode: {
@@ -1709,16 +1901,21 @@ export function Dashboard(props: DashboardProps) {
       // First U: unseen, and kept so while it stays selected. U again on it: seen.
       const seen = keptUnseen.current === i.id;
       keptUnseen.current = seen ? undefined : i.id;
-      return void act('Updating', async (c) => {
-        await c.call('items.update', { id: i.id, patch: { seen } });
-        return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
-      });
+      return void act(
+        'Updating',
+        async (c) => {
+          await c.call('items.update', { id: i.id, patch: { seen } });
+          return `Marked ${itemRef(i)} ${seen ? 'seen' : 'unseen: it shows as new again (U again to undo)'}.`;
+        },
+        { ref: itemRef(i), slot: `${itemRef(i)}:update` },
+      );
     }
     if (input === 'Z' || input === 'Y') {
       const d = needDetail();
       if (!d) return;
       const latest = d.analyses.find((a) => a.stage === 'plan' || a.stage === 'refine');
       if (!latest) return toast('No plan yet.');
+      if (refuseBusy(itemRef(d.item))) return;
       if (input === 'Z') {
         if (latest.stage !== 'refine') return toast('The latest plan is not a refinement: nothing to undo.');
         const before = d.analyses.find(
@@ -1771,10 +1968,14 @@ export function Dashboard(props: DashboardProps) {
     if (patch) {
       const i = needItem();
       if (!i) return;
-      return void act('Updating', async (c) => {
-        await c.call('items.update', { id: i.id, patch: patch[0] });
-        return `${patch[1]} ${itemRef(i)}.`;
-      });
+      return void act(
+        'Updating',
+        async (c) => {
+          await c.call('items.update', { id: i.id, patch: patch[0] });
+          return `${patch[1]} ${itemRef(i)}.`;
+        },
+        { ref: itemRef(i), slot: `${itemRef(i)}:update` },
+      );
     }
   };
 
@@ -1788,18 +1989,36 @@ export function Dashboard(props: DashboardProps) {
   };
   useInput((input, key) => {
     const behind = !rendered.current || ui !== latest.current || typeAhead.current.length > 0;
+    // A key dismisses the failure drawn on screen (`ui`, not one that just came in), after
+    // the key is handled as usual: dismissing must not make the key itself count as typed ahead.
+    // Not scrolling (the mouse wheel arrives as arrow keys), and no key in a prompt, which
+    // takes the footer's place: a failure must not vanish unread.
+    // j, k, space, home and end scroll too (views, dialogs, the detail); elsewhere they leave it
+    // on screen at worst, which is the safe side.
+    const scrolling =
+      key.upArrow ||
+      key.downArrow ||
+      key.pageUp ||
+      key.pageDown ||
+      key.home ||
+      key.end ||
+      ['j', 'k', ' '].includes(input);
+    const shown = scrolling || ui.mode.type === 'prompt' ? undefined : ui.failures[0];
+    // esc, which the hint offers, only dismisses: it must not also cancel a dialog.
+    if (shown && key.escape) return dispatch({ type: 'dismissFailure', id: shown.id });
+    let taken = true;
     // In a confirmation nothing is typed ahead: a key counts only against the screen as drawn,
     // so "y" can't approve a dialog, or a page of one, the user hasn't seen. An early key is
     // dropped (at worst one scroll step), never replayed.
     if (latest.current.mode.type === 'confirm') {
       if (!behind) handleKey(input, key);
-      return;
-    }
-    if (behind) {
+      else taken = false; // dropped: it dismisses nothing either
+    } else if (behind) {
       typeAhead.current.push([input, key]);
-      return;
+    } else {
+      handleKey(input, key);
     }
-    handleKey(input, key);
+    if (shown && taken) dispatch({ type: 'dismissFailure', id: shown.id });
   });
   useEffect(() => {
     rendered.current = true;
@@ -1892,10 +2111,29 @@ export function Dashboard(props: DashboardProps) {
     </Box>
   );
 
+  const failure = ui.failures[0];
   const footer = (
     <Box flexDirection="column" width={columns}>
-      <Text wrap="truncate-end" {...toastStyle(ui.toast?.tone, ui.busy)}>
-        {busyLine(ui, Math.max(busyClock, Date.now())) ?? (ui.toast ? ui.toast.text : ' ')}
+      {/* A failed action first, so nothing cuts it off; then, while something runs, the busy part
+          (short when it shares the line), so a long toast never hides that work still runs. */}
+      <Text wrap="truncate-end">
+        {failure ? (
+          <Text color="red">
+            {failure.text.replace(/\s*\n\s*/g, ' ') /* one line: the footer has one row for it */}
+            <Text
+              dimColor
+            >{` (esc to dismiss${ui.failures.length > 1 ? `; ${ui.failures.length - 1} more` : ''})`}</Text>
+          </Text>
+        ) : null}
+        {failure && (running || ui.toast) ? '   ' : null}
+        {running ? (
+          <Text color="cyan">
+            {busyLine(ui, Math.max(busyClock, Date.now()), Boolean(ui.toast || failure))}
+          </Text>
+        ) : null}
+        {ui.toast && running ? '   ' : null}
+        {ui.toast ? <Text {...toastStyle(ui.toast.tone)}>{ui.toast.text}</Text> : null}
+        {!ui.toast && !running && !failure ? ' ' : null}
       </Text>
       <Text dimColor wrap="truncate-end">
         {ui.mode.type === 'memory'
@@ -2165,8 +2403,28 @@ export function window<T>(list: T[], index: number, height: number): { value: T;
   return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
 }
 
-function toastStyle(tone: string | undefined, busy: string | null) {
-  if (busy) return { color: 'cyan' };
+/**
+ * `text`, led by `ref` (`owner/name` or `owner/name#12`) unless it names it already: as a whole
+ * name (`#1` is not `#12`, `octo/api` not `octo/api-v2`), and never a bare `#12`, which could be
+ * a draft's number.
+ */
+export function withRef(text: string, ref: string): string {
+  let at = ref.startsWith('#') ? -1 : text.indexOf(ref);
+  while (at >= 0) {
+    const before = text.charAt(at - 1);
+    const after = text.charAt(at + ref.length);
+    if (
+      !/[\w./-]/.test(before) &&
+      !/[\w-]/.test(after) &&
+      !/\.\w/.test(text.slice(at + ref.length, at + ref.length + 2))
+    )
+      return text;
+    at = text.indexOf(ref, at + 1);
+  }
+  return `${ref}: ${text}`;
+}
+
+function toastStyle(tone: string | undefined) {
   return tone === 'error' ? { color: 'red' } : tone === 'success' ? { color: 'green' } : {};
 }
 

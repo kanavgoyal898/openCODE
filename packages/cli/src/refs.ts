@@ -1,4 +1,7 @@
-/** Thrown for user input the CLI can't make sense of (shown without a stack trace). */
+/**
+ * Thrown for user input the CLI can't make sense of, or a message meant for the user as is
+ * (shown without a stack trace or an "Unexpected error" prefix).
+ */
 export class UsageError extends Error {
   override name = 'UsageError';
 }
