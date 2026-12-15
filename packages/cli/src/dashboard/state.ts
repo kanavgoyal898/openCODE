@@ -148,7 +148,9 @@ export interface UiState {
    * Actions that failed, oldest first. They stay, beside any later toast, until a key is pressed
    * with one on screen: actions on several items finish in any order, and none goes unseen.
    */
-  failures: string[];
+  failures: { id: number; text: string }[];
+  /** The last failure's id: ids keep counting, so a key never dismisses a newer failure. */
+  failureSeq: number;
   /**
    * What runs, by slot: an item's ref for an action on it (one at a time per item), '' for any
    * other action (one at a time). `since` (ms) is for the elapsed time beside it.
@@ -187,6 +189,7 @@ export const initialState: UiState = {
   mode: { type: 'normal' },
   toast: null,
   failures: [],
+  failureSeq: 0,
   busy: {},
   staged: {},
   lastRun: {},
@@ -214,7 +217,7 @@ export type Action =
   /** `outcome`: how an action ended (an error then sticks), not a refusal or a hint. */
   | { type: 'toast'; text: string; tone?: Tone; outcome?: boolean }
   /** A key was pressed with `text`, the oldest failure, on screen. */
-  | { type: 'dismissFailure'; text: string }
+  | { type: 'dismissFailure'; id: number }
   | { type: 'clearToast' }
   | { type: 'busy'; slot: string; text: string | null; at?: number; stoppable?: boolean }
   /**
@@ -291,11 +294,14 @@ export function reducer(s: UiState, a: Action): UiState {
     case 'toast': {
       const tone = a.tone ?? 'info';
       // A failed action sticks (see `failures`); everything else is a toast that fades.
-      if (a.outcome && tone === 'error') return { ...s, failures: [...s.failures, a.text] };
+      if (a.outcome && tone === 'error') {
+        const id = s.failureSeq + 1;
+        return { ...s, failures: [...s.failures, { id, text: a.text }], failureSeq: id };
+      }
       return { ...s, toast: { text: a.text, tone } };
     }
     case 'dismissFailure':
-      return s.failures[0] === a.text ? { ...s, failures: s.failures.slice(1) } : s;
+      return s.failures[0]?.id === a.id ? { ...s, failures: s.failures.slice(1) } : s;
     case 'clearToast':
       return s.toast ? { ...s, toast: null } : s;
     case 'busy': {

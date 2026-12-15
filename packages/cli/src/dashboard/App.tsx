@@ -818,7 +818,11 @@ export function Dashboard(props: DashboardProps) {
       } finally {
         busy.current.delete(slot);
         dispatch({ type: 'busy', slot, text: null });
-        if (outcome) dispatch({ type: 'toast', text: outcome[0], tone: outcome[1], outcome: true });
+        // Actions on several items finish in any order: each result says which item it is about.
+        if (outcome) {
+          const [text, tone] = outcome;
+          dispatch({ type: 'toast', text: on ? withRef(text, on.ref) : text, tone, outcome: true });
+        }
         refresh();
       }
     },
@@ -1996,7 +2000,7 @@ export function Dashboard(props: DashboardProps) {
     } else {
       handleKey(input, key);
     }
-    if (shown !== undefined) dispatch({ type: 'dismissFailure', text: shown });
+    if (shown !== undefined) dispatch({ type: 'dismissFailure', id: shown.id });
   });
   useEffect(() => {
     rendered.current = true;
@@ -2097,7 +2101,7 @@ export function Dashboard(props: DashboardProps) {
       <Text wrap="truncate-end">
         {failure ? (
           <Text color="red">
-            {failure}
+            {failure.text.replace(/\s*\n\s*/g, ' ') /* one line: the footer has one row for it */}
             <Text
               dimColor
             >{` (esc to dismiss${ui.failures.length > 1 ? `; ${ui.failures.length - 1} more` : ''})`}</Text>
@@ -2379,6 +2383,13 @@ export function window<T>(list: T[], index: number, height: number): { value: T;
   const h = Math.max(1, height);
   const start = Math.max(0, Math.min(index - Math.floor(h / 2), list.length - h));
   return list.slice(start, start + h).map((value, i) => ({ value, index: start + i }));
+}
+
+/** `text`, led by `ref` (`owner/name` or `owner/name#12`) unless it names it already. */
+export function withRef(text: string, ref: string): string {
+  const at = text.indexOf(ref);
+  const named = at >= 0 && !/\d/.test(text.charAt(at + ref.length)); // #1 is not #12
+  return named ? text : `${ref}: ${text}`;
 }
 
 function toastStyle(tone: string | undefined) {

@@ -27,7 +27,7 @@ import {
 import { checksHash, RpcError, RpcErrorCode } from '@opencode/core/rpc';
 
 const { items } = schema;
-import { confirmContent, Dashboard, window } from './App.js';
+import { confirmContent, Dashboard, window, withRef } from './App.js';
 import type { Confirm } from './state.js';
 import type { Conn } from './data.js';
 import type { MouseEvent, MouseListener } from './mouse.js';
@@ -705,20 +705,21 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     c.call = (async (method: string, params?: unknown) => {
       const n = method === 'analyze.triage' ? ++triages : 0;
       if (n === 1) await held;
-      if (n === 2) throw new RpcError(RpcErrorCode.Conflict, 'Triage refused for this test.');
+      if (n === 2) throw new RpcError(RpcErrorCode.Conflict, 'Triage refused\nfor this test.');
       return call(method, params);
     }) as typeof c.call;
     await ui.press('t'); // #1: held
     await ui.waitFor('⋯ Triaging octo/repo#1');
     await ui.press(KEY.up);
     await ui.waitFor('#2  ·  issue');
-    await ui.press('t'); // #2: fails
-    await ui.waitFor('Triage refused for this test.');
+    await ui.press('t'); // #2: fails, with a message of two lines
+    await ui.waitFor('octo/repo#2: Triage refused for this test.'); // on one line, naming its item
     // #1 finishes with no key pressed: its result shows, and the failure stays, first on the line.
     release();
     const s = await ui.waitFor('octo/repo#1: ');
     const footer = s.split('\n').find((l) => l.includes('octo/repo#1: '))!;
-    expect(footer).toMatch(/^Triage refused for this test\. \(esc to dismiss\)/);
+    expect(footer).toMatch(/^octo\/repo#2: Triage refused for this test\. \(esc to dismiss\)/);
+    expect(footer).toContain('octo/repo#1: bug'); // the result names its item already: no prefix
     // Scrolling (the mouse wheel sends arrows) leaves it; any other key dismisses it and still
     // does its job (here: nothing, esc in the list).
     await ui.press(KEY.down, KEY.up, KEY.pageDown);
@@ -1909,6 +1910,19 @@ describe('list window', () => {
     expect(window(list, 5, 4).map((x) => x.value)).toEqual([3, 4, 5, 6]);
     expect(window(list, 9, 4).map((x) => x.value)).toEqual([6, 7, 8, 9]);
     expect(window([1], 0, 10).map((x) => x.value)).toEqual([1]);
+  });
+});
+
+describe('withRef', () => {
+  it('leads with the ref unless the text names it already', () => {
+    expect(withRef('Plan ready ($0.05).', 'octo/repo#1')).toBe('octo/repo#1: Plan ready ($0.05).');
+    expect(withRef('Posted to octo/repo#1: https://x', 'octo/repo#1')).toBe(
+      'Posted to octo/repo#1: https://x',
+    );
+    expect(withRef('Marked octo/repo#12 seen.', 'octo/repo#1')).toBe(
+      'octo/repo#1: Marked octo/repo#12 seen.',
+    );
+    expect(withRef('Paused octo/repo.', 'octo/repo')).toBe('Paused octo/repo.');
   });
 });
 

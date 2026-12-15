@@ -106,20 +106,27 @@ describe('dashboard state', () => {
 
 describe('toasts', () => {
   it("an action's failures stick, in order, whatever comes later, and only a key dismisses one", () => {
-    let s = reducer(initialState, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
-    s = reducer(s, { type: 'toast', text: 'Triage failed', tone: 'error', outcome: true });
+    let s = reducer(initialState, { type: 'toast', text: 'Checks failed', tone: 'error', outcome: true });
+    s = reducer(s, { type: 'toast', text: 'Checks failed', tone: 'error', outcome: true }); // same text
     s = reducer(s, { type: 'toast', text: 'octo/repo#3: docs', tone: 'success', outcome: true });
     s = reducer(s, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
     s = reducer(s, { type: 'clearToast' }); // the toast fades; the failures don't
     expect(s.toast).toBeNull();
-    expect(s.failures).toEqual(['Posting failed', 'Triage failed']);
-    // A key with the oldest on screen dismisses it; the next one shows.
-    s = reducer(s, { type: 'dismissFailure', text: 'Posting failed' });
-    expect(s.failures).toEqual(['Triage failed']);
-    // A key pressed before a failure was drawn dismisses nothing.
-    expect(reducer(s, { type: 'dismissFailure', text: 'Posting failed' })).toBe(s);
-    s = reducer(s, { type: 'dismissFailure', text: 'Triage failed' });
+    expect(s.failures).toEqual([
+      { id: 1, text: 'Checks failed' },
+      { id: 2, text: 'Checks failed' },
+    ]);
+    // A key with the oldest on screen dismisses it, by id; the next one shows.
+    s = reducer(s, { type: 'dismissFailure', id: 1 });
+    expect(s.failures).toEqual([{ id: 2, text: 'Checks failed' }]);
+    // A key judged against an older screen (the one just dismissed) dismisses nothing, even
+    // though the next failure has the same text.
+    expect(reducer(s, { type: 'dismissFailure', id: 1 })).toBe(s);
+    s = reducer(s, { type: 'dismissFailure', id: 2 });
     expect(s.failures).toEqual([]);
+    // Ids keep counting, so an old one never matches a new failure.
+    s = reducer(s, { type: 'toast', text: 'Posting failed', tone: 'error', outcome: true });
+    expect(s.failures).toEqual([{ id: 3, text: 'Posting failed' }]);
   });
   it('anything but a failed action is a toast: a newer one replaces it', () => {
     let s = reducer(initialState, { type: 'toast', text: 'Still working on octo/repo#1.', tone: 'error' });
