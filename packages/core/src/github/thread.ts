@@ -100,6 +100,20 @@ export async function fetchThread(
   number: number,
   opts: { kind?: 'issue' | 'pr'; maxComments?: number } = {},
 ): Promise<ThreadComment[]> {
+  return (await readThread(request, owner, name, number, opts)).comments;
+}
+
+/**
+ * `fetchThread`, and how many issue comments the item has (GitHub's `comments` count) when the
+ * issue-comment list was read whole, else null: the merged thread's cap can't tell.
+ */
+export async function readThread(
+  request: RequestFn,
+  owner: string,
+  name: string,
+  number: number,
+  opts: { kind?: 'issue' | 'pr'; maxComments?: number } = {},
+): Promise<{ comments: ThreadComment[]; issueComments: number | null }> {
   const max = opts.maxComments ?? THREAD_MAX_COMMENTS;
   const where = `${owner}/${name}#${number}`;
   const base = { owner, repo: name };
@@ -110,18 +124,19 @@ export async function fetchThread(
     { ...base, issue_number: number },
     max,
   );
-  const out: ThreadComment[] = parseGitHub(z.array(GhIssueCommentSchema), issueRows, `${where} comments`).map(
-    (c) => ({
-      key: `comment:${c.id}`,
-      kind: 'comment',
-      author: c.user?.login ?? null,
-      authorIsBot: botish(c.user),
-      association: c.author_association ?? null,
-      body: c.body ?? '',
-      createdAt: c.created_at,
-      updatedAt: c.updated_at,
-    }),
-  );
+  const issueComments = parseGitHub(z.array(GhIssueCommentSchema), issueRows, `${where} comments`);
+  // Fewer than asked for: the list is whole, so its length is the item's issue-comment count.
+  const whole = issueComments.length < max ? issueComments.length : null;
+  const out: ThreadComment[] = issueComments.map((c) => ({
+    key: `comment:${c.id}`,
+    kind: 'comment' as const,
+    author: c.user?.login ?? null,
+    authorIsBot: botish(c.user),
+    association: c.author_association ?? null,
+    body: c.body ?? '',
+    createdAt: c.created_at,
+    updatedAt: c.updated_at,
+  }));
 
   if (opts.kind === 'pr') {
     const [reviewRows, reviewCommentRows] = await Promise.all([
@@ -175,5 +190,5 @@ export async function fetchThread(
   }
 
   out.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
-  return out.slice(-max);
+  return { comments: out.slice(-max), issueComments: whole };
 }

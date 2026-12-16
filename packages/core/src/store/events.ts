@@ -86,6 +86,11 @@ export function lastPostEvent(db: Db, itemId: number, kind: string, draftId?: nu
     .get();
 }
 
+/** How many comments the user has posted on the item from openCODE (`draft.posted`, kind comment). */
+export function ownCommentsPosted(db: Db, itemId: number): number {
+  return itemEvents(db, itemId, 'draft.posted').filter((e) => e.detail.kind === 'comment').length;
+}
+
 /** All events of a type for an item, oldest first. */
 export function itemEvents(db: Db, itemId: number, type: EventType) {
   return db

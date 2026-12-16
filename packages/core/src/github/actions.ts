@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { draftBodyHash, draftText, hasDeceptiveChars } from '../rpc/drafts.js';
-import { noteOwnComment } from '../store/analyses.js';
 import { findDraft, getDraft, markDraftPosted, type Draft } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
 import { lastPostEvent, recordEvent } from '../store/events.js';
@@ -162,7 +161,6 @@ export async function postDraft(db: Db, request: RequestFn, input: PostDraftInpu
     ? parsed.data.html_url
     : (item.htmlUrl ?? `https://github.com/${repo.owner}/${repo.name}`);
   recordEvent(db, { ...base, type: 'draft.posted', detail: { ...detail, url } });
-  if (draft.type === 'comment') noteOwnComment(db, item.id); // not a change the plan missed
   try {
     return { draft: markDraftPosted(db, draft.id, url, draft.body, draft.title), url };
   } catch (err) {

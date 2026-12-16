@@ -5,7 +5,6 @@ import { drafts } from '../db/schema.js';
 import { draftBodyHash, draftText } from '../rpc/drafts.js';
 import { createDraft, discardDraft, getDraft, updateDraftBody } from '../store/drafts.js';
 import { ConflictError } from '../store/errors.js';
-import { getAnalysis, saveAnalysis } from '../store/analyses.js';
 import { lastPostEvent } from '../store/events.js';
 import { upsertItem } from '../store/items.js';
 import { createRepo } from '../store/repos.js';
@@ -53,41 +52,6 @@ describe('postDraft', () => {
       /already posted/,
     );
     expect(request).toHaveBeenCalledOnce();
-  });
-
-  it("notes a posted comment on the item's plan, so it is not a change the plan missed", async () => {
-    const { item, draft, hash } = setup();
-    const seen = { items: ['h'], counts: [3, 4] };
-    const plan = saveAnalysis(h.db, {
-      itemId: item.id,
-      stage: 'plan',
-      model: 'sonnet',
-      inputHash: 'p',
-      output: { seen },
-      outputMd: '# plan',
-      costUsd: 0,
-    });
-    await postDraft(h.db, ok(), { draftId: draft.id, bodyHash: hash });
-    expect(getAnalysis(h.db, plan.id).output).toEqual({ seen: { items: ['h'], counts: [3, 4, 5] } });
-  });
-
-  it("leaves the plan's comment counts as they are for a review, which is not an issue comment", async () => {
-    const seen = { items: ['h'], counts: [3, 4] };
-    const pr = setup('pr', 'review');
-    const prPlan = saveAnalysis(h.db, {
-      itemId: pr.item.id,
-      stage: 'plan',
-      model: 'sonnet',
-      inputHash: 'q',
-      output: { seen },
-      outputMd: '# plan',
-      costUsd: 0,
-    });
-    await postDraft(h.db, ok('https://github.com/octo/repo/pull/7#pullrequestreview-1'), {
-      draftId: pr.draft.id,
-      bodyHash: pr.hash,
-    });
-    expect(getAnalysis(h.db, prPlan.id).output).toEqual({ seen });
   });
 
   it('posts a review as COMMENT on pull requests only', async () => {

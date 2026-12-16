@@ -75,11 +75,13 @@ export function listAnalyses(db: Db, itemId: number): Analysis[] {
 
 /**
  * What a plan or refinement read of the item (`PlanProvenance.seen`): hashes of its fields as the
- * stored row had them and as the run read them live, and the comment counts it accepts.
+ * stored row had them and as the run read them live, the comment counts it read, and how many
+ * comments the user had posted from openCODE by then (`own`).
  */
 export interface PlanSeen {
   items: string[];
   counts: number[];
+  own: number;
 }
 
 export function isPlanSeen(v: unknown): v is PlanSeen {
@@ -90,24 +92,9 @@ export function isPlanSeen(v: unknown): v is PlanSeen {
     s.items.length > 0 &&
     s.items.every((x) => typeof x === 'string') &&
     Array.isArray(s.counts) &&
-    s.counts.every((x) => Number.isInteger(x))
+    s.counts.every((x) => Number.isInteger(x)) &&
+    Number.isInteger(s.own)
   );
-}
-
-/**
- * The user posted a comment on the item from openCODE: one more comment is theirs, not a change
- * the current plan missed (`planOutdated`). Recorded on the plan itself, so no ordering against
- * the run's read is needed, and it travels with the plan in a backup.
- */
-export function noteOwnComment(db: Db, itemId: number): void {
-  const plan = latestAnalysisOf(db, itemId, ['refine', 'plan']);
-  const out = plan?.output as { seen?: unknown } | null | undefined;
-  if (!plan || !out || !isPlanSeen(out.seen)) return;
-  const counts = [...new Set([...out.seen.counts, ...out.seen.counts.map((c) => c + 1)])];
-  db.update(analyses)
-    .set({ output: { ...out, seen: { ...out.seen, counts } } })
-    .where(eq(analyses.id, plan.id))
-    .run();
 }
 
 /** Earlier versions kept per analysis; the oldest go first (Claude's original is the oldest). */

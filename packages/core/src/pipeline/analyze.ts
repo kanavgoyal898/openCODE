@@ -27,7 +27,7 @@ import {
 import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
-import { fetchThread, THREAD_MAX_COMMENTS, type ThreadComment } from '../github/thread.js';
+import { readThread, type ThreadComment } from '../github/thread.js';
 import type { NormalizedItem } from '../github/types.js';
 import type { AutoAnalysis, Config } from '../config.js';
 import type { Db } from '../db/client.js';
@@ -49,7 +49,7 @@ import {
   listDrafts,
   type Draft,
 } from '../store/drafts.js';
-import { recordEvent } from '../store/events.js';
+import { ownCommentsPosted, recordEvent } from '../store/events.js';
 import { isPlanSeen, type PlanSeen } from '../store/analyses.js';
 import { sha256 } from '../util/hash.js';
 import { ConflictError } from '../store/errors.js';
@@ -226,7 +226,12 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     ).profile;
   }
 
-  const comments = await fetchThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
+  const thread = await readThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
+  const comments = thread.comments;
+  // The user's own comments posted so far, taken after the read: those posted later are not in
+  // what this run read (`planOutdated`). One that lands in between reads as a change: a false
+  // warning, never a missed one.
+  const ownComments = ownCommentsPosted(deps.db, item.id);
   const activeNotes = listNotes(deps.db, { repoId: repo.id, itemId: item.id });
   const notes = activeNotes.map((n) => n.body);
 
@@ -247,7 +252,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     await mirror.removeWorktrees(LEGACY_PR_WORKTREE).catch(() => {});
   }
 
-  const seen = readSeen(item, headSha, comments);
+  const seen = readSeen(item, headSha, thread.issueComments, ownComments);
 
   const ctx: ItemContext = {
     owner: repo.owner,
@@ -469,33 +474,36 @@ export function itemSeen(i: Pick<Item, 'title' | 'body' | 'labels' | 'state' | '
 
 /**
  * What a run read of the item, for `planOutdated`: the row a poll stored, and the row with what
- * the run read live, the head and the issue-comment count. The live count only if the thread was
- * not cut: the cap applies to issue comments, reviews and review comments together. Comments the
- * user posts later from openCODE are added to `counts` when posted (`noteOwnComment`).
+ * the run read live, the head and the issue-comment count (`readThread`: only when that list was
+ * read whole). `own`: how many comments the user had posted from openCODE by then.
  */
 export function readSeen(
   item: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>,
   headSha: string | null,
-  comments: readonly Pick<ThreadComment, 'kind'>[],
+  issueComments: number | null,
+  own: number,
 ): PlanSeen {
-  const whole = comments.length < THREAD_MAX_COMMENTS;
-  const live = whole ? comments.filter((c) => c.kind === 'comment').length : item.commentsCount;
   return {
     items: [...new Set([itemSeen(item), itemSeen({ ...item, headSha })])],
-    counts: [...new Set([item.commentsCount, live])],
+    counts: [...new Set([item.commentsCount, issueComments ?? item.commentsCount])],
+    own,
   };
 }
 
 /**
  * Whether the item changed on GitHub after its current plan or refinement read it (`items.get`):
- * its fields match neither version the run read, or its comment count none it accepts (what it
- * read, plus the user's own comments posted since). A plan from before `seen` is unknown: false.
+ * its fields match neither version the run read, or its comment count is none the run read plus
+ * the user's own comments posted from openCODE since. A plan from before `seen` is unknown: false.
  */
 export function planOutdated(db: Db, itemId: number): boolean {
   const seen = (latestAnalysisOf(db, itemId, ['refine', 'plan'])?.output as PlanProvenance | null)?.seen;
   if (!isPlanSeen(seen)) return false;
   const item = getItem(db, itemId);
-  return !seen.items.includes(itemSeen(item)) || !seen.counts.includes(item.commentsCount);
+  if (!seen.items.includes(itemSeen(item))) return true;
+  // Own comments posted since, whether or not a poll has counted them yet.
+  const mine = Math.max(0, ownCommentsPosted(db, itemId) - seen.own);
+  for (const c of seen.counts) if (item.commentsCount >= c && item.commentsCount <= c + mine) return false;
+  return true;
 }
 
 /** What a triage saw of the item: its text, comments, profile and notes (not the model). */
