@@ -69,6 +69,7 @@ import {
   normalizeIssue,
   parseGitHub,
   planItem,
+  planOutdated,
   pollRepo,
   prefilterItem,
   processItem,
@@ -902,6 +903,8 @@ export class DaemonService {
           suggestedNotes: listNotes(db, { repoId: item.repoId, status: 'suggested' }).length,
           /** Every Claude run for this item, failed and since-deleted ones included. */
           spentUsd: spendForItem(db, id),
+          /** The item changed on GitHub after its current plan read it (ADR 0018). */
+          planOutdated: planOutdated(db, id),
         };
       }),
       /** The item's conversation on GitHub, newest `max` comments, oldest first (for the dashboard). */

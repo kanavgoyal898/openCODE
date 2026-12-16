@@ -73,6 +73,36 @@ export function listAnalyses(db: Db, itemId: number): Analysis[] {
   return db.select().from(analyses).where(eq(analyses.itemId, itemId)).orderBy(desc(analyses.id)).all();
 }
 
+/**
+ * What a plan or refinement read of the item (`PlanProvenance.seen`): hashes of its text, its
+ * heads and comment counts as the stored row had them and as the run read them live, and how many
+ * comments the user had started posting from openCODE by then (`own`).
+ */
+export interface PlanSeen {
+  texts: string[];
+  heads: (string | null)[];
+  counts: number[];
+  own: number;
+  /** The newest comment time the run read (ms, GitHub's clock), null if none; missing on older plans. */
+  readUpTo?: number | null;
+}
+
+export function isPlanSeen(v: unknown): v is PlanSeen {
+  const s = v as PlanSeen | null | undefined;
+  return (
+    !!s &&
+    Array.isArray(s.texts) &&
+    s.texts.length > 0 &&
+    s.texts.every((x) => typeof x === 'string') &&
+    Array.isArray(s.heads) &&
+    s.heads.every((x) => x === null || typeof x === 'string') &&
+    Array.isArray(s.counts) &&
+    s.counts.every((x) => Number.isInteger(x)) &&
+    Number.isInteger(s.own) &&
+    (s.readUpTo === undefined || s.readUpTo === null || Number.isFinite(s.readUpTo))
+  );
+}
+
 /** Earlier versions kept per analysis; the oldest go first (Claude's original is the oldest). */
 export const MAX_VERSIONS = 20;
 

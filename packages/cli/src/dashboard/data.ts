@@ -123,6 +123,8 @@ export interface Detail {
   impl: Implementation | null;
   /** Every Claude run for the item, failed ones included (absent from older daemons). */
   spentUsd?: number;
+  /** The item changed on GitHub after its current plan read it (absent from older daemons). */
+  planOutdated?: boolean;
   /** Claude's suggested notes for the repo waiting for review (absent from older daemons). */
   suggestedNotes?: number;
 }

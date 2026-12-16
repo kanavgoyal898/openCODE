@@ -264,6 +264,9 @@ describe('repos.add + polling', () => {
     // The user refines the plan; the item then changes on GitHub. Background work keeps the
     // refinement (ADR 0018), and its alert and notification say so.
     await call('analyze.refine', { itemId: item.id, message: 'smaller' });
+    const outdated = async () =>
+      ((await call('items.get', { id: item.id })) as { planOutdated: boolean }).planOutdated;
+    expect(await outdated()).toBe(false);
     events.length = 0;
     notifier.mockClear();
     etag++;
@@ -279,6 +282,8 @@ describe('repos.add + polling', () => {
       expect.objectContaining({ ref: 'Octo/Repo#3', action: 'triaged', planHeld: held }),
     ]);
     expect(notifier).toHaveBeenCalledWith('openCODE · Octo/Repo#3', expect.stringContaining(held));
+    // The kept refinement never read the new body: the detail says the item changed after it.
+    expect(await outdated()).toBe(true);
   });
 
   it('posts an approved draft once (drafts.post), and only the reviewed text', async () => {

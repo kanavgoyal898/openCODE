@@ -27,7 +27,7 @@ import {
 import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
-import { fetchThread, type ThreadComment } from '../github/thread.js';
+import { readThread, type ThreadComment } from '../github/thread.js';
 import type { NormalizedItem } from '../github/types.js';
 import type { AutoAnalysis, Config } from '../config.js';
 import type { Db } from '../db/client.js';
@@ -49,7 +49,9 @@ import {
   listDrafts,
   type Draft,
 } from '../store/drafts.js';
-import { recordEvent } from '../store/events.js';
+import { ownCommentEvents, ownCommentsStarted, recordEvent } from '../store/events.js';
+import { isPlanSeen, type PlanSeen } from '../store/analyses.js';
+import { sha256 } from '../util/hash.js';
 import { ConflictError } from '../store/errors.js';
 import {
   advanceItemStatus,
@@ -145,6 +147,8 @@ interface Prepared {
   reproduction: { id: number; md: string } | null;
   /** The profile revision and active notes the prompt includes. */
   memory: MemoryUsed;
+  /** What the run reads of the item (`readSeen`). */
+  seen: PlanSeen;
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
@@ -166,6 +170,8 @@ export interface PlanProvenance {
   instructions?: string;
   /** What the run saw of the item (`planContext`): unchanged, automatic work keeps this version. */
   contextHash?: string;
+  /** The item as the run read it (`readSeen`), for `planOutdated`. Missing on older plans. */
+  seen?: PlanSeen;
 }
 
 /**
@@ -220,7 +226,13 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     ).profile;
   }
 
-  const comments = await fetchThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
+  const thread = await readThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
+  const comments = thread.comments;
+  // The user's own comments started so far (`draft.posting`, recorded before each is sent), taken
+  // after the read: any of theirs in what this run read started before it, so `planOutdated`
+  // never allows for one twice. One that failed or landed later reads as a change: a false
+  // warning, never a missed one.
+  const ownComments = ownCommentsStarted(deps.db, item.id);
   const activeNotes = listNotes(deps.db, { repoId: repo.id, itemId: item.id });
   const notes = activeNotes.map((n) => n.body);
 
@@ -241,6 +253,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     await mirror.removeWorktrees(LEGACY_PR_WORKTREE).catch(() => {});
   }
 
+  const seen = readSeen(item, headSha, thread.issueComments, ownComments, comments);
+
   const ctx: ItemContext = {
     owner: repo.owner,
     name: repo.name,
@@ -259,6 +273,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     pr,
   };
   const prepared: Prepared = {
+    seen,
     reproduction: latestReproductionFor(deps.db, item),
     repo,
     item,
@@ -449,6 +464,67 @@ interface KeepCurrent {
   keepCurrent?: boolean;
 }
 
+/**
+ * The item's text a plan's prompt and cache key read from GitHub (title, body, labels, state), as
+ * the poller stored it: no network, so a client can ask cheaply. Assignees, milestones and the
+ * like move GitHub's update time but not this.
+ */
+export function itemSeen(i: Pick<Item, 'title' | 'body' | 'labels' | 'state'>): string {
+  return sha256(JSON.stringify([i.title, i.body, [...i.labels].sort(), i.state]));
+}
+
+/**
+ * What a run read of the item, for `planOutdated`: its text, the heads and the issue-comment
+ * counts as the stored row had them and as the run read them live (the count only when
+ * `readThread` read that list whole). `own`: how many comments the user had started posting from
+ * openCODE by then.
+ */
+export function readSeen(
+  item: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>,
+  headSha: string | null,
+  issueComments: number | null,
+  own: number,
+  comments: readonly Pick<ThreadComment, 'createdAt' | 'updatedAt'>[] = [],
+): PlanSeen {
+  // The newest comment time it read, by GitHub's clock: a refinement is given every comment from
+  // then on, so one that landed while this run went on is never counted as read unseen.
+  const times = comments
+    .flatMap((c) => [Date.parse(c.createdAt), Date.parse(c.updatedAt)])
+    .filter(Number.isFinite);
+  return {
+    texts: [itemSeen(item)],
+    heads: [...new Set([item.headSha ?? null, headSha])],
+    counts: [...new Set([item.commentsCount, issueComments ?? item.commentsCount])],
+    own,
+    readUpTo: times.length ? Math.max(...times) : null,
+  };
+}
+
+/**
+ * What a refinement read: its prompt carries new comments and a moved head, never the item's
+ * changed text, so it keeps the text its base plan read. Unknown if the base's is.
+ */
+function refinedSeen(base: unknown, p: Prepared): PlanSeen | undefined {
+  if (!isPlanSeen(base)) return undefined;
+  return { ...p.seen, texts: base.texts, heads: [...new Set([...base.heads, ...p.seen.heads])] };
+}
+
+/**
+ * Whether the item changed on GitHub after its current plan or refinement read it (`items.get`):
+ * its fields match neither version the run read, or its comment count is none the run read plus
+ * the user's own comments posted from openCODE since. A plan from before `seen` is unknown: false.
+ */
+export function planOutdated(db: Db, itemId: number): boolean {
+  const seen = (latestAnalysisOf(db, itemId, ['refine', 'plan'])?.output as PlanProvenance | null)?.seen;
+  if (!isPlanSeen(seen)) return false;
+  const item = getItem(db, itemId);
+  if (!seen.texts.includes(itemSeen(item)) || !seen.heads.includes(item.headSha ?? null)) return true;
+  // Own comments posted since, whether or not a poll has counted them yet.
+  const mine = Math.max(0, ownCommentEvents(db, itemId, 'draft.posted') - seen.own);
+  for (const c of seen.counts) if (item.commentsCount >= c && item.commentsCount <= c + mine) return false;
+  return true;
+}
+
 /** What a triage saw of the item: its text, comments, profile and notes (not the model). */
 const triageContext = (p: Prepared) => computeInputHash({ ...p.keyBase, stage: 'context:triage', model: '' });
 
@@ -581,6 +657,7 @@ export async function planItem(
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       ...(instructions ? { instructions } : {}),
       contextHash,
+      seen: p.seen,
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -624,11 +701,23 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
   }
 
   // Compare as instants (GitHub's "…:00Z" vs JS "…:00.000Z" don't order correctly as strings),
-  // and include comments EDITED since the plan, not only new ones.
-  const since = base.createdAt.getTime();
-  const newComments = p.comments.filter(
-    (c) => Date.parse(c.createdAt) > since || Date.parse(c.updatedAt) > since,
-  );
+  // and include comments EDITED since the plan, not only new ones. From the newest comment the
+  // plan read (GitHub's clock, so a strict compare loses only a comment made in that same second),
+  // not its save time: a comment that landed while it ran would be in no prompt. Older plans
+  // don't say: their save time.
+  const baseSeen = (base.output as PlanProvenance | null)?.seen;
+  const readUpTo = isPlanSeen(baseSeen) && baseSeen.readUpTo !== undefined ? baseSeen.readUpTo : undefined;
+  const newComments =
+    readUpTo === undefined
+      ? p.comments.filter(
+          (c) =>
+            Date.parse(c.createdAt) > base.createdAt.getTime() ||
+            Date.parse(c.updatedAt) > base.createdAt.getTime(),
+        )
+      : p.comments.filter(
+          (c) =>
+            readUpTo === null || Date.parse(c.createdAt) > readUpTo || Date.parse(c.updatedAt) > readUpTo,
+        );
   const meta = {
     owner: p.repo.owner,
     name: p.repo.name,
@@ -638,6 +727,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
     model,
   };
   const worktree = sessionWorktree(base.output, p.item, p.label);
+  const seen = refinedSeen((base.output as PlanProvenance | null)?.seen, p);
   const moved = !!p.ctx.pr && (base.output as PlanProvenance | null)?.prHead !== p.rev;
   // The next PR job removes an older plan's `wt/pr-<n>` again (`prepare`).
   const inSession = { ...p, label: worktree };
@@ -667,6 +757,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       // And the item as it is now (new comments are in its prompt).
       contextHash: planContext(p),
+      ...(seen ? { seen } : {}),
     } satisfies PlanProvenance,
   });
   return {

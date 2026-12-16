@@ -66,6 +66,30 @@ const triage = {
 };
 
 describe('detail pane', () => {
+  it('says when the item changed on GitHub after its plan, as the daemon reports it', () => {
+    const changed = (planOutdated?: boolean) =>
+      detailLines(
+        { ...base, analyses: [plan], ...(planOutdated === undefined ? {} : { planOutdated }) },
+        NOW,
+      ).filter((l) => l.text.startsWith('The item changed on GitHub'));
+    // GitHub's update time is not the test: the item was updated after the plan here (11:30, plan
+    // at 11:00), but only the daemon knows whether what the plan read changed.
+    const later = { ...base.item, ghUpdatedAt: '2026-12-05T11:30:00Z' };
+    expect(
+      detailLines({ ...base, item: later, analyses: [plan], planOutdated: false }, NOW).filter((l) =>
+        l.text.startsWith('The item changed on GitHub'),
+      ),
+    ).toEqual([]);
+    expect(changed(undefined)).toEqual([]); // an older daemon: nothing is claimed
+    expect(changed(true)).toEqual([
+      { text: 'The item changed on GitHub after this plan: p re-plans', tone: 'warn' },
+    ]);
+    // No plan, nothing to say.
+    expect(
+      detailLines({ ...base, planOutdated: true }, NOW).some((l) => l.text.includes('after this plan')),
+    ).toBe(false);
+  });
+
   it('shows the header, labels, triage, plan, drafts and next steps', () => {
     const d: Detail = {
       ...base,

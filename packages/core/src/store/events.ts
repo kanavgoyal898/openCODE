@@ -86,6 +86,22 @@ export function lastPostEvent(db: Db, itemId: number, kind: string, draftId?: nu
     .get();
 }
 
+/**
+ * How many comments the user started posting on the item from openCODE (`draft.posting`), less
+ * those GitHub definitely refused (`draft.post_failed`, not ambiguous): any that may have landed.
+ */
+export function ownCommentsStarted(db: Db, itemId: number): number {
+  const refused = itemEvents(db, itemId, 'draft.post_failed').filter(
+    (e) => e.detail.kind === 'comment' && e.detail.ambiguous === false,
+  ).length;
+  return Math.max(0, ownCommentEvents(db, itemId, 'draft.posting') - refused);
+}
+
+/** How many comments the user started posting (`draft.posting`) or posted on the item from openCODE. */
+export function ownCommentEvents(db: Db, itemId: number, type: 'draft.posting' | 'draft.posted'): number {
+  return itemEvents(db, itemId, type).filter((e) => e.detail.kind === 'comment').length;
+}
+
 /** All events of a type for an item, oldest first. */
 export function itemEvents(db: Db, itemId: number, type: EventType) {
   return db
