@@ -150,6 +150,13 @@ export class JobQueue {
     return n;
   }
 
+  /** The key of the user's running (not yet stopped) or pending job on the item, if any. */
+  userJobOn(itemId: number): string | undefined {
+    return [...[...this.running.values()].filter((e) => !e.stop.signal.aborted), ...this.pending].find(
+      (e) => e.spec.itemId === itemId && e.spec.priority === 'user',
+    )?.spec.key;
+  }
+
   /** Keys of the item's running (not yet stopped) and pending jobs (`jobs.cancel`). */
   keysFor(itemId: number): string[] {
     return [...[...this.running.values()].filter((e) => !e.stop.signal.aborted), ...this.pending]

@@ -426,6 +426,35 @@ describe('repos.add + polling', () => {
     expect(byNumber(5).queuedAt).toBeNull();
   });
 
+  it('refuses a second job the user asks for on an item while one runs or waits, but joins the same one', async () => {
+    const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
+    await settle();
+    const [a, b] = listItems(h.db).filter((i) => i.repoId === repo.id);
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => (await blocked, inner(o)));
+    // From one client (say `opencode plan`): it runs, or waits for its turn.
+    const plan = call('analyze.plan', { itemId: a!.id });
+    // Another request for the item, from any client, is refused: its progress would be told
+    // apart from the first one's only by the item.
+    await expect(
+      Promise.resolve().then(() => call('analyze.triage', { itemId: a!.id })),
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: expect.stringMatching(/^Octo\/Repo#\d+ already has a job you asked for \(plan\)/),
+    });
+    // The same request joins it, and other items are free.
+    const again = call('analyze.plan', { itemId: a!.id });
+    const other = call('analyze.triage', { itemId: b!.id });
+    release();
+    runner.mockImplementation(inner);
+    expect(await again).toEqual(await plan);
+    await other;
+    // Once it ended, the item takes a new one.
+    await expect(call('analyze.triage', { itemId: a!.id })).resolves.toBeDefined();
+  });
+
   it('stopping background processing clears its marker, so a restart never resumes it', async () => {
     await call('config.update', { patch: { analysis: { auto: 'plan' } } }); // opt in (ADR 0008)
     const repo = (await call('repos.add', { owner: 'octo', name: 'repo' })) as { id: number };
@@ -1002,11 +1031,15 @@ describe('handlers', () => {
     const [item] = listItems(h.db);
     await call('analyze.triage', { itemId: item!.id, instructions: 'Is it a regression?' });
     expect(runner.mock.calls.at(-1)![0].prompt).toContain('<contributor_instructions>\nIs it a regression?');
-    // Asked at the same time: two jobs, two results, not one shared answer.
-    const [a, b] = (await Promise.all([
-      call('analyze.plan', { itemId: item!.id, instructions: 'No new dependencies' }),
-      call('analyze.plan', { itemId: item!.id, instructions: 'Keep it small' }),
-    ])) as { analysis: { id: number; output: { instructions?: string } } }[];
+    // Asked at the same time: never one shared answer. The second is refused while the first
+    // runs (one job the user asked for per item), and is its own job once that ended.
+    type Planned = { analysis: { id: number; output: { instructions?: string } } };
+    const first = call('analyze.plan', { itemId: item!.id, instructions: 'No new dependencies' });
+    await expect(
+      Promise.resolve().then(() => call('analyze.plan', { itemId: item!.id, instructions: 'Keep it small' })),
+    ).rejects.toMatchObject({ name: 'ConflictError' });
+    const a = (await first) as Planned;
+    const b = (await call('analyze.plan', { itemId: item!.id, instructions: 'Keep it small' })) as Planned;
     expect(a!.analysis.id).not.toBe(b!.analysis.id);
     expect([a!.analysis.output.instructions, b!.analysis.output.instructions]).toEqual([
       'No new dependencies',
@@ -1386,14 +1419,19 @@ describe('handlers', () => {
         .cached,
     ).toBe(true);
     expect(() => call('reproduce.run', { itemId: item.id, checksHash: 'x', restart: true })).toThrow(); // strict params
-    // Regression: a forced or deep request at the same time is its own job, not the other's result.
+    // Regression: a forced or deep request is its own job, not the other's result. At the same
+    // time the second is refused (one job the user asked for per item); after it, it runs.
     const reproRuns = () => runner.mock.calls.filter(([o]) => o.schema === ReproduceOutputSchema).length;
     const before = reproRuns();
     const hash = await pin();
-    await Promise.all([
-      call('reproduce.run', { itemId: item.id, checksHash: hash, force: true }),
-      call('reproduce.run', { itemId: item.id, checksHash: hash, tier: 'deep', force: true }),
-    ]);
+    const forced = call('reproduce.run', { itemId: item.id, checksHash: hash, force: true });
+    await expect(
+      Promise.resolve().then(() =>
+        call('reproduce.run', { itemId: item.id, checksHash: hash, tier: 'deep', force: true }),
+      ),
+    ).rejects.toMatchObject({ name: 'ConflictError' });
+    await forced;
+    await call('reproduce.run', { itemId: item.id, checksHash: hash, tier: 'deep', force: true });
     expect(reproRuns()).toBe(before + 2);
     // A setup step that changed since the user confirmed it is refused, and a pin is required.
     await call('repos.update', { id: item.repoId, patch: { settings: { checks: { setup: 'npm ci' } } } });

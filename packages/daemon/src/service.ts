@@ -517,8 +517,19 @@ export class DaemonService {
   ) {
     const item = getItem(this.o.db, itemId);
     this.assertNotRemoving(item.repoId);
+    const key = `${kind}:${itemId}`;
+    // One job the user asked for per item, from any client: `job.progress` names only the item, so
+    // a second one's phases would read as the first's. The same request joins it, as before.
+    const mine = priority === 'user' ? this.queue.userJobOn(itemId) : undefined;
+    if (mine !== undefined && mine !== key) {
+      const repo = getRepo(this.o.db, item.repoId);
+      const name = /^[a-z]+/.exec(mine)?.[0] ?? 'a job';
+      throw new ConflictError(
+        `${repo.owner}/${repo.name}#${item.number} already has a job you asked for (${name === 'process' ? 'processing' : name}), running or waiting for its turn. Wait for it to end, or stop it (X in the dashboard).`,
+      );
+    }
     const spec: JobSpec<T> = {
-      key: `${kind}:${itemId}`,
+      key,
       group: `repo:${item.repoId}`,
       priority,
       itemId,

@@ -23,6 +23,7 @@ import {
   ProfileOutputSchema,
   schema,
   STOPPED_MESSAGE,
+  TriageOutputSchema,
 } from '@opencode/core';
 import { checksHash, RpcError, RpcErrorCode } from '@opencode/core/rpc';
 
@@ -484,6 +485,41 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     const asked = daemon.runner.mock.calls.filter(([o]) => o.prompt.includes('Is it a regression?'));
     expect(asked).toHaveLength(1);
     expect(daemon.runner.mock.calls.some(([o]) => o.schema === PlanOutputSchema)).toBe(false);
+    ui.app.unmount();
+  });
+
+  it('refuses an action on an item while a job asked for elsewhere runs on it, and says why', async () => {
+    await addRepo();
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    const real = daemon.runner.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    daemon.runner.mockImplementationOnce(async (o) => (await held, real(o)));
+    // Another client (`opencode plan octo/repo#1` in a terminal) asks first.
+    const cli = await daemon.control.connect();
+    conns.push(cli);
+    const id = daemon.h.db
+      .select()
+      .from(items)
+      .all()
+      .find((i) => i.number === 1 && i.kind === 'issue')!.id;
+    const plan = cli.call('analyze.plan', { itemId: id });
+    await new Promise((r) => setTimeout(r, 100));
+    await ui.press('t');
+    await ui.waitFor('already has a job you asked for (plan)');
+    expect(ui.screen()).not.toContain('Triaging octo/repo#1');
+    release();
+    await plan;
+    // Once it ended, the item takes the dashboard's action.
+    const triages = () => daemon.runner.mock.calls.filter(([o]) => o.schema === TriageOutputSchema).length;
+    const before = triages();
+    await ui.press(KEY.esc, 't');
+    for (let t0 = Date.now(); triages() === before && Date.now() - t0 < 3_000;)
+      await new Promise((r) => setTimeout(r, 15));
+    expect(triages()).toBe(before + 1);
     ui.app.unmount();
   });
 
