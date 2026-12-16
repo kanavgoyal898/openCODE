@@ -1,5 +1,44 @@
 # Changelog
 
+## [3.12.0](https://github.com/kanavgoyal898/openCODE/compare/v3.11.0...v3.12.0) (2026-12-16)
+
+
+### Features
+
+* **cli:** act on other items while one runs ([#142](https://github.com/kanavgoyal898/openCODE/issues/142)) ([570c76c](https://github.com/kanavgoyal898/openCODE/commit/570c76c5ea5f424a8b3a9b18320f3dee9f5e70f2))
+* **cli:** add instructions to the next run on an item with + ([#138](https://github.com/kanavgoyal898/openCODE/issues/138)) ([cc450fb](https://github.com/kanavgoyal898/openCODE/commit/cc450fb5fa1283802b00b0730492b0acd60f638e))
+* **cli:** show each daemon job's phase while it runs ([#144](https://github.com/kanavgoyal898/openCODE/issues/144)) ([0f3d08a](https://github.com/kanavgoyal898/openCODE/commit/0f3d08a0b641680f3c4c4eedfea35938abf143e1))
+* **cli:** stop a run with X and offer a retry after a failure ([#140](https://github.com/kanavgoyal898/openCODE/issues/140)) ([24a4bad](https://github.com/kanavgoyal898/openCODE/commit/24a4badfc29b11f2c71b55d2f25fa046e2639776))
+* **core:** keep steered and refined plans in automatic processing ([#149](https://github.com/kanavgoyal898/openCODE/issues/149)) ([e7c7ce9](https://github.com/kanavgoyal898/openCODE/commit/e7c7ce9743709c589f3935716395cc7affa661cf))
+* **core:** pass the user's one-off instructions to every claude step ([#137](https://github.com/kanavgoyal898/openCODE/issues/137)) ([3511632](https://github.com/kanavgoyal898/openCODE/commit/3511632a7010ab62dcfe59379051f38dbe609d7b))
+* **daemon:** announce each phase of an item's job as job.progress ([#143](https://github.com/kanavgoyal898/openCODE/issues/143)) ([6ee99b1](https://github.com/kanavgoyal898/openCODE/commit/6ee99b1b84ba8820f83cf3251bdf75be22a7943c))
+* **daemon:** stop a running or queued job for an item ([#139](https://github.com/kanavgoyal898/openCODE/issues/139)) ([74f6a96](https://github.com/kanavgoyal898/openCODE/commit/74f6a962ea7bd9891ec453e03736c65ad64da1ef))
+* say in the detail when the item changed after its plan ([#150](https://github.com/kanavgoyal898/openCODE/issues/150)) ([b3f06aa](https://github.com/kanavgoyal898/openCODE/commit/b3f06aaa983dafe367e1d83023d9d492683588b8))
+
+
+### Bug Fixes
+
+* **cli:** give the detail pane more room and fix the prompt label ([#136](https://github.com/kanavgoyal898/openCODE/issues/136)) ([ed01e0b](https://github.com/kanavgoyal898/openCODE/commit/ed01e0bfbb98c16d6cb7d8015e1a612c7bb032d0))
+* **cli:** keep the cursor on an item that moves between lists ([#141](https://github.com/kanavgoyal898/openCODE/issues/141)) ([2c77367](https://github.com/kanavgoyal898/openCODE/commit/2c773673056cf92c62cd0a5423686bd83becf0b5))
+* **cli:** keep the detail when its item moves to another list ([#145](https://github.com/kanavgoyal898/openCODE/issues/145)) ([0ab530d](https://github.com/kanavgoyal898/openCODE/commit/0ab530d3829cda579d417e5ca846644dc7717360))
+* **cli:** keep the repo cursor when a repo is added above it ([#146](https://github.com/kanavgoyal898/openCODE/issues/146)) ([afd48cd](https://github.com/kanavgoyal898/openCODE/commit/afd48cd1183762ea97d35da54d79e11a1cddc263))
+* **cli:** say plainly when the daemon does not start in time ([#148](https://github.com/kanavgoyal898/openCODE/issues/148)) ([986d0be](https://github.com/kanavgoyal898/openCODE/commit/986d0be3efe4100b44166629f43eff3214fccb17))
+* **cli:** show a lone carriage return as a line break before approval ([#121](https://github.com/kanavgoyal898/openCODE/issues/121)) ([8280d85](https://github.com/kanavgoyal898/openCODE/commit/8280d850830318acff253657a6d02c382e72d661))
+* **cli:** show escapes and carriage returns in untrusted text visibly ([#127](https://github.com/kanavgoyal898/openCODE/issues/127)) ([9026e3e](https://github.com/kanavgoyal898/openCODE/commit/9026e3eb30f097152304d0c28eeea8bbec53656e))
+* **cli:** show failed checks and a missing check as plain messages ([#147](https://github.com/kanavgoyal898/openCODE/issues/147)) ([8e004aa](https://github.com/kanavgoyal898/openCODE/commit/8e004aaf171064f75a6e5a6c5f85d4e0f832d612))
+* **core:** count a claude run with no result at its cap ([#131](https://github.com/kanavgoyal898/openCODE/issues/131)) ([c3643f2](https://github.com/kanavgoyal898/openCODE/commit/c3643f223d635c6c11b60a9ecaaaeefa122db2cc))
+* **core:** fetch the updates a poll skipped at the page cap ([#126](https://github.com/kanavgoyal898/openCODE/issues/126)) ([ef041bb](https://github.com/kanavgoyal898/openCODE/commit/ef041bbda3dea967b7dca8e68aec4e7aaf5cea23))
+* **core:** flag invisible characters and direction marks in drafts ([#135](https://github.com/kanavgoyal898/openCODE/issues/135)) ([66c31a0](https://github.com/kanavgoyal898/openCODE/commit/66c31a0941cbc94f2085c7c02d7a7d60e0749bd0))
+* **core:** give read-only analysis runs no bash ([#133](https://github.com/kanavgoyal898/openCODE/issues/133)) ([59da8dd](https://github.com/kanavgoyal898/openCODE/commit/59da8dda6a2bcf881683f33ce82e31f8e2fa3709))
+* **core:** keep lone carriage returns out of posted drafts ([#130](https://github.com/kanavgoyal898/openCODE/issues/130)) ([7e40522](https://github.com/kanavgoyal898/openCODE/commit/7e405221660c604bb3672f8885c9b7507240f62f))
+* **core:** record every claude spend and cap the schema repair ([#124](https://github.com/kanavgoyal898/openCODE/issues/124)) ([77d59df](https://github.com/kanavgoyal898/openCODE/commit/77d59df148a4c78b736b59614edfcf60307d2225))
+* **core:** release the budget when an approved run fails to set up ([#134](https://github.com/kanavgoyal898/openCODE/issues/134)) ([6ec188d](https://github.com/kanavgoyal898/openCODE/commit/6ec188dd606e67755d4babc71abbba930d03cd6d))
+* **core:** reserve profile budget only when a build is needed ([#128](https://github.com/kanavgoyal898/openCODE/issues/128)) ([95c2700](https://github.com/kanavgoyal898/openCODE/commit/95c2700e9da2f4b52fb637e8acba9a73b9de54e8))
+* **daemon:** hold a repo's queued background work when it is paused ([#129](https://github.com/kanavgoyal898/openCODE/issues/129)) ([b3bd20c](https://github.com/kanavgoyal898/openCODE/commit/b3bd20c7937293b7cfa62736a41a227e2952db51))
+* **daemon:** refuse a second job the user asks for on an item ([#151](https://github.com/kanavgoyal898/openCODE/issues/151)) ([2ce886b](https://github.com/kanavgoyal898/openCODE/commit/2ce886bed0cf5a05621fed4c93322e86fd1a24c3))
+* **daemon:** skip a repo being removed when the scheduler polls ([#122](https://github.com/kanavgoyal898/openCODE/issues/122)) ([5c0bfb1](https://github.com/kanavgoyal898/openCODE/commit/5c0bfb17f2926331be5997fa18d998fab74efff1))
+* **daemon:** spend nothing on paused or removing repos ([#125](https://github.com/kanavgoyal898/openCODE/issues/125)) ([85997c8](https://github.com/kanavgoyal898/openCODE/commit/85997c89f2ac1d049767485c271aadcc6306a99b))
+
 ## [3.11.0](https://github.com/kanavgoyal898/openCODE/compare/v3.10.1...v3.11.0) (2026-12-11)
 
 
