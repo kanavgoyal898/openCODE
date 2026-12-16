@@ -558,7 +558,7 @@ For guidance that applies once, press `+` on an item in the dashboard. Write the
 - They can't change what Claude may do: the tools, the cost cap and the confirmations stay the same. openCODE never takes them from GitHub.
 - A result made with them says so in the detail pane ("Made with your instructions"). A review you steered shows as "Your review", apart from the regular self-review.
 - Asking the same thing again is answered from the cache, for free. If a newer result has replaced that one since, the message says so, and your instructions stay staged: the current result never had them. Change them (`+`) to run again.
-- Background analysis (`analysis.auto`) never uses them. It keeps your latest triage while the item is unchanged, and it never replaces a plan you made with them, refined (`r`) or edited, even after the item changes: its alert (in the dashboard, or the OS notification) and `opencode process` say the plan was kept. Press `p` or `r` to update it once the item has changed, or `Z` to undo a refinement.
+- Background analysis (`analysis.auto`) never uses them. It keeps your latest triage while the item is unchanged, and it never replaces a plan you made with them, refined (`r`) or edited, even after the item changes: its alert (in the dashboard, or the OS notification) and `opencode process` say the plan was kept. Press `p` or `r` to update it once the item has changed, or `Z` to undo a refinement. The detail pane says when the item changed on GitHub after its plan ("The item changed on GitHub 2h ago, after this plan").
 - At most 4000 characters. For guidance every run should get, add a note instead.
 
 ### Work on other items while one runs

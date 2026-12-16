@@ -455,6 +455,14 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
         .filter(Boolean)
         .join('  ·  '),
     );
+    // GitHub's update time against when the plan was made: a plan background work kept (ADR 0018),
+    // or one nobody re-ran, is older than the item, and implement would follow it as it is.
+    if (item.ghUpdatedAt && Date.parse(item.ghUpdatedAt) > Date.parse(plan.createdAt)) {
+      L.push({
+        text: `The item changed on GitHub ${ago(item.ghUpdatedAt, now)}, after this plan: p re-plans, r refines it`,
+        tone: 'warn',
+      });
+    }
     yours(plan.output);
     L.push(...markdownLines(shown.md));
   }

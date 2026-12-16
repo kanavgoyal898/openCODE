@@ -66,6 +66,20 @@ const triage = {
 };
 
 describe('detail pane', () => {
+  it('says when the item changed on GitHub after its plan', () => {
+    const changed = (ghUpdatedAt: string | null) =>
+      detailLines({ ...base, item: { ...base.item, ghUpdatedAt }, analyses: [plan] }, NOW).filter((l) =>
+        l.text.startsWith('The item changed on GitHub'),
+      );
+    // Updated before the plan was made (10:00, plan at 11:00): the plan saw it.
+    expect(changed('2026-12-05T10:00:00Z')).toEqual([]);
+    expect(changed(null)).toEqual([]);
+    // Updated after it: the plan is older than the item, whether background work kept it or not.
+    expect(changed('2026-12-05T11:30:00Z')).toEqual([
+      { text: 'The item changed on GitHub 30m ago, after this plan: p re-plans, r refines it', tone: 'warn' },
+    ]);
+  });
+
   it('shows the header, labels, triage, plan, drafts and next steps', () => {
     const d: Detail = {
       ...base,
