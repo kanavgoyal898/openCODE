@@ -74,12 +74,13 @@ export function listAnalyses(db: Db, itemId: number): Analysis[] {
 }
 
 /**
- * What a plan or refinement read of the item (`PlanProvenance.seen`): hashes of its fields as the
- * stored row had them and as the run read them live, the comment counts it read, and how many
- * comments the user had posted from openCODE by then (`own`).
+ * What a plan or refinement read of the item (`PlanProvenance.seen`): hashes of its text, its
+ * heads and comment counts as the stored row had them and as the run read them live, and how many
+ * comments the user had started posting from openCODE by then (`own`).
  */
 export interface PlanSeen {
-  items: string[];
+  texts: string[];
+  heads: (string | null)[];
   counts: number[];
   own: number;
 }
@@ -88,9 +89,11 @@ export function isPlanSeen(v: unknown): v is PlanSeen {
   const s = v as PlanSeen | null | undefined;
   return (
     !!s &&
-    Array.isArray(s.items) &&
-    s.items.length > 0 &&
-    s.items.every((x) => typeof x === 'string') &&
+    Array.isArray(s.texts) &&
+    s.texts.length > 0 &&
+    s.texts.every((x) => typeof x === 'string') &&
+    Array.isArray(s.heads) &&
+    s.heads.every((x) => x === null || typeof x === 'string') &&
     Array.isArray(s.counts) &&
     s.counts.every((x) => Number.isInteger(x)) &&
     Number.isInteger(s.own)

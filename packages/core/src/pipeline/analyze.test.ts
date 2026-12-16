@@ -25,6 +25,7 @@ import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
 import { latestAnalysisOf, saveAnalysis, undoRefinement, updateAnalysisByUser } from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
+import { sha256 } from '../util/hash.js';
 import { deleteItem, getItem, updateItem, upsertItem } from '../store/items.js';
 import { acceptNote, addNote } from '../store/notes.js';
 import { getProfile } from '../store/profiles.js';
@@ -1009,6 +1010,8 @@ describe('processItem', () => {
     const inner = runner.getMockImplementation()!;
     runner.mockImplementation(async (o) => {
       if (o.schema === ProfileOutputSchema) {
+        // A whole post, as postDraft records it: started, then posted.
+        recordEvent(h.db, { itemId: item.id, type: 'draft.posting', detail: { kind: 'comment' } });
         recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
         ghComments = [comment(10, 'Mine')]; // so the plan reads it live
       }
@@ -1034,9 +1037,15 @@ describe('processItem', () => {
       commentsCount: 29,
     };
     // Cut (null): only the stored count. Whole: the live count and head are what the run read too.
-    expect(readSeen(row, 'a1', null, 2)).toEqual({ items: [itemSeen(row)], counts: [29], own: 2 });
+    expect(readSeen(row, 'a1', null, 2)).toEqual({
+      texts: [itemSeen(row)],
+      heads: ['a1'],
+      counts: [29],
+      own: 2,
+    });
     expect(readSeen(row, 'b2', 30, 0)).toEqual({
-      items: [itemSeen(row), itemSeen({ ...row, headSha: 'b2' })],
+      texts: [itemSeen(row)],
+      heads: ['a1', 'b2'],
       counts: [29, 30],
       own: 0,
     });
@@ -1054,6 +1063,45 @@ describe('processItem', () => {
     polled(item.id, { commentsCount: count + 1 });
     expect(planOutdated(h.db, item.id)).toBe(false);
     polled(item.id, { commentsCount: count + 2 });
+    expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
+  it('a refinement does not clear a change to the text it was never given', async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    await planItem(deps, item.id);
+    const body = 'Actually it crashes on resume, not on start';
+    polled(item.id, { body, bodyHash: sha256(body) }); // as a poll stores it
+    expect(planOutdated(h.db, item.id)).toBe(true);
+    // The refine prompt carries the request and new comments, not the new description.
+    await refineItem(deps, item.id, 'smaller');
+    expect(planOutdated(h.db, item.id)).toBe(true);
+    // A re-plan reads it.
+    await planItem(deps, item.id);
+    expect(planOutdated(h.db, item.id)).toBe(false);
+  });
+
+  it('never allows twice for an own comment that landed before the read but was recorded after', async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    const count = getItem(h.db, item.id).commentsCount;
+    // The user's post is under way: openCODE recorded it as posting, GitHub has it, so the plan
+    // reads it live, and only then is it recorded as posted.
+    recordEvent(h.db, { itemId: item.id, type: 'draft.posting', detail: { kind: 'comment' } });
+    ghComments = [comment(10, 'Mine')];
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => {
+      if (o.schema === PlanOutputSchema)
+        recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+      return inner(o);
+    });
+    await planItem(deps, item.id);
+    runner.mockImplementation(inner);
+    polled(item.id, { commentsCount: count + 1 });
+    expect(planOutdated(h.db, item.id)).toBe(false); // it read that one
+    polled(item.id, { commentsCount: count + 2 }); // someone else's
     expect(planOutdated(h.db, item.id)).toBe(true);
   });
 
