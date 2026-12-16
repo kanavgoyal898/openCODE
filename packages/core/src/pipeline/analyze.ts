@@ -49,7 +49,8 @@ import {
   listDrafts,
   type Draft,
 } from '../store/drafts.js';
-import { itemEvents, lastEventId, recordEvent } from '../store/events.js';
+import { recordEvent } from '../store/events.js';
+import { isPlanSeen, type PlanSeen } from '../store/analyses.js';
 import { sha256 } from '../util/hash.js';
 import { ConflictError } from '../store/errors.js';
 import {
@@ -146,9 +147,8 @@ interface Prepared {
   reproduction: { id: number; md: string } | null;
   /** The profile revision and active notes the prompt includes. */
   memory: MemoryUsed;
-  /** What the run reads of the item (`readSeen`), and the last event before it read the thread. */
-  seen: string[];
-  readAfterEvent: number;
+  /** What the run reads of the item (`readSeen`). */
+  seen: PlanSeen;
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
@@ -170,13 +170,8 @@ export interface PlanProvenance {
   instructions?: string;
   /** What the run saw of the item (`planContext`): unchanged, automatic work keeps this version. */
   contextHash?: string;
-  /**
-   * The item as the run read it (`readSeen`): the stored row, and the row with what the run read
-   * live. With `seenAfterEvent`, the last event before it read the thread, for `planOutdated`.
-   * Missing on older plans.
-   */
-  seen?: string[];
-  seenAfterEvent?: number;
+  /** The item as the run read it (`readSeen`), for `planOutdated`. Missing on older plans. */
+  seen?: PlanSeen;
 }
 
 /**
@@ -232,10 +227,6 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   }
 
   const comments = await fetchThread(deps.request, repo.owner, repo.name, item.number, { kind: item.kind });
-  // Own comments posted from here on are not in what this run read (`planOutdated`); earlier ones,
-  // during a profile build for instance, are in the live count already. By event id, not time:
-  // two events in one millisecond are still in order.
-  const readAfterEvent = lastEventId(deps.db);
   const activeNotes = listNotes(deps.db, { repoId: repo.id, itemId: item.id });
   const notes = activeNotes.map((n) => n.body);
 
@@ -277,7 +268,6 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   };
   const prepared: Prepared = {
     seen,
-    readAfterEvent,
     reproduction: latestReproductionFor(deps.db, item),
     repo,
     item,
@@ -469,54 +459,43 @@ interface KeepCurrent {
 }
 
 /**
- * The item fields a plan's cache key reads from GitHub (title, body, labels, state, head, and
- * comments by count), as the poller stored them: no network, so a client can ask cheaply.
- * Assignees, milestones and the like move GitHub's update time but not this.
+ * The item fields a plan's cache key reads from GitHub, comments aside (title, body, labels, state,
+ * head), as the poller stored them: no network, so a client can ask cheaply. Assignees,
+ * milestones and the like move GitHub's update time but not this.
  */
-export function itemSeen(
-  i: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>,
-  commentsCount: number = i.commentsCount,
-): string {
-  return sha256(
-    JSON.stringify([i.title, i.body, [...i.labels].sort(), i.state, i.headSha ?? null, commentsCount]),
-  );
+export function itemSeen(i: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha'>): string {
+  return sha256(JSON.stringify([i.title, i.body, [...i.labels].sort(), i.state, i.headSha ?? null]));
 }
-
-type SeenFields = Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>;
 
 /**
  * What a run read of the item, for `planOutdated`: the row a poll stored, and the row with what
- * the run read live, the head and the issue-comment count. The count only if the thread was not
- * cut: the cap applies to issue comments, reviews and review comments together.
+ * the run read live, the head and the issue-comment count. The live count only if the thread was
+ * not cut: the cap applies to issue comments, reviews and review comments together. Comments the
+ * user posts later from openCODE are added to `counts` when posted (`noteOwnComment`).
  */
 export function readSeen(
-  item: SeenFields,
+  item: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>,
   headSha: string | null,
   comments: readonly Pick<ThreadComment, 'kind'>[],
-): string[] {
+): PlanSeen {
   const whole = comments.length < THREAD_MAX_COMMENTS;
-  const count = whole ? comments.filter((c) => c.kind === 'comment').length : item.commentsCount;
-  return [...new Set([itemSeen(item), itemSeen({ ...item, headSha, commentsCount: count })])];
+  const live = whole ? comments.filter((c) => c.kind === 'comment').length : item.commentsCount;
+  return {
+    items: [...new Set([itemSeen(item), itemSeen({ ...item, headSha })])],
+    counts: [...new Set([item.commentsCount, live])],
+  };
 }
 
 /**
- * Whether the item changed on GitHub after its current plan or refinement read it (`items.get`).
- * Comments the user posted from openCODE since are not a change, whether or not a poll has
- * counted them yet. A plan from before `seen` was recorded is unknown: false.
+ * Whether the item changed on GitHub after its current plan or refinement read it (`items.get`):
+ * its fields match neither version the run read, or its comment count none it accepts (what it
+ * read, plus the user's own comments posted since). A plan from before `seen` is unknown: false.
  */
 export function planOutdated(db: Db, itemId: number): boolean {
-  const plan = latestAnalysisOf(db, itemId, ['refine', 'plan']);
-  const out = plan?.output as PlanProvenance | null | undefined;
-  if (!plan || !Array.isArray(out?.seen) || !out.seen.length) return false;
-  const seen = new Set(out.seen);
-  // Posted after the run read the thread: a comment posted while it ran is the user's too.
-  const after = typeof out.seenAfterEvent === 'number' ? out.seenAfterEvent : Infinity;
+  const seen = (latestAnalysisOf(db, itemId, ['refine', 'plan'])?.output as PlanProvenance | null)?.seen;
+  if (!isPlanSeen(seen)) return false;
   const item = getItem(db, itemId);
-  const mine = itemEvents(db, itemId, 'draft.posted').filter(
-    (e) => e.detail.kind === 'comment' && e.id > after,
-  ).length;
-  for (let k = 0; k <= mine; k++) if (seen.has(itemSeen(item, item.commentsCount - k))) return false;
-  return true;
+  return !seen.items.includes(itemSeen(item)) || !seen.counts.includes(item.commentsCount);
 }
 
 /** What a triage saw of the item: its text, comments, profile and notes (not the model). */
@@ -652,7 +631,6 @@ export async function planItem(
       ...(instructions ? { instructions } : {}),
       contextHash,
       seen: p.seen,
-      seenAfterEvent: p.readAfterEvent,
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -740,7 +718,6 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       // And the item as it is now (new comments are in its prompt).
       contextHash: planContext(p),
       seen: p.seen,
-      seenAfterEvent: p.readAfterEvent,
     } satisfies PlanProvenance,
   });
   return {

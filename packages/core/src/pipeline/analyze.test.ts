@@ -23,7 +23,13 @@ import { normalizeIssue } from '../github/types.js';
 import { RepoMirror } from '../repos/mirror.js';
 import { listAnalyses } from '../store/analyses.js';
 import { listDrafts, updateDraftBody } from '../store/drafts.js';
-import { latestAnalysisOf, saveAnalysis, undoRefinement, updateAnalysisByUser } from '../store/analyses.js';
+import {
+  latestAnalysisOf,
+  noteOwnComment,
+  saveAnalysis,
+  undoRefinement,
+  updateAnalysisByUser,
+} from '../store/analyses.js';
 import { recordEvent } from '../store/events.js';
 import { deleteItem, getItem, updateItem, upsertItem } from '../store/items.js';
 import { acceptNote, addNote } from '../store/notes.js';
@@ -933,7 +939,7 @@ describe('processItem', () => {
     expect(planOutdated(h.db, item.id)).toBe(false);
     // The user posts a comment from openCODE: not a change, before or after a poll counts it.
     const count = getItem(h.db, item.id).commentsCount;
-    recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+    noteOwnComment(h.db, item.id); // as posting does
     expect(planOutdated(h.db, item.id)).toBe(false);
     polled(item.id, { commentsCount: count + 1 });
     expect(planOutdated(h.db, item.id)).toBe(false);
@@ -974,22 +980,15 @@ describe('processItem', () => {
     expect(planOutdated(h.db, old.id)).toBe(false);
   });
 
-  it("takes what the plan read live as seen, and the user's own comment posted while it ran", async () => {
+  it("takes what the plan read live as seen, and the user's own comment posted after it", async () => {
     const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
       h.db.update(items).set(patch).where(eq(items.id, id)).run();
     const item = addIssue({ number: 1 });
     // Someone commented; the plan reads it live before a poll counts it.
     ghComments = [comment(10, 'Logs attached')];
     const count = getItem(h.db, item.id).commentsCount;
-    // While Claude plans (after the thread was read), the user posts a comment from openCODE.
-    const inner = runner.getMockImplementation()!;
-    runner.mockImplementation(async (o) => {
-      if (o.schema === PlanOutputSchema)
-        recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
-      return inner(o);
-    });
     await planItem(deps, item.id);
-    runner.mockImplementation(inner);
+    noteOwnComment(h.db, item.id); // then the user posts a comment from openCODE
     expect(planOutdated(h.db, item.id)).toBe(false); // the row still has the old count
     polled(item.id, { commentsCount: count + 1 }); // the poll counts the comment the plan read
     expect(planOutdated(h.db, item.id)).toBe(false);
@@ -1009,7 +1008,7 @@ describe('processItem', () => {
     const inner = runner.getMockImplementation()!;
     runner.mockImplementation(async (o) => {
       if (o.schema === ProfileOutputSchema) {
-        recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+        noteOwnComment(h.db, item.id); // no plan yet: nothing to note it on
         ghComments = [comment(10, 'Mine')];
       }
       return inner(o);
@@ -1039,13 +1038,13 @@ describe('processItem', () => {
       ...Array.from({ length: 10 }, (_, i) => entry('comment', i)),
       ...Array.from({ length: 30 }, (_, i) => entry('review', i)),
     ];
-    expect(readSeen(row, 'a1', cut)).toEqual([itemSeen(row)]);
-    // Under the cap: the live count is what the run read.
+    expect(readSeen(row, 'a1', cut)).toEqual({ items: [itemSeen(row)], counts: [29] });
+    // Under the cap: the live count and head are what the run read too.
     const whole = Array.from({ length: 30 }, (_, i) => entry('comment', i));
-    expect(readSeen(row, 'b2', whole)).toEqual([
-      itemSeen(row),
-      itemSeen({ ...row, headSha: 'b2', commentsCount: 30 }),
-    ]);
+    expect(readSeen(row, 'b2', whole)).toEqual({
+      items: [itemSeen(row), itemSeen({ ...row, headSha: 'b2' })],
+      counts: [29, 30],
+    });
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {
