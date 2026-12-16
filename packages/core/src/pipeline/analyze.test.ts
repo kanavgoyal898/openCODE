@@ -33,8 +33,10 @@ import {
   AnalysisError,
   modelFor,
   planItem,
+  itemSeen,
   planOutdated,
   processItem,
+  readSeen,
   refineItem,
   revertPlanEdit,
   triageItem,
@@ -979,13 +981,15 @@ describe('processItem', () => {
     // Someone commented; the plan reads it live before a poll counts it.
     ghComments = [comment(10, 'Logs attached')];
     const count = getItem(h.db, item.id).commentsCount;
-    // While Claude plans, the user posts a comment from openCODE.
+    // While Claude plans (after the thread was read), the user posts a comment from openCODE.
     const inner = runner.getMockImplementation()!;
-    runner.mockImplementationOnce(async (o) => {
-      recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+    runner.mockImplementation(async (o) => {
+      if (o.schema === PlanOutputSchema)
+        recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
       return inner(o);
     });
     await planItem(deps, item.id);
+    runner.mockImplementation(inner);
     expect(planOutdated(h.db, item.id)).toBe(false); // the row still has the old count
     polled(item.id, { commentsCount: count + 1 }); // the poll counts the comment the plan read
     expect(planOutdated(h.db, item.id)).toBe(false);
@@ -993,6 +997,55 @@ describe('processItem', () => {
     expect(planOutdated(h.db, item.id)).toBe(false);
     polled(item.id, { commentsCount: count + 3 }); // someone else's, after the plan
     expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
+  it("doesn't allow twice for an own comment posted before the plan read the thread", async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    const count = getItem(h.db, item.id).commentsCount;
+    // While the repo profile is built (before the thread is read), the user posts a comment; the
+    // plan then reads it live, so it is in what the plan saw already.
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => {
+      if (o.schema === ProfileOutputSchema) {
+        recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+        ghComments = [comment(10, 'Mine')];
+      }
+      return inner(o);
+    });
+    await planItem(deps, item.id);
+    runner.mockImplementation(inner);
+    expect(callsFor(ProfileOutputSchema)).toHaveLength(1);
+    polled(item.id, { commentsCount: count + 1 });
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    // Someone else comments: the plan never read it.
+    polled(item.id, { commentsCount: count + 2 });
+    expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
+  it('uses the live comment count only when the thread read was not cut', () => {
+    const row = {
+      title: 't',
+      body: 'b',
+      labels: [],
+      state: 'open' as const,
+      headSha: 'a1',
+      commentsCount: 29,
+    };
+    const entry = (kind: 'comment' | 'review', i: number) => ({ kind, key: `${kind}:${i}` });
+    // A PR: 10 issue comments and 30 newer reviews fill the 40-entry cap; the PR has 30 comments.
+    const cut = [
+      ...Array.from({ length: 10 }, (_, i) => entry('comment', i)),
+      ...Array.from({ length: 30 }, (_, i) => entry('review', i)),
+    ];
+    expect(readSeen(row, 'a1', cut)).toEqual([itemSeen(row)]);
+    // Under the cap: the live count is what the run read.
+    const whole = Array.from({ length: 30 }, (_, i) => entry('comment', i));
+    expect(readSeen(row, 'b2', whole)).toEqual([
+      itemSeen(row),
+      itemSeen({ ...row, headSha: 'b2', commentsCount: 30 }),
+    ]);
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

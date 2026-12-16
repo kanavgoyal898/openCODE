@@ -86,6 +86,11 @@ export function lastPostEvent(db: Db, itemId: number, kind: string, draftId?: nu
     .get();
 }
 
+/** The id of the newest event (0 if none): what is recorded after it has a larger id. */
+export function lastEventId(db: Db): number {
+  return db.select({ id: events.id }).from(events).orderBy(desc(events.id)).limit(1).get()?.id ?? 0;
+}
+
 /** All events of a type for an item, oldest first. */
 export function itemEvents(db: Db, itemId: number, type: EventType) {
   return db
