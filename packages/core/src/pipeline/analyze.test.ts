@@ -1042,12 +1042,14 @@ describe('processItem', () => {
       heads: ['a1'],
       counts: [29],
       own: 2,
+      readUpTo: null,
     });
     expect(readSeen(row, 'b2', 30, 0)).toEqual({
       texts: [itemSeen(row)],
       heads: ['a1', 'b2'],
       counts: [29, 30],
       own: 0,
+      readUpTo: null,
     });
   });
 
@@ -1103,6 +1105,38 @@ describe('processItem', () => {
     expect(planOutdated(h.db, item.id)).toBe(false); // it read that one
     polled(item.id, { commentsCount: count + 2 }); // someone else's
     expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
+  it('a refinement is given a comment that landed while its base plan ran, before it counts it read', async () => {
+    const item = addIssue({ number: 1 });
+    // Someone comments after the plan read the thread, before the plan is saved.
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementation(async (o) => {
+      if (o.schema === PlanOutputSchema)
+        ghComments = [comment(10, 'Landed meanwhile', new Date().toISOString())];
+      return inner(o);
+    });
+    await planItem(deps, item.id);
+    runner.mockImplementation(inner);
+    runner.mockClear();
+    await refineItem(deps, item.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].prompt).toContain('Landed meanwhile');
+  });
+
+  it("a rejected post doesn't make the user's later comments read as changes", async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    const post = (type: 'draft.posting' | 'draft.posted' | 'draft.post_failed', extra = {}) =>
+      recordEvent(h.db, { itemId: item.id, type, detail: { kind: 'comment', ...extra } });
+    post('draft.posting');
+    post('draft.post_failed', { ambiguous: false }); // GitHub said no: nothing was posted
+    await planItem(deps, item.id);
+    const count = getItem(h.db, item.id).commentsCount;
+    post('draft.posting');
+    post('draft.posted');
+    polled(item.id, { commentsCount: count + 1 });
+    expect(planOutdated(h.db, item.id)).toBe(false);
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

@@ -83,6 +83,8 @@ export interface PlanSeen {
   heads: (string | null)[];
   counts: number[];
   own: number;
+  /** The newest comment time the run read (ms, GitHub's clock), null if none; missing on older plans. */
+  readUpTo?: number | null;
 }
 
 export function isPlanSeen(v: unknown): v is PlanSeen {
@@ -96,7 +98,8 @@ export function isPlanSeen(v: unknown): v is PlanSeen {
     s.heads.every((x) => x === null || typeof x === 'string') &&
     Array.isArray(s.counts) &&
     s.counts.every((x) => Number.isInteger(x)) &&
-    Number.isInteger(s.own)
+    Number.isInteger(s.own) &&
+    (s.readUpTo === undefined || s.readUpTo === null || Number.isFinite(s.readUpTo))
   );
 }
 

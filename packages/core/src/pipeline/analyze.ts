@@ -49,7 +49,7 @@ import {
   listDrafts,
   type Draft,
 } from '../store/drafts.js';
-import { ownCommentEvents, recordEvent } from '../store/events.js';
+import { ownCommentEvents, ownCommentsStarted, recordEvent } from '../store/events.js';
 import { isPlanSeen, type PlanSeen } from '../store/analyses.js';
 import { sha256 } from '../util/hash.js';
 import { ConflictError } from '../store/errors.js';
@@ -232,7 +232,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
   // after the read: any of theirs in what this run read started before it, so `planOutdated`
   // never allows for one twice. One that failed or landed later reads as a change: a false
   // warning, never a missed one.
-  const ownComments = ownCommentEvents(deps.db, item.id, 'draft.posting');
+  const ownComments = ownCommentsStarted(deps.db, item.id);
   const activeNotes = listNotes(deps.db, { repoId: repo.id, itemId: item.id });
   const notes = activeNotes.map((n) => n.body);
 
@@ -253,7 +253,7 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     await mirror.removeWorktrees(LEGACY_PR_WORKTREE).catch(() => {});
   }
 
-  const seen = readSeen(item, headSha, thread.issueComments, ownComments);
+  const seen = readSeen(item, headSha, thread.issueComments, ownComments, comments);
 
   const ctx: ItemContext = {
     owner: repo.owner,
@@ -484,12 +484,19 @@ export function readSeen(
   headSha: string | null,
   issueComments: number | null,
   own: number,
+  comments: readonly Pick<ThreadComment, 'createdAt' | 'updatedAt'>[] = [],
 ): PlanSeen {
+  // The newest comment time it read, by GitHub's clock: a refinement is given every comment from
+  // then on, so one that landed while this run went on is never counted as read unseen.
+  const times = comments
+    .flatMap((c) => [Date.parse(c.createdAt), Date.parse(c.updatedAt)])
+    .filter(Number.isFinite);
   return {
     texts: [itemSeen(item)],
     heads: [...new Set([item.headSha ?? null, headSha])],
     counts: [...new Set([item.commentsCount, issueComments ?? item.commentsCount])],
     own,
+    readUpTo: times.length ? Math.max(...times) : null,
   };
 }
 
@@ -694,11 +701,22 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
   }
 
   // Compare as instants (GitHub's "…:00Z" vs JS "…:00.000Z" don't order correctly as strings),
-  // and include comments EDITED since the plan, not only new ones.
-  const since = base.createdAt.getTime();
-  const newComments = p.comments.filter(
-    (c) => Date.parse(c.createdAt) > since || Date.parse(c.updatedAt) > since,
-  );
+  // and include comments EDITED since the plan, not only new ones. From the newest comment the
+  // plan read (GitHub's clock; `>=`, a repeat is harmless), not its save time: a comment that
+  // landed while it ran would be in no prompt. Older plans don't say: their save time.
+  const baseSeen = (base.output as PlanProvenance | null)?.seen;
+  const readUpTo = isPlanSeen(baseSeen) && baseSeen.readUpTo !== undefined ? baseSeen.readUpTo : undefined;
+  const newComments =
+    readUpTo === undefined
+      ? p.comments.filter(
+          (c) =>
+            Date.parse(c.createdAt) > base.createdAt.getTime() ||
+            Date.parse(c.updatedAt) > base.createdAt.getTime(),
+        )
+      : p.comments.filter(
+          (c) =>
+            readUpTo === null || Date.parse(c.createdAt) >= readUpTo || Date.parse(c.updatedAt) >= readUpTo,
+        );
   const meta = {
     owner: p.repo.owner,
     name: p.repo.name,
