@@ -16,7 +16,7 @@ import { ClaudeRunError, type ClaudeRunOptions, type runClaude } from '../claude
 import { defaultConfig, type Config } from '../config.js';
 import { openDb, type DbHandle } from '../db/client.js';
 import { eq } from 'drizzle-orm';
-import { analyses, events } from '../db/schema.js';
+import { analyses, events, items } from '../db/schema.js';
 import { ghIssue } from '../github/fixtures.js';
 import type { RequestFn } from '../github/poller.js';
 import { normalizeIssue } from '../github/types.js';
@@ -33,6 +33,7 @@ import {
   AnalysisError,
   modelFor,
   planItem,
+  planOutdated,
   processItem,
   refineItem,
   revertPlanEdit,
@@ -914,6 +915,61 @@ describe('processItem', () => {
     expect(after).toMatchObject({ action: 'planned', plan: { cached: false } });
     if (first.action !== 'planned') throw new Error('expected plan');
     if (after.action === 'planned') expect(after.plan.analysis.id).not.toBe(first.plan.analysis.id);
+  });
+
+  it('says when the item changed on GitHub after its plan, not for other updates or own comments', async () => {
+    // As a poll stores what GitHub says (`updateItem` takes only the user's fields).
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    expect(planOutdated(h.db, item.id)).toBe(false); // no plan
+    await planItem(deps, item.id);
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    // An update the plan doesn't read (an assignee, a milestone): GitHub's update time moves, the
+    // fields the plan depends on don't.
+    polled(item.id, { ghUpdatedAt: new Date(Date.now() + 60_000) });
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    // The user posts a comment from openCODE: not a change, before or after a poll counts it.
+    const count = getItem(h.db, item.id).commentsCount;
+    recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    polled(item.id, { commentsCount: count + 1 });
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    // Someone else comments too: a change.
+    polled(item.id, { commentsCount: count + 2 });
+    expect(planOutdated(h.db, item.id)).toBe(true);
+    // A refinement saw it: current again. Then an edit to the title is a change.
+    await refineItem(deps, item.id, 'smaller');
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    polled(item.id, { title: 'Crash on start, also on resume' });
+    expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
+  it('counts a change made while the plan ran, and knows nothing of plans made before it was recorded', async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    // The item changes on GitHub (a poll stores it) while Claude is planning.
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      polled(item.id, { labels: ['bug', 'regression'] });
+      return inner(o);
+    });
+    await planItem(deps, item.id);
+    expect(planOutdated(h.db, item.id)).toBe(true);
+    // A plan stored before openCODE recorded what it saw: unknown, so nothing is claimed.
+    const old = addIssue({ number: 2 });
+    saveAnalysis(h.db, {
+      itemId: old.id,
+      stage: 'plan',
+      model: 'sonnet',
+      inputHash: 'old',
+      output: {},
+      outputMd: '# old',
+      costUsd: 0,
+    });
+    polled(old.id, { title: 'Changed' });
+    expect(planOutdated(h.db, old.id)).toBe(false);
   });
 
   it('does not auto re-plan over a plan the user edited', async () => {

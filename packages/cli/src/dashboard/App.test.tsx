@@ -1133,6 +1133,32 @@ describe('dashboard (end-to-end over RPC)', { timeout: 30_000 }, () => {
     ui.app.unmount();
   });
 
+  it('the detail says when the item changed on GitHub after its plan', async () => {
+    await addRepo();
+    daemon.notifications(); // item.changed refreshes the detail, as with a real daemon
+    const ui = mount();
+    await ui.waitFor('▸ Backlog (2)');
+    await ui.press(KEY.down, KEY.enter, KEY.down, KEY.down);
+    await ui.waitFor('[bug]');
+    await ui.press('p');
+    await ui.waitFor('Comment #');
+    expect(ui.screen()).not.toContain('after this plan');
+    // A poll stores a new title (what the plan read); the daemon says so with the next change.
+    const one = daemon.h.db
+      .select()
+      .from(items)
+      .all()
+      .find((i) => i.number === 1 && i.kind === 'issue')!;
+    daemon.h.db
+      .update(items)
+      .set({ title: 'Crash on start and on resume' })
+      .where(eq(items.id, one.id))
+      .run();
+    daemon.server.notify('item.changed', { itemId: one.id, repoId: one.repoId });
+    await ui.waitFor('The item changed on GitHub after this plan: p re-plans');
+    ui.app.unmount();
+  });
+
   it('a list read that answers late never undoes a newer one', async () => {
     await addRepo();
     const ui = mount();

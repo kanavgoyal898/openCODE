@@ -66,18 +66,28 @@ const triage = {
 };
 
 describe('detail pane', () => {
-  it('says when the item changed on GitHub after its plan', () => {
-    const changed = (ghUpdatedAt: string | null) =>
-      detailLines({ ...base, item: { ...base.item, ghUpdatedAt }, analyses: [plan] }, NOW).filter((l) =>
+  it('says when the item changed on GitHub after its plan, as the daemon reports it', () => {
+    const changed = (planOutdated?: boolean) =>
+      detailLines(
+        { ...base, analyses: [plan], ...(planOutdated === undefined ? {} : { planOutdated }) },
+        NOW,
+      ).filter((l) => l.text.startsWith('The item changed on GitHub'));
+    // GitHub's update time is not the test: the item was updated after the plan here (11:30, plan
+    // at 11:00), but only the daemon knows whether what the plan read changed.
+    const later = { ...base.item, ghUpdatedAt: '2026-12-05T11:30:00Z' };
+    expect(
+      detailLines({ ...base, item: later, analyses: [plan], planOutdated: false }, NOW).filter((l) =>
         l.text.startsWith('The item changed on GitHub'),
-      );
-    // Updated before the plan was made (10:00, plan at 11:00): the plan saw it.
-    expect(changed('2026-12-05T10:00:00Z')).toEqual([]);
-    expect(changed(null)).toEqual([]);
-    // Updated after it: the plan is older than the item, whether background work kept it or not.
-    expect(changed('2026-12-05T11:30:00Z')).toEqual([
-      { text: 'The item changed on GitHub 30m ago, after this plan: p re-plans, r refines it', tone: 'warn' },
+      ),
+    ).toEqual([]);
+    expect(changed(undefined)).toEqual([]); // an older daemon: nothing is claimed
+    expect(changed(true)).toEqual([
+      { text: 'The item changed on GitHub after this plan: p re-plans, r refines it', tone: 'warn' },
     ]);
+    // No plan, nothing to say.
+    expect(
+      detailLines({ ...base, planOutdated: true }, NOW).some((l) => l.text.includes('after this plan')),
+    ).toBe(false);
   });
 
   it('shows the header, labels, triage, plan, drafts and next steps', () => {

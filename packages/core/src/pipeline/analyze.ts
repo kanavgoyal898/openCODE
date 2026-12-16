@@ -49,7 +49,8 @@ import {
   listDrafts,
   type Draft,
 } from '../store/drafts.js';
-import { recordEvent } from '../store/events.js';
+import { itemEvents, recordEvent } from '../store/events.js';
+import { sha256 } from '../util/hash.js';
 import { ConflictError } from '../store/errors.js';
 import {
   advanceItemStatus,
@@ -166,6 +167,8 @@ export interface PlanProvenance {
   instructions?: string;
   /** What the run saw of the item (`planContext`): unchanged, automatic work keeps this version. */
   contextHash?: string;
+  /** The item's fields as the run read them (`itemSeen`), for `planOutdated`. Missing on older plans. */
+  seen?: string;
 }
 
 /**
@@ -449,6 +452,37 @@ interface KeepCurrent {
   keepCurrent?: boolean;
 }
 
+/**
+ * The item fields a plan's cache key reads from GitHub (title, body, labels, state, head, and
+ * comments by count), as the poller stored them: no network, so a client can ask cheaply.
+ * Assignees, milestones and the like move GitHub's update time but not this.
+ */
+export function itemSeen(
+  i: Pick<Item, 'title' | 'body' | 'labels' | 'state' | 'headSha' | 'commentsCount'>,
+  commentsCount = i.commentsCount,
+): string {
+  return sha256(
+    JSON.stringify([i.title, i.body, [...i.labels].sort(), i.state, i.headSha ?? null, commentsCount]),
+  );
+}
+
+/**
+ * Whether the item changed on GitHub after its current plan or refinement read it (`items.get`).
+ * Comments the user posted from openCODE since are not a change, whether or not a poll has
+ * counted them yet. A plan from before `seen` was recorded is unknown: false.
+ */
+export function planOutdated(db: Db, itemId: number): boolean {
+  const plan = latestAnalysisOf(db, itemId, ['refine', 'plan']);
+  const seen = (plan?.output as PlanProvenance | null)?.seen;
+  if (!plan || !seen) return false;
+  const item = getItem(db, itemId);
+  const mine = itemEvents(db, itemId, 'draft.posted').filter(
+    (e) => e.detail.kind === 'comment' && e.createdAt >= plan.createdAt,
+  ).length;
+  for (let k = 0; k <= mine; k++) if (itemSeen(item, item.commentsCount - k) === seen) return false;
+  return true;
+}
+
 /** What a triage saw of the item: its text, comments, profile and notes (not the model). */
 const triageContext = (p: Prepared) => computeInputHash({ ...p.keyBase, stage: 'context:triage', model: '' });
 
@@ -581,6 +615,7 @@ export async function planItem(
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       ...(instructions ? { instructions } : {}),
       contextHash,
+      seen: itemSeen(p.item),
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -667,6 +702,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       // And the item as it is now (new comments are in its prompt).
       contextHash: planContext(p),
+      seen: itemSeen(p.item),
     } satisfies PlanProvenance,
   });
   return {
