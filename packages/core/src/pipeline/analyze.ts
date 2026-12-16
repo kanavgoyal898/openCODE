@@ -27,7 +27,7 @@ import {
 import { normalizeInstructions } from '../claude/instructions.js';
 import { ClaudeRunError, runClaude, type ClaudeRunResult } from '../claude/runner.js';
 import type { RequestFn } from '../github/poller.js';
-import { fetchThread, type ThreadComment } from '../github/thread.js';
+import { fetchThread, THREAD_MAX_COMMENTS, type ThreadComment } from '../github/thread.js';
 import type { NormalizedItem } from '../github/types.js';
 import type { AutoAnalysis, Config } from '../config.js';
 import type { Db } from '../db/client.js';
@@ -146,6 +146,9 @@ interface Prepared {
   reproduction: { id: number; md: string } | null;
   /** The profile revision and active notes the prompt includes. */
   memory: MemoryUsed;
+  /** What the run reads of the item (`itemSeen`), and when it began reading (ms), for `planOutdated`. */
+  seen: string[];
+  readAt: number;
 }
 
 /** Bump when the plan or refine prompt or `PlanOutputSchema` changes (part of their cache key). */
@@ -167,8 +170,12 @@ export interface PlanProvenance {
   instructions?: string;
   /** What the run saw of the item (`planContext`): unchanged, automatic work keeps this version. */
   contextHash?: string;
-  /** The item's fields as the run read them (`itemSeen`), for `planOutdated`. Missing on older plans. */
-  seen?: string;
+  /**
+   * The item as the run read it (`itemSeen`): the stored row, and the row with what the run read
+   * live. With `seenAt`, when it began reading (ms), for `planOutdated`. Missing on older plans.
+   */
+  seen?: string[];
+  seenAt?: number;
 }
 
 /**
@@ -201,6 +208,7 @@ function latestReproductionFor(db: Db, item: Item): Prepared['reproduction'] {
 
 async function prepare(deps: AnalysisDeps, itemId: number) {
   const item = getItem(deps.db, itemId);
+  const readAt = Date.now(); // before anything is read: own comments posted after it don't count
   const repo = getRepo(deps.db, item.repoId);
   const mirror = deps.mirrorFor(repo);
   // Fetch (throttled) so analyses never run against a stale snapshot of the default branch.
@@ -244,6 +252,16 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     await mirror.removeWorktrees(LEGACY_PR_WORKTREE).catch(() => {});
   }
 
+  // What the run reads of the item, for `planOutdated`: the row a poll stored, and the row with
+  // what this run read live (the head; the comment count, unless the newest-comments cap cut it).
+  const issueComments = comments.filter((c) => c.kind === 'comment').length;
+  const live = {
+    ...item,
+    headSha,
+    commentsCount: issueComments < THREAD_MAX_COMMENTS ? issueComments : item.commentsCount,
+  };
+  const seen = [...new Set([itemSeen(item), itemSeen(live)])];
+
   const ctx: ItemContext = {
     owner: repo.owner,
     name: repo.name,
@@ -262,6 +280,8 @@ async function prepare(deps: AnalysisDeps, itemId: number) {
     pr,
   };
   const prepared: Prepared = {
+    seen,
+    readAt,
     reproduction: latestReproductionFor(deps.db, item),
     repo,
     item,
@@ -473,13 +493,16 @@ export function itemSeen(
  */
 export function planOutdated(db: Db, itemId: number): boolean {
   const plan = latestAnalysisOf(db, itemId, ['refine', 'plan']);
-  const seen = (plan?.output as PlanProvenance | null)?.seen;
-  if (!plan || !seen) return false;
+  const out = plan?.output as PlanProvenance | null | undefined;
+  if (!plan || !Array.isArray(out?.seen) || !out.seen.length) return false;
+  const seen = new Set(out.seen);
+  // From when the run began reading: a comment posted while it ran is the user's too.
+  const since = typeof out.seenAt === 'number' ? out.seenAt : plan.createdAt.getTime();
   const item = getItem(db, itemId);
   const mine = itemEvents(db, itemId, 'draft.posted').filter(
-    (e) => e.detail.kind === 'comment' && e.createdAt >= plan.createdAt,
+    (e) => e.detail.kind === 'comment' && e.createdAt.getTime() >= since,
   ).length;
-  for (let k = 0; k <= mine; k++) if (itemSeen(item, item.commentsCount - k) === seen) return false;
+  for (let k = 0; k <= mine; k++) if (seen.has(itemSeen(item, item.commentsCount - k))) return false;
   return true;
 }
 
@@ -615,7 +638,8 @@ export async function planItem(
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       ...(instructions ? { instructions } : {}),
       contextHash,
-      seen: itemSeen(p.item),
+      seen: p.seen,
+      seenAt: p.readAt,
     } satisfies PlanProvenance,
   });
   const created = syncDrafts(deps, p.item.id, res.analysis.id, res.output);
@@ -702,7 +726,8 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
       ...(p.ctx.pr ? { prHead: p.rev } : {}),
       // And the item as it is now (new comments are in its prompt).
       contextHash: planContext(p),
-      seen: itemSeen(p.item),
+      seen: p.seen,
+      seenAt: p.readAt,
     } satisfies PlanProvenance,
   });
   return {

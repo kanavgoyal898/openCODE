@@ -972,6 +972,29 @@ describe('processItem', () => {
     expect(planOutdated(h.db, old.id)).toBe(false);
   });
 
+  it("takes what the plan read live as seen, and the user's own comment posted while it ran", async () => {
+    const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
+      h.db.update(items).set(patch).where(eq(items.id, id)).run();
+    const item = addIssue({ number: 1 });
+    // Someone commented; the plan reads it live before a poll counts it.
+    ghComments = [comment(10, 'Logs attached')];
+    const count = getItem(h.db, item.id).commentsCount;
+    // While Claude plans, the user posts a comment from openCODE.
+    const inner = runner.getMockImplementation()!;
+    runner.mockImplementationOnce(async (o) => {
+      recordEvent(h.db, { itemId: item.id, type: 'draft.posted', detail: { kind: 'comment' } });
+      return inner(o);
+    });
+    await planItem(deps, item.id);
+    expect(planOutdated(h.db, item.id)).toBe(false); // the row still has the old count
+    polled(item.id, { commentsCount: count + 1 }); // the poll counts the comment the plan read
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    polled(item.id, { commentsCount: count + 2 }); // and the user's own
+    expect(planOutdated(h.db, item.id)).toBe(false);
+    polled(item.id, { commentsCount: count + 3 }); // someone else's, after the plan
+    expect(planOutdated(h.db, item.id)).toBe(true);
+  });
+
   it('does not auto re-plan over a plan the user edited', async () => {
     const item = addIssue({ number: 1 });
     const first = await processItem(deps, item.id);

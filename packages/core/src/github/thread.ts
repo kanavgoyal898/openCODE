@@ -86,6 +86,9 @@ export async function fetchNewest(
 
 const botish = (u: z.infer<typeof User>) => u?.type === 'Bot' || (u?.login.endsWith('[bot]') ?? false);
 
+/** How many of the newest comments of each kind `fetchThread` reads by default. */
+export const THREAD_MAX_COMMENTS = 40;
+
 /**
  * The conversation on an issue or PR, oldest first, limited to the `maxComments` most recent
  * entries. For PRs this includes reviews and inline review comments, not just the issue tab.
@@ -97,7 +100,7 @@ export async function fetchThread(
   number: number,
   opts: { kind?: 'issue' | 'pr'; maxComments?: number } = {},
 ): Promise<ThreadComment[]> {
-  const max = opts.maxComments ?? 40;
+  const max = opts.maxComments ?? THREAD_MAX_COMMENTS;
   const where = `${owner}/${name}#${number}`;
   const base = { owner, repo: name };
 
