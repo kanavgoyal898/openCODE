@@ -702,8 +702,9 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
 
   // Compare as instants (GitHub's "…:00Z" vs JS "…:00.000Z" don't order correctly as strings),
   // and include comments EDITED since the plan, not only new ones. From the newest comment the
-  // plan read (GitHub's clock; `>=`, a repeat is harmless), not its save time: a comment that
-  // landed while it ran would be in no prompt. Older plans don't say: their save time.
+  // plan read (GitHub's clock, so a strict compare loses only a comment made in that same second),
+  // not its save time: a comment that landed while it ran would be in no prompt. Older plans
+  // don't say: their save time.
   const baseSeen = (base.output as PlanProvenance | null)?.seen;
   const readUpTo = isPlanSeen(baseSeen) && baseSeen.readUpTo !== undefined ? baseSeen.readUpTo : undefined;
   const newComments =
@@ -715,7 +716,7 @@ export async function refineItem(deps: AnalysisDeps, itemId: number, message: st
         )
       : p.comments.filter(
           (c) =>
-            readUpTo === null || Date.parse(c.createdAt) >= readUpTo || Date.parse(c.updatedAt) >= readUpTo,
+            readUpTo === null || Date.parse(c.createdAt) > readUpTo || Date.parse(c.updatedAt) > readUpTo,
         );
   const meta = {
     owner: p.repo.owner,

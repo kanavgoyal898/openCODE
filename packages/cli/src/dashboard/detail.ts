@@ -458,7 +458,7 @@ export function detailLines(d: Detail, now = Date.now(), view: DetailView = {}):
     // A plan background work kept (ADR 0018), or one nobody re-ran, can be older than what it read
     // of the item, and implement follows it as it is. The daemon compares what the plan read.
     if (d.planOutdated) {
-      L.push({ text: 'The item changed on GitHub after this plan: p re-plans, r refines it', tone: 'warn' });
+      L.push({ text: 'The item changed on GitHub after this plan: p re-plans', tone: 'warn' });
     }
     yours(plan.output);
     L.push(...markdownLines(shown.md));

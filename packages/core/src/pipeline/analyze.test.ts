@@ -1123,6 +1123,15 @@ describe('processItem', () => {
     expect(runner.mock.calls.at(-1)![0].prompt).toContain('Landed meanwhile');
   });
 
+  it('a refinement does not give again, as new, the newest comment its plan read', async () => {
+    const item = addIssue({ number: 1 });
+    ghComments = [comment(10, 'Already read by the plan', new Date(Date.now() - 60_000).toISOString())];
+    await planItem(deps, item.id);
+    runner.mockClear();
+    await refineItem(deps, item.id, 'smaller');
+    expect(runner.mock.calls.at(-1)![0].prompt).not.toContain('Already read by the plan');
+  });
+
   it("a rejected post doesn't make the user's later comments read as changes", async () => {
     const polled = (id: number, patch: Partial<typeof items.$inferInsert>) =>
       h.db.update(items).set(patch).where(eq(items.id, id)).run();

@@ -82,7 +82,7 @@ describe('detail pane', () => {
     ).toEqual([]);
     expect(changed(undefined)).toEqual([]); // an older daemon: nothing is claimed
     expect(changed(true)).toEqual([
-      { text: 'The item changed on GitHub after this plan: p re-plans, r refines it', tone: 'warn' },
+      { text: 'The item changed on GitHub after this plan: p re-plans', tone: 'warn' },
     ]);
     // No plan, nothing to say.
     expect(
