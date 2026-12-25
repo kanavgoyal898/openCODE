@@ -22,7 +22,7 @@
     "drizzle"
   ],
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.83",
+    "@anthropic-ai/sandbox-runtime": "0.0.84",
     "@octokit/core": "^7.0.8",
     "@octokit/plugin-retry": "^8.1.1",
     "@octokit/plugin-throttling": "^11.0.5",
